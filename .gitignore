@@ -1,0 +1,5 @@
+﻿target/
+*.bin
+*.iso
+*.lock
+*.log
