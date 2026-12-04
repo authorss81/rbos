@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless test-virtio-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -9,7 +9,7 @@ XORRISO ?= $(shell command -v xorriso 2>/dev/null)
 CFLAGS := -m64 -march=x86-64 -mtune=generic -std=gnu11 -O2 -ffreestanding -fno-pie -fno-pic \
           -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
           -fno-unwind-tables -mno-red-zone -mgeneral-regs-only \
-          -Wall -Wextra -Werror -Ikernel/arch/x86_64 -Ikernel/mem -Ikernel/sched
+          -Wall -Wextra -Werror -Ikernel/arch/x86_64 -Ikernel/mem -Ikernel/sched -Ikernel/drivers
 ASFLAGS := -m64 -ffreestanding -fno-pie -fno-pic -c
 LDFLAGS := -m elf_x86_64 -nostdlib -z noexecstack -T kernel/boot/linker.ld
 
@@ -32,7 +32,12 @@ KERNEL_OBJS := \
 	build/kernel/sched/chase_lev.o \
 	build/kernel/sched/sched.o \
 	build/kernel/sched/context.o \
-	build/kernel/sched/sched_selftest.o
+	build/kernel/sched/sched_selftest.o \
+	build/kernel/drivers/pci.o \
+	build/kernel/drivers/virtio.o \
+	build/kernel/drivers/virtio_blk.o \
+	build/kernel/drivers/virtio_gpu.o \
+	build/kernel/drivers/drivers_selftest.o
 
 all: iso
 
@@ -69,6 +74,10 @@ build/kernel/sched/%.o: kernel/sched/%.S
 	@mkdir -p $(dir $@)
 	$(CC) $(ASFLAGS) $< -o $@
 
+build/kernel/drivers/%.o: kernel/drivers/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 rbos.bin: $(KERNEL_OBJS) kernel/boot/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
 
@@ -95,6 +104,10 @@ test-headless: iso
 	bash tests/headless_qemu/check_boot.sh
 	bash tests/headless_qemu/check_mem.sh
 	bash tests/headless_qemu/check_sched.sh
+	bash tests/headless_qemu/check_virtio.sh
+
+test-virtio-headless: iso
+	bash tests/headless_qemu/check_virtio.sh
 
 test-sched-headless: iso
 	bash tests/headless_qemu/check_sched.sh

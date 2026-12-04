@@ -1,5 +1,6 @@
 #include <stdint.h>
 
+#include "drivers_selftest.h"
 #include "gdt.h"
 #include "idt.h"
 #include "io.h"
@@ -71,6 +72,8 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info)
 
     serial_puts("RBOS_L2_BOOT_OK\n");
     serial_flush();
+
+    drivers_selftest();
 
     sched_demo_start();
 

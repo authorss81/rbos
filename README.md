@@ -41,3 +41,15 @@ prints `RBOS_L3_TCB_INIT_OK`, `RBOS_L3_PIT_OK`, `RBOS_L3_CHASE_LEV_OK`,
 `RBOS_L3_FIBERS_READY`, `RBOS_L3_PREEMPT_OK`, and `RBOS_L3_BOOT_OK`.
 `make test-sched-headless` boots the ISO and asserts that the serial trace
 contains interleaved fiber slices, preemptions, and work steals.
+
+## Tier 2 Layer 4 (`virtio-blk-gpu`)
+
+`kernel/drivers/` enumerates the PCI bus, maps VirtIO modern PCI capabilities,
+and sets up split virtqueues. The VirtIO-Block driver performs a write/read
+round-trip on a scratch sector and reports its capacity and FNV-1a checksum;
+the VirtIO-GPU driver creates a 2D resource, attaches a framebuffer, sets
+scanout, transfers the framebuffer, and flushes it. The boot path prints
+`RBOS_L4_PCI_SCAN_OK`, `RBOS_L4_VIRTIO_BLK_OK`, `RBOS_L4_VIRTIO_GPU_OK`,
+`RBOS_L4_VIRTIO_GPU_SCANOUT_OK`, `RBOS_L4_DRIVERS_OK`, and `RBOS_L4_BOOT_OK`.
+`make test-virtio-headless` attaches a temporary raw disk and a VirtIO GPU to
+headless QEMU and asserts the block read/write and GPU scanout checksums.
