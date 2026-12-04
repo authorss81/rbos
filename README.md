@@ -1,15 +1,14 @@
-﻿# Redblue Sovereign OS (bos)
+# Redblue Sovereign OS (`rbos`)
 
-The sovereign operating system kernel and desktop workspace for the **Redblue** programming language.
+The sovereign operating system simulator, kernel, and desktop workspace for the **Redblue** programming language.
 
-## Architecture Pipeline
-Delivered via a strict 6-layer bottom-up dependency pipeline:
-1. **Layer 1**: Bare-metal multiboot stub, GDT, IDT & serial console.
-2. **Layer 2**: Physical frame allocator, 4KB virtual paging & per-fiber bump arenas.
-3. **Layer 3**: Preemptive fiber scheduler, Task Control Blocks (TCB) & timer interrupts.
-4. **Layer 4**: VirtIO hardware drivers (Block disk, Net Ethernet, Input keyboard/mouse, GPU display).
-5. **Layer 5**: Virtual File System (VFS), RAMFS, TarFS & SimpleFS.
-6. **Layer 6**: Userland shell (init, sh) & framebuffer desktop window manager.
-
-## Verification
-Fully verified in headless CI via qemu-system-x86_64 -kernel ... -serial stdio -display none with automated serial console assertions.
+## Two-Tier Architecture (`FUTURE_ROADMAP_AND_DEFERRED.md` §§5.2, 11.2, 28.2)
+- **Tier 1 (OS Simulator & Microkernel Workbench — Pure Redblue)**:
+  CPU emulator, simulated MMU/paging/arenas, TCB preemptive scheduler, VirtIO ring devices, VFS/RAMFS/TarFS/DevFS, and interactive `sh` workspace under `sim/`.
+- **Tier 2 (Bare-Metal 6-Layer Kernel & Headless QEMU Pipeline)**:
+  1. `kernel/boot/`, `kernel/arch/x86_64/`: Multiboot2 stub, GDT, IDT & COM1 serial console.
+  2. `kernel/mem/`: Physical frame allocator, 4KB virtual paging & per-fiber bump arenas.
+  3. `kernel/sched/`: Preemptive fiber scheduler, TCB & timer interrupts.
+  4. `kernel/drivers/`: VirtIO-Block, Net, Input, GPU, ACPI & NVMe drivers.
+  5. `fs/`: VFS, RAMFS, TarFS, DevFS & SimpleFS.
+  6. `userland/`, `desktop/`: Sovereign `init`, `sh` & framebuffer window manager.
