@@ -3,6 +3,8 @@
 #include "gdt.h"
 #include "idt.h"
 #include "io.h"
+#include "mem.h"
+#include "mem_selftest.h"
 #include "serial.h"
 
 extern void boot_halt(void);
@@ -44,11 +46,30 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info)
     serial_puts("RBOS_L1_IDT_RETURN_OK\n");
 
     serial_puts("RBOS_L1_BOOT_OK\n");
-    serial_flush();
 
     if (magic != MULTIBOOT2_BOOT_MAGIC) {
         serial_puts("RBOS_L1_WARN_BAD_MAGIC\n");
+        serial_flush();
+        acpi_poweroff();
+        boot_halt();
     }
+
+    if (mem_init(magic, (uintptr_t)multiboot_info) != 0) {
+        serial_puts("RBOS_L2_INIT_FAIL\n");
+        serial_flush();
+        acpi_poweroff();
+        boot_halt();
+    }
+
+    if (mem_selftest() != 0) {
+        serial_puts("RBOS_L2_SELFTEST_FAIL\n");
+        serial_flush();
+        acpi_poweroff();
+        boot_halt();
+    }
+
+    serial_puts("RBOS_L2_BOOT_OK\n");
+    serial_flush();
 
     acpi_poweroff();
     boot_halt();

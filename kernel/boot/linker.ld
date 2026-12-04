@@ -3,6 +3,7 @@ ENTRY(_start)
 SECTIONS
 {
     . = 1M;
+    _kernel_start = .;
 
     .multiboot : ALIGN(8)
     {
@@ -29,6 +30,8 @@ SECTIONS
         *(.bss .bss.*)
         *(COMMON)
     }
+
+    _kernel_end = .;
 
     /DISCARD/ :
     {

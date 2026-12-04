@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-mem-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -6,10 +6,10 @@ GRUB_MKRESCUE ?= grub-mkrescue
 GRUB_MKSTANDALONE ?= grub-mkstandalone
 XORRISO ?= $(shell command -v xorriso 2>/dev/null)
 
-CFLAGS := -m64 -std=gnu11 -O2 -ffreestanding -fno-pie -fno-pic \
+CFLAGS := -m64 -march=x86-64 -mtune=generic -std=gnu11 -O2 -ffreestanding -fno-pie -fno-pic \
           -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
           -fno-unwind-tables -mno-red-zone -mgeneral-regs-only \
-          -Wall -Wextra -Werror -Ikernel/arch/x86_64
+          -Wall -Wextra -Werror -Ikernel/arch/x86_64 -Ikernel/mem
 ASFLAGS := -m64 -ffreestanding -fno-pie -fno-pic -c
 LDFLAGS := -m elf_x86_64 -nostdlib -z noexecstack -T kernel/boot/linker.ld
 
@@ -20,7 +20,15 @@ KERNEL_OBJS := \
 	build/kernel/arch/x86_64/idt.o \
 	build/kernel/arch/x86_64/isr.o \
 	build/kernel/arch/x86_64/segments.o \
-	build/kernel/arch/x86_64/serial.o
+	build/kernel/arch/x86_64/serial.o \
+	build/kernel/mem/memutil.o \
+	build/kernel/mem/memmap.o \
+	build/kernel/mem/pmm.o \
+	build/kernel/mem/vmm.o \
+	build/kernel/mem/heap.o \
+	build/kernel/mem/arena.o \
+	build/kernel/mem/mem.o \
+	build/kernel/mem/mem_selftest.o
 
 all: iso
 
@@ -42,6 +50,10 @@ build/kernel/boot/%.o: kernel/boot/%.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 build/kernel/arch/x86_64/%.o: kernel/arch/x86_64/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+build/kernel/mem/%.o: kernel/mem/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -69,6 +81,10 @@ rbos.iso: rbos.bin kernel/boot/grub.cfg tools/mkiso.py
 
 test-headless: iso
 	bash tests/headless_qemu/check_boot.sh
+	bash tests/headless_qemu/check_mem.sh
+
+test-mem-headless: iso
+	bash tests/headless_qemu/check_mem.sh
 
 run-headless: iso
 	qemu-system-x86_64 -cdrom rbos.iso -serial stdio -display none -no-reboot

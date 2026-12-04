@@ -20,3 +20,13 @@ console. The boot path prints `RBOS_L1_BOOT_OK`; `make test-headless` boots the
 ISO in QEMU and asserts the serial markers. Build prerequisites are `gcc`,
 `ld`, GRUB tools, `python3`, and `qemu-system-x86_64`; `xorriso` is optional
 because `tools/mkiso.py` provides a self-contained El Torito fallback.
+
+## Tier 2 Layer 2 (`mem-paging`)
+
+`kernel/mem/` parses the Multiboot2 hardware memory map, tracks physical 4 KiB
+frames in a bitmap, builds 4-level x86_64 page tables, and provides a kernel
+bump heap plus per-fiber bump arenas. The boot path prints
+`RBOS_L2_MEMMAP_OK`, `RBOS_L2_FRAME_ALLOC_OK`, `RBOS_L2_PAGE_MAP_OK`,
+`RBOS_L2_PAGE_UNMAP_OK`, `RBOS_L2_HEAP_OK`, `RBOS_L2_ARENA_REUSE_OK`, and
+`RBOS_L2_BOOT_OK`. `make test-mem-headless` asserts these markers in headless
+QEMU; the kernel targets baseline x86-64 so it runs on QEMU's default CPU model.
