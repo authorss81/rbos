@@ -6,9 +6,17 @@ The sovereign operating system simulator, kernel, and desktop workspace for the 
 - **Tier 1 (OS Simulator & Microkernel Workbench — Pure Redblue)**:
   CPU emulator, simulated MMU/paging/arenas, TCB preemptive scheduler, VirtIO ring devices, VFS/RAMFS/TarFS/DevFS, and interactive `sh` workspace under `sim/`.
 - **Tier 2 (Bare-Metal 6-Layer Kernel & Headless QEMU Pipeline)**:
-  1. `kernel/boot/`, `kernel/arch/x86_64/`: Multiboot2 stub, GDT, IDT & COM1 serial console.
+  1. `kernel/boot/`, `kernel/arch/x86_64/`: Multiboot2 entry, GDT, IDT & COM1 serial console.
   2. `kernel/mem/`: Physical frame allocator, 4KB virtual paging & per-fiber bump arenas.
   3. `kernel/sched/`: Preemptive fiber scheduler, TCB & timer interrupts.
   4. `kernel/drivers/`: VirtIO-Block, Net, Input, GPU, ACPI & NVMe drivers.
   5. `fs/`: VFS, RAMFS, TarFS, DevFS & SimpleFS.
   6. `userland/`, `desktop/`: Sovereign `init`, `sh` & framebuffer window manager.
+
+## Tier 2 Layer 1 (`boot-idt`)
+
+`make iso` builds a Multiboot2 x86_64 kernel with GDT, IDT, and a COM1 serial
+console. The boot path prints `RBOS_L1_BOOT_OK`; `make test-headless` boots the
+ISO in QEMU and asserts the serial markers. Build prerequisites are `gcc`,
+`ld`, GRUB tools, `python3`, and `qemu-system-x86_64`; `xorriso` is optional
+because `tools/mkiso.py` provides a self-contained El Torito fallback.

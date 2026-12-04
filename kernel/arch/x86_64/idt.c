@@ -1,0 +1,61 @@
+#include "idt.h"
+#include "serial.h"
+
+#define IDT_VECTOR_COUNT 256
+#define IDT_EXCEPTION_COUNT 32
+#define KERNEL_CODE_SELECTOR 0x08
+#define IDT_INTERRUPT_GATE 0x8E
+
+extern void *isr_table[IDT_EXCEPTION_COUNT];
+
+static struct idt_entry idt[IDT_VECTOR_COUNT];
+static struct idt_pointer idt_pointer;
+
+static void idt_set_gate(int vector, uint64_t handler, uint16_t selector,
+                         uint8_t type_attr)
+{
+    idt[vector].offset_low = (uint16_t)(handler & 0xFFFF);
+    idt[vector].selector = selector;
+    idt[vector].ist = 0;
+    idt[vector].type_attr = type_attr;
+    idt[vector].offset_middle = (uint16_t)((handler >> 16) & 0xFFFF);
+    idt[vector].offset_high = (uint32_t)((handler >> 32) & 0xFFFFFFFF);
+    idt[vector].reserved = 0;
+}
+
+void isr_dispatch(uint64_t vector, uint64_t error_code)
+{
+    (void)error_code;
+
+    if (vector == 3) {
+        serial_puts("RBOS_L1_IDT_OK\n");
+        return;
+    }
+
+    serial_puts("RBOS_L1_EXCEPTION vector=");
+    serial_write_hex(vector);
+    serial_puts(" error=");
+    serial_write_hex(error_code);
+    serial_puts("\n");
+
+    for (;;) {
+        __asm__ volatile("cli; hlt");
+    }
+}
+
+void idt_init(void)
+{
+    for (int vector = 0; vector < IDT_VECTOR_COUNT; ++vector) {
+        idt_set_gate(vector, 0, 0, 0);
+    }
+
+    for (int vector = 0; vector < IDT_EXCEPTION_COUNT; ++vector) {
+        idt_set_gate(vector, (uint64_t)isr_table[vector],
+                     KERNEL_CODE_SELECTOR, IDT_INTERRUPT_GATE);
+    }
+
+    idt_pointer.limit = (uint16_t)(sizeof(idt) - 1);
+    idt_pointer.base = (uint64_t)&idt[0];
+
+    __asm__ volatile("lidt %0" : : "m"(idt_pointer) : "memory");
+}

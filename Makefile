@@ -1,10 +1,74 @@
-.PHONY: sim-test iso run-headless run clean
+.PHONY: all sim-test iso run-headless run test-headless clean
+
+CC ?= gcc
+LD ?= ld
+GRUB_MKRESCUE ?= grub-mkrescue
+GRUB_MKSTANDALONE ?= grub-mkstandalone
+XORRISO ?= $(shell command -v xorriso 2>/dev/null)
+
+CFLAGS := -m64 -std=gnu11 -O2 -ffreestanding -fno-pie -fno-pic \
+          -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
+          -fno-unwind-tables -mno-red-zone -mgeneral-regs-only \
+          -Wall -Wextra -Werror -Ikernel/arch/x86_64
+ASFLAGS := -m64 -ffreestanding -fno-pie -fno-pic -c
+LDFLAGS := -m elf_x86_64 -nostdlib -z noexecstack -T kernel/boot/linker.ld
+
+KERNEL_OBJS := \
+	build/kernel/boot/boot.o \
+	build/kernel/boot/kernel.o \
+	build/kernel/arch/x86_64/gdt.o \
+	build/kernel/arch/x86_64/idt.o \
+	build/kernel/arch/x86_64/isr.o \
+	build/kernel/arch/x86_64/segments.o \
+	build/kernel/arch/x86_64/serial.o
+
+all: iso
 
 sim-test:
 	for f in sim/tests/*.rb; do rb test "$$f" || exit 1; done
 
-iso:
-	@echo "Tier 2 bare-metal ISO build not yet populated." && exit 1
+iso: rbos.iso
+
+build/kernel/boot/%.o: kernel/boot/%.S
+	@mkdir -p $(dir $@)
+	$(CC) $(ASFLAGS) $< -o $@
+
+build/kernel/arch/x86_64/%.o: kernel/arch/x86_64/%.S
+	@mkdir -p $(dir $@)
+	$(CC) $(ASFLAGS) $< -o $@
+
+build/kernel/boot/%.o: kernel/boot/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+build/kernel/arch/x86_64/%.o: kernel/arch/x86_64/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+rbos.bin: $(KERNEL_OBJS) kernel/boot/linker.ld
+	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
+
+rbos.iso: rbos.bin kernel/boot/grub.cfg tools/mkiso.py
+	rm -rf build/iso
+	mkdir -p build/iso/boot/grub
+	cp rbos.bin build/iso/boot/rbos.bin
+	cp kernel/boot/grub.cfg build/iso/boot/grub/grub.cfg
+	if [ -n "$(XORRISO)" ]; then \
+		$(GRUB_MKRESCUE) -o rbos.iso build/iso; \
+	else \
+		mkdir -p build/fallback; \
+		$(GRUB_MKSTANDALONE) -O i386-pc-eltorito \
+			--fonts="" --locales="" --themes="" \
+			--install-modules="multiboot2 normal" \
+			--modules="multiboot2 normal" \
+			-o build/fallback/eltorito.img \
+			/boot/grub/grub.cfg=kernel/boot/grub.cfg \
+			/boot/rbos.bin=rbos.bin; \
+		python3 tools/mkiso.py build/fallback/eltorito.img rbos.iso; \
+	fi
+
+test-headless: iso
+	bash tests/headless_qemu/check_boot.sh
 
 run-headless: iso
 	qemu-system-x86_64 -cdrom rbos.iso -serial stdio -display none -no-reboot
@@ -13,4 +77,4 @@ run: iso
 	qemu-system-x86_64 -cdrom rbos.iso
 
 clean:
-	rm -f rbos.iso *.bin
+	rm -rf build rbos.iso rbos.bin
