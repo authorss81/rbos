@@ -1,12 +1,16 @@
 #include "idt.h"
+#include "sched.h"
 #include "serial.h"
 
 #define IDT_VECTOR_COUNT 256
 #define IDT_EXCEPTION_COUNT 32
 #define KERNEL_CODE_SELECTOR 0x08
 #define IDT_INTERRUPT_GATE 0x8E
+#define IDT_IRQ_COUNT 16
+#define IDT_IRQ_BASE 32
 
 extern void *isr_table[IDT_EXCEPTION_COUNT];
+extern void *irq_table[IDT_IRQ_COUNT];
 
 static struct idt_entry idt[IDT_VECTOR_COUNT];
 static struct idt_pointer idt_pointer;
@@ -32,6 +36,11 @@ void isr_dispatch(uint64_t vector, uint64_t error_code)
         return;
     }
 
+    if (vector >= IDT_IRQ_BASE && vector < IDT_IRQ_BASE + IDT_IRQ_COUNT) {
+        sched_irq_dispatch(vector);
+        return;
+    }
+
     serial_puts("RBOS_L1_EXCEPTION vector=");
     serial_write_hex(vector);
     serial_puts(" error=");
@@ -51,6 +60,11 @@ void idt_init(void)
 
     for (int vector = 0; vector < IDT_EXCEPTION_COUNT; ++vector) {
         idt_set_gate(vector, (uint64_t)isr_table[vector],
+                     KERNEL_CODE_SELECTOR, IDT_INTERRUPT_GATE);
+    }
+
+    for (int vector = 0; vector < IDT_IRQ_COUNT; ++vector) {
+        idt_set_gate(IDT_IRQ_BASE + vector, (uint64_t)irq_table[vector],
                      KERNEL_CODE_SELECTOR, IDT_INTERRUPT_GATE);
     }
 

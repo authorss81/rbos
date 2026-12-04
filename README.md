@@ -30,3 +30,14 @@ bump heap plus per-fiber bump arenas. The boot path prints
 `RBOS_L2_PAGE_UNMAP_OK`, `RBOS_L2_HEAP_OK`, `RBOS_L2_ARENA_REUSE_OK`, and
 `RBOS_L2_BOOT_OK`. `make test-mem-headless` asserts these markers in headless
 QEMU; the kernel targets baseline x86-64 so it runs on QEMU's default CPU model.
+
+## Tier 2 Layer 3 (`sched-fibers`)
+
+`kernel/sched/` adds a preemptive fiber scheduler with a fixed TCB table,
+register-saving context switches, a 100 Hz PIT timer IRQ on vector 32, and
+per-worker Chase-Lev work-stealing run queues. The boot path creates three
+kernel fibers plus a monitor, demonstrates FIFO steals and LIFO owner pops, and
+prints `RBOS_L3_TCB_INIT_OK`, `RBOS_L3_PIT_OK`, `RBOS_L3_CHASE_LEV_OK`,
+`RBOS_L3_FIBERS_READY`, `RBOS_L3_PREEMPT_OK`, and `RBOS_L3_BOOT_OK`.
+`make test-sched-headless` boots the ISO and asserts that the serial trace
+contains interleaved fiber slices, preemptions, and work steals.

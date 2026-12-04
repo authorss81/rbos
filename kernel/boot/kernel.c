@@ -5,13 +5,14 @@
 #include "io.h"
 #include "mem.h"
 #include "mem_selftest.h"
+#include "sched_selftest.h"
 #include "serial.h"
 
 extern void boot_halt(void);
 
 #define MULTIBOOT2_BOOT_MAGIC 0x36D76289u
 
-static void acpi_poweroff(void)
+void kernel_poweroff(void)
 {
     /* QEMU's default ACPI PM1a control port (i440fx and q35). */
     outw(0x604, 0x2000);
@@ -50,27 +51,29 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info)
     if (magic != MULTIBOOT2_BOOT_MAGIC) {
         serial_puts("RBOS_L1_WARN_BAD_MAGIC\n");
         serial_flush();
-        acpi_poweroff();
+        kernel_poweroff();
         boot_halt();
     }
 
     if (mem_init(magic, (uintptr_t)multiboot_info) != 0) {
         serial_puts("RBOS_L2_INIT_FAIL\n");
         serial_flush();
-        acpi_poweroff();
+        kernel_poweroff();
         boot_halt();
     }
 
     if (mem_selftest() != 0) {
         serial_puts("RBOS_L2_SELFTEST_FAIL\n");
         serial_flush();
-        acpi_poweroff();
+        kernel_poweroff();
         boot_halt();
     }
 
     serial_puts("RBOS_L2_BOOT_OK\n");
     serial_flush();
 
-    acpi_poweroff();
+    sched_demo_start();
+
+    kernel_poweroff();
     boot_halt();
 }

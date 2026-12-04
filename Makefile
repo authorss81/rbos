@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-mem-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -9,7 +9,7 @@ XORRISO ?= $(shell command -v xorriso 2>/dev/null)
 CFLAGS := -m64 -march=x86-64 -mtune=generic -std=gnu11 -O2 -ffreestanding -fno-pie -fno-pic \
           -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
           -fno-unwind-tables -mno-red-zone -mgeneral-regs-only \
-          -Wall -Wextra -Werror -Ikernel/arch/x86_64 -Ikernel/mem
+          -Wall -Wextra -Werror -Ikernel/arch/x86_64 -Ikernel/mem -Ikernel/sched
 ASFLAGS := -m64 -ffreestanding -fno-pie -fno-pic -c
 LDFLAGS := -m elf_x86_64 -nostdlib -z noexecstack -T kernel/boot/linker.ld
 
@@ -28,7 +28,11 @@ KERNEL_OBJS := \
 	build/kernel/mem/heap.o \
 	build/kernel/mem/arena.o \
 	build/kernel/mem/mem.o \
-	build/kernel/mem/mem_selftest.o
+	build/kernel/mem/mem_selftest.o \
+	build/kernel/sched/chase_lev.o \
+	build/kernel/sched/sched.o \
+	build/kernel/sched/context.o \
+	build/kernel/sched/sched_selftest.o
 
 all: iso
 
@@ -57,6 +61,14 @@ build/kernel/mem/%.o: kernel/mem/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+build/kernel/sched/%.o: kernel/sched/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+build/kernel/sched/%.o: kernel/sched/%.S
+	@mkdir -p $(dir $@)
+	$(CC) $(ASFLAGS) $< -o $@
+
 rbos.bin: $(KERNEL_OBJS) kernel/boot/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
 
@@ -82,6 +94,10 @@ rbos.iso: rbos.bin kernel/boot/grub.cfg tools/mkiso.py
 test-headless: iso
 	bash tests/headless_qemu/check_boot.sh
 	bash tests/headless_qemu/check_mem.sh
+	bash tests/headless_qemu/check_sched.sh
+
+test-sched-headless: iso
+	bash tests/headless_qemu/check_sched.sh
 
 test-mem-headless: iso
 	bash tests/headless_qemu/check_mem.sh
