@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless test-virtio-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless test-virtio-headless test-peripherals-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -37,6 +37,10 @@ KERNEL_OBJS := \
 	build/kernel/drivers/virtio.o \
 	build/kernel/drivers/virtio_blk.o \
 	build/kernel/drivers/virtio_gpu.o \
+	build/kernel/drivers/virtio_net.o \
+	build/kernel/drivers/virtio_input.o \
+	build/kernel/drivers/acpi.o \
+	build/kernel/drivers/nvme.o \
 	build/kernel/drivers/drivers_selftest.o
 
 all: iso
@@ -105,9 +109,13 @@ test-headless: iso
 	bash tests/headless_qemu/check_mem.sh
 	bash tests/headless_qemu/check_sched.sh
 	bash tests/headless_qemu/check_virtio.sh
+	bash tests/headless_qemu/check_peripherals.sh
 
 test-virtio-headless: iso
 	bash tests/headless_qemu/check_virtio.sh
+
+test-peripherals-headless: iso
+	bash tests/headless_qemu/check_peripherals.sh
 
 test-sched-headless: iso
 	bash tests/headless_qemu/check_sched.sh

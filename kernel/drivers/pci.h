@@ -41,6 +41,8 @@ void pci_write16(const struct pci_device *dev, uint8_t offset, uint16_t value);
 
 int pci_find_device(uint16_t vendor_id, uint16_t device_id,
                     struct pci_device *out);
+int pci_find_class(uint8_t class_code, uint8_t subclass, uint8_t prog_if,
+                   struct pci_device *out);
 int pci_find_virtio(uint16_t virtio_id, struct pci_device *out);
 int pci_get_bar(const struct pci_device *dev, uint8_t index,
                 struct pci_bar *bar);

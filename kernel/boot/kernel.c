@@ -1,5 +1,6 @@
 #include <stdint.h>
 
+#include "acpi.h"
 #include "drivers_selftest.h"
 #include "gdt.h"
 #include "idt.h"
@@ -15,11 +16,7 @@ extern void boot_halt(void);
 
 void kernel_poweroff(void)
 {
-    /* QEMU's default ACPI PM1a control port (i440fx and q35). */
-    outw(0x604, 0x2000);
-    /* Older QEMU/SeaBIOS fallbacks. */
-    outw(0xB004, 0x2000);
-    outw(0x4004, 0x2000);
+    acpi_poweroff();
 
     for (;;) {
         __asm__ volatile("cli; hlt");

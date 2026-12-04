@@ -53,3 +53,19 @@ scanout, transfers the framebuffer, and flushes it. The boot path prints
 `RBOS_L4_VIRTIO_GPU_SCANOUT_OK`, `RBOS_L4_DRIVERS_OK`, and `RBOS_L4_BOOT_OK`.
 `make test-virtio-headless` attaches a temporary raw disk and a VirtIO GPU to
 headless QEMU and asserts the block read/write and GPU scanout checksums.
+
+## Tier 2 Layer 4b (`virtio-peripherals`)
+
+`kernel/drivers/` adds the System V periphery: the VirtIO-Net driver reads the
+device MAC, posts eight receive buffers, and transmits a real Ethernet ARP
+frame; the VirtIO-Input driver reads keyboard/mouse HID identity from config
+space and queues event buffers; the ACPI driver walks the RSDP/RSDT/XSDT to the
+FADT and DSDT `_S5_` package so `kernel_poweroff()` can enter the S5 sleep
+state through PM1a/PM1b control registers; and the NVMe driver enables the
+controller, identifies the namespace, creates I/O queues, and performs an LBA 0
+write/read checksum round-trip. The boot path prints
+`RBOS_L4_VIRTIO_NET_OK`, `RBOS_L4_VIRTIO_INPUT_OK`, `RBOS_L4_ACPI_OK`,
+`RBOS_L4_NVME_OK`, `RBOS_L4_PERIPHERALS_OK`, and `RBOS_L4_BOOT_OK`.
+`make test-peripherals-headless` attaches VirtIO-Net, VirtIO keyboard/mouse and
+an NVMe namespace to headless QEMU, asserts those markers, and requires QEMU to
+exit cleanly after the ACPI S5 poweroff.

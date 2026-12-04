@@ -76,12 +76,15 @@ struct virtio_dev {
 
 int virtio_pci_init(struct virtio_dev *dev, const struct pci_device *pci);
 int virtio_begin(struct virtio_dev *dev);
+int virtio_begin_features(struct virtio_dev *dev, uint64_t extra_features);
 int virtio_finish(struct virtio_dev *dev);
 int virtio_queue_setup(struct virtio_dev *dev, uint16_t index,
                        struct virtqueue *vq);
 int virtqueue_submit(struct virtqueue *vq, const struct virtq_buffer *buffers,
                      uint16_t count, uint16_t *head_out);
 int virtqueue_wait(struct virtqueue *vq, uint16_t head, uint16_t count,
+                   uint32_t *len_out);
+int virtqueue_poll(struct virtqueue *vq, uint16_t *head_out,
                    uint32_t *len_out);
 int virtio_send(struct virtqueue *vq, const struct virtq_buffer *buffers,
                 uint16_t count, uint32_t *len_out);

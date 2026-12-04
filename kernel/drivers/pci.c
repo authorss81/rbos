@@ -125,6 +125,51 @@ int pci_find_device(uint16_t vendor_id, uint16_t device_id,
     return -1;
 }
 
+int pci_find_class(uint8_t class_code, uint8_t subclass, uint8_t prog_if,
+                   struct pci_device *out)
+{
+    if (out == 0) {
+        return -1;
+    }
+
+    for (uint32_t bus = 0; bus < 256; ++bus) {
+        for (uint32_t slot = 0; slot < 32; ++slot) {
+            struct pci_device probe;
+            uint8_t functions = 1;
+
+            probe.bus = (uint8_t)bus;
+            probe.slot = (uint8_t)slot;
+            probe.function = 0;
+            if (pci_read16(&probe, 0x00) == 0xFFFFu) {
+                continue;
+            }
+
+            pci_fill_device(&probe, (uint8_t)bus, (uint8_t)slot, 0);
+            if ((probe.header_type & 0x80u) != 0) {
+                functions = 8;
+            }
+
+            for (uint8_t function = 0; function < functions; ++function) {
+                if (function != 0) {
+                    pci_fill_device(&probe, (uint8_t)bus, (uint8_t)slot,
+                                    function);
+                }
+                if (probe.vendor_id == 0xFFFFu) {
+                    continue;
+                }
+                if (probe.class_code == class_code &&
+                    probe.subclass == subclass &&
+                    (prog_if == 0xFFu || probe.prog_if == prog_if)) {
+                    *out = probe;
+                    return 0;
+                }
+            }
+        }
+    }
+
+    return -1;
+}
+
 int pci_find_virtio(uint16_t virtio_id, struct pci_device *out)
 {
     struct pci_device devices[32];

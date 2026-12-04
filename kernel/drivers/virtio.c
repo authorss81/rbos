@@ -292,7 +292,7 @@ int virtio_pci_init(struct virtio_dev *dev, const struct pci_device *pci)
     return 0;
 }
 
-int virtio_begin(struct virtio_dev *dev)
+int virtio_begin_features(struct virtio_dev *dev, uint64_t extra_features)
 {
     uint64_t offered;
     uint64_t wanted = 0;
@@ -321,6 +321,7 @@ int virtio_begin(struct virtio_dev *dev)
     if ((offered & (1ULL << VIRTIO_F_VERSION_1)) != 0) {
         wanted |= 1ULL << VIRTIO_F_VERSION_1;
     }
+    wanted |= extra_features & offered;
 
     virtio_write32(dev->common, VIRTIO_COMMON_DRIVER_FEATURE_SELECT, 0);
     virtio_write32(dev->common, VIRTIO_COMMON_DRIVER_FEATURE,
@@ -340,6 +341,11 @@ int virtio_begin(struct virtio_dev *dev)
 
     dev->negotiated_features = wanted;
     return 0;
+}
+
+int virtio_begin(struct virtio_dev *dev)
+{
+    return virtio_begin_features(dev, 0);
 }
 
 int virtio_finish(struct virtio_dev *dev)
@@ -553,6 +559,45 @@ int virtqueue_wait(struct virtqueue *vq, uint16_t head, uint16_t count,
     }
 
     return -1;
+}
+
+int virtqueue_poll(struct virtqueue *vq, uint16_t *head_out,
+                   uint32_t *len_out)
+{
+    struct virtq_used_elem element;
+    uint16_t slot;
+    uint16_t index;
+    uint16_t count = 0;
+
+    if (vq == 0 || head_out == 0) {
+        return -1;
+    }
+
+    if (*vq->used_idx == vq->last_used) {
+        return 1;
+    }
+
+    memory_barrier();
+    slot = (uint16_t)(vq->last_used % vq->size);
+    element = vq->used_ring[slot];
+    vq->last_used++;
+
+    index = (uint16_t)element.id;
+    while (count < vq->size) {
+        count++;
+        if ((vq->desc[index].flags & VIRTQ_DESC_F_NEXT) == 0) {
+            break;
+        }
+        index = vq->desc[index].next;
+    }
+
+    virtqueue_release(vq, (uint16_t)element.id, count);
+    *head_out = (uint16_t)element.id;
+    if (len_out != 0) {
+        *len_out = element.len;
+    }
+
+    return 0;
 }
 
 int virtio_send(struct virtqueue *vq, const struct virtq_buffer *buffers,
