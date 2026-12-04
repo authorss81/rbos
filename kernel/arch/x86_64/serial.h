@@ -9,4 +9,8 @@ void serial_puts(const char *text);
 void serial_write_hex(uint64_t value);
 void serial_flush(void);
 
+int serial_try_getc(void);
+int serial_getc(void);
+int serial_input_pending(void);
+
 #endif

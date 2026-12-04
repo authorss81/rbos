@@ -7,6 +7,28 @@ import tarfile
 
 FILES = {
     "etc/motd": b"Welcome to Redblue Sovereign OS\n",
+    "etc/rc": (
+        b"echo RBOS_L6_RC_BEGIN\n"
+        b"pwd\n"
+        b"uname\n"
+        b"ls /initrd\n"
+        b"cat /initrd/etc/motd\n"
+        b"mkdir -p /tmp/rbos\n"
+        b"echo sovereign userland online > /tmp/rbos/hello.txt\n"
+        b"cat /tmp/rbos/hello.txt\n"
+        b"wc /tmp/rbos/hello.txt\n"
+        b"ls -l /tmp/rbos\n"
+        b"cp /tmp/rbos/hello.txt /tmp/rbos/copy.txt\n"
+        b"cat /tmp/rbos/copy.txt\n"
+        b"mv /tmp/rbos/copy.txt /tmp/rbos/moved.txt\n"
+        b"cat /tmp/rbos/moved.txt\n"
+        b"rm /tmp/rbos/moved.txt\n"
+        b"touch /tmp/rbos/touch.txt\n"
+        b"head -n 1 /tmp/rbos/hello.txt\n"
+        b"ls /tmp/rbos\n"
+        b"echo RBOS_L6_COREUTILS_OK\n"
+        b"echo RBOS_L6_RC_END\n"
+    ),
     "docs/readme.txt": b"RBOS Layer 5 TarFS initrd\n",
     "bin/hello": b"echo hello from tarfs\n",
 }

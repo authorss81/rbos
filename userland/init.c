@@ -1,0 +1,103 @@
+#include "userland.h"
+
+#include "coreutils.h"
+#include "sh.h"
+#include "ulib.h"
+
+#define USERLAND_RC_CAPACITY 2048
+#define USERLAND_IDLE_TICKS 500
+
+static const char fallback_rc[] =
+    "echo RBOS_L6_RC_BEGIN\n"
+    "pwd\n"
+    "uname\n"
+    "ls /initrd\n"
+    "cat /initrd/etc/motd\n"
+    "mkdir -p /tmp/rbos\n"
+    "echo sovereign userland online > /tmp/rbos/hello.txt\n"
+    "cat /tmp/rbos/hello.txt\n"
+    "wc /tmp/rbos/hello.txt\n"
+    "ls -l /tmp/rbos\n"
+    "cp /tmp/rbos/hello.txt /tmp/rbos/copy.txt\n"
+    "cat /tmp/rbos/copy.txt\n"
+    "mv /tmp/rbos/copy.txt /tmp/rbos/moved.txt\n"
+    "cat /tmp/rbos/moved.txt\n"
+    "rm /tmp/rbos/moved.txt\n"
+    "touch /tmp/rbos/touch.txt\n"
+    "head -n 1 /tmp/rbos/hello.txt\n"
+    "ls /tmp/rbos\n"
+    "echo RBOS_L6_COREUTILS_OK\n"
+    "echo RBOS_L6_RC_END\n";
+
+void userland_boot(void)
+{
+    char script[USERLAND_RC_CAPACITY];
+    uint32_t length = 0;
+    const char *source = "builtin";
+    struct ul_process *init;
+    struct ul_process *shell;
+    int status;
+
+    if (ul_runtime_init() != 0) {
+        ul_out_line("RBOS_L6_INIT_FAIL runtime");
+        return;
+    }
+
+    init = ul_process_register("init", 0);
+    if (init == 0) {
+        ul_out_line("RBOS_L6_INIT_FAIL process");
+        return;
+    }
+    ul_process_set_current(init);
+
+    ul_out_str("RBOS_L6_INIT_OK PID=");
+    ul_out_size((uint64_t)init->pid);
+    ul_out_line("");
+
+    ul_out_str("RBOS_L6_VFS_OK MOUNTS=");
+    ul_out_size((uint64_t)ul_vfs()->stats.mounts);
+    ul_out_line("");
+
+    shell = ul_process_register("sh", init->pid);
+    if (shell == 0) {
+        ul_out_line("RBOS_L6_INIT_FAIL shell");
+        ul_process_exit(init, 1);
+        return;
+    }
+
+    if (ul_read_text_file(UL_RC_PATH, script, sizeof(script), &length) == 0) {
+        source = "initrd";
+    } else {
+        ul_strncpy(script, fallback_rc, sizeof(script));
+        length = (uint32_t)(sizeof(fallback_rc) - 1u);
+    }
+
+    ul_out_str("RBOS_L6_RC_SOURCE=");
+    ul_out_line(source);
+    ul_out_line("RBOS_L6_SH_RC_BEGIN");
+
+    ul_process_set_current(shell);
+    status = sh_run_script(shell, script, length);
+    ul_process_set_current(init);
+
+    ul_out_line("RBOS_L6_SH_RC_END");
+    if (status == 0) {
+        ul_out_line("RBOS_L6_COREUTILS_OK");
+    } else {
+        ul_out_str("RBOS_L6_COREUTILS_FAIL STATUS=");
+        ul_out_int(status);
+        ul_out_line("");
+    }
+
+    ul_out_line("RBOS_L6_SHELL_READY");
+    ul_out_line("SHELL_READY");
+
+    ul_process_set_current(shell);
+    (void)sh_interactive(shell, USERLAND_IDLE_TICKS);
+    ul_out_line("RBOS_L6_SHELL_EXIT");
+
+    ul_process_exit(shell, 0);
+    ul_process_set_current(init);
+    ul_out_line("RBOS_L6_BOOT_OK");
+    ul_process_exit(init, status);
+}

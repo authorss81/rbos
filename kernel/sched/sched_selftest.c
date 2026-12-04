@@ -2,6 +2,7 @@
 #include "chase_lev.h"
 #include "sched.h"
 #include "serial.h"
+#include "userland.h"
 
 extern void kernel_poweroff(void);
 
@@ -86,6 +87,11 @@ static void demo_monitor(void *arg)
 
     serial_flush();
     sched_irq_restore(flags);
+
+    if (ok != 0) {
+        userland_boot();
+    }
+
     kernel_poweroff();
 
     for (;;) {

@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless test-virtio-headless test-peripherals-headless test-vfs-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless test-virtio-headless test-peripherals-headless test-vfs-headless test-userland-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -9,7 +9,7 @@ XORRISO ?= $(shell command -v xorriso 2>/dev/null)
 CFLAGS := -m64 -march=x86-64 -mtune=generic -std=gnu11 -O2 -ffreestanding -fno-pie -fno-pic \
           -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
           -fno-unwind-tables -mno-red-zone -mgeneral-regs-only \
-          -Wall -Wextra -Werror -Ikernel/arch/x86_64 -Ikernel/mem -Ikernel/sched -Ikernel/drivers -Ifs
+          -Wall -Wextra -Werror -Ikernel/arch/x86_64 -Ikernel/mem -Ikernel/sched -Ikernel/drivers -Ifs -Iuserland
 ASFLAGS := -m64 -ffreestanding -fno-pie -fno-pic -c
 LDFLAGS := -m elf_x86_64 -nostdlib -z noexecstack -T kernel/boot/linker.ld
 
@@ -48,7 +48,11 @@ KERNEL_OBJS := \
 	build/kernel/fs/devfs.o \
 	build/kernel/fs/tarfs.o \
 	build/kernel/fs/simplefs.o \
-	build/kernel/fs/fs_selftest.o
+	build/kernel/fs/fs_selftest.o \
+	build/userland/ulib.o \
+	build/userland/coreutils.o \
+	build/userland/sh.o \
+	build/userland/init.o
 
 all: iso
 
@@ -101,6 +105,10 @@ build/kernel/fs/%.o: fs/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+build/userland/%.o: userland/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 rbos.bin: $(KERNEL_OBJS) kernel/boot/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
 
@@ -130,9 +138,13 @@ test-headless: iso
 	bash tests/headless_qemu/check_virtio.sh
 	bash tests/headless_qemu/check_peripherals.sh
 	bash tests/headless_qemu/check_vfs.sh
+	bash tests/headless_qemu/check_userland.sh
 
 test-vfs-headless: iso
 	bash tests/headless_qemu/check_vfs.sh
+
+test-userland-headless: iso
+	bash tests/headless_qemu/check_userland.sh
 
 test-virtio-headless: iso
 	bash tests/headless_qemu/check_virtio.sh

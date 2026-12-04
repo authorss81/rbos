@@ -18,16 +18,32 @@ static const struct devfs_device devfs_null = { DEVFS_NULL, "null" };
 static int devfs_read(struct vfs_node *node, uint64_t offset, void *buffer,
                       uint32_t length, uint32_t *out_length)
 {
-    (void)node;
-    (void)offset;
-    (void)buffer;
-    (void)length;
+    const struct devfs_device *device;
+    char *bytes = (char *)buffer;
+    uint32_t read = 0;
 
-    if (out_length == 0) {
+    (void)offset;
+
+    if (node == 0 || out_length == 0) {
+        return -1;
+    }
+    if (length > 0 && buffer == 0) {
         return -1;
     }
 
-    *out_length = 0;
+    device = (const struct devfs_device *)node->private;
+    if (device != 0 && device->kind == DEVFS_UART) {
+        while (read < length) {
+            int value = serial_try_getc();
+
+            if (value < 0) {
+                break;
+            }
+            bytes[read++] = (char)value;
+        }
+    }
+
+    *out_length = read;
     return 0;
 }
 

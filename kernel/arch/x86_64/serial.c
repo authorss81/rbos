@@ -3,6 +3,7 @@
 
 #define COM1_BASE 0x3F8
 #define UART_LSR 5
+#define UART_LSR_DR 0x01
 #define UART_LSR_THRE 0x20
 #define UART_LSR_TEMT 0x40
 
@@ -65,4 +66,29 @@ void serial_flush(void)
 {
     while ((inb(COM1_BASE + UART_LSR) & UART_LSR_TEMT) == 0) {
     }
+}
+
+int serial_input_pending(void)
+{
+    return (inb(COM1_BASE + UART_LSR) & UART_LSR_DR) != 0;
+}
+
+int serial_try_getc(void)
+{
+    if (serial_input_pending() == 0) {
+        return -1;
+    }
+
+    return (int)(uint8_t)inb(COM1_BASE);
+}
+
+int serial_getc(void)
+{
+    int value;
+
+    while ((value = serial_try_getc()) < 0) {
+        __asm__ volatile("pause");
+    }
+
+    return value;
 }

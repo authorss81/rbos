@@ -83,3 +83,18 @@ boot path prints `RBOS_L5_RAMFS_OK`, `RBOS_L5_DEVFS_OK`,
 `make test-vfs-headless` boots headless QEMU twice against the same raw disk,
 asserts file create/write/read and TarFS listing on the first boot, then asserts
 that the SimpleFS file is read back after reboot.
+
+## Tier 2 Layer 6a (`userland-shell`)
+
+`userland/` adds the sovereign userland runtime, PID 1 `init`, an interactive
+`sh`, and coreutils layered over the kernel VFS and COM1 serial console. `init`
+mounts DevFS at `/dev` and the TarFS initrd at `/initrd`, registers itself as
+PID 1, spawns `sh` as PID 2, and runs `/initrd/etc/rc` through the shell. The
+boot script exercises `echo`, `cat`, `ls`, `pwd`, `uname`, `mkdir`, `cp`, `mv`,
+`rm`, `touch`, `head`, and `wc` against the VFS, then `sh` becomes interactive
+on `/dev/uart` with line editing and `>` redirection. The boot path prints
+`RBOS_L6_INIT_OK PID=1`, `RBOS_L6_VFS_OK`, `RBOS_L6_RC_SOURCE=initrd`,
+`RBOS_L6_SH_RC_BEGIN`, `RBOS_L6_COREUTILS_OK`, `RBOS_L6_SH_RC_END`,
+`RBOS_L6_SHELL_READY`, `SHELL_READY`, and `RBOS_L6_BOOT_OK`.
+`make test-userland-headless` boots headless QEMU, asserts the init -> sh ->
+coreutils serial script, then pipes interactive commands to the COM1 shell.
