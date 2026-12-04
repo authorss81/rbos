@@ -220,3 +220,110 @@ test "vfs: stat reports inode metadata for files and dirs"
     expect std.ok to be yes
     expect std.kind to be "dir"
 end
+
+test "vfs: path canonicalization handles trailing separators and relative segments"
+    import SimVfs
+    expect SimVfs.normalize_path("/foo/") to be "/foo"
+    expect SimVfs.normalize_path("foo/./bar/") to be "/foo/bar"
+    expect SimVfs.normalize_path("/a//b/../../c/.") to be "/c"
+    expect SimVfs.normalize_path("//") to be "/"
+    expect SimVfs.path_join("/a/b/..", "c") to be "/a/c"
+    set parts to SimVfs.path_parts("/a/b/../c")
+    expect length(parts) to be 2
+    expect parts[0] to be "a"
+    expect parts[1] to be "c"
+end
+
+test "vfs: ramfs fd open read write append and close"
+    import SimVfs
+    set fs to SimVfs.ramfs_new()
+    set fs to SimVfs.fs_write_file(fs, "/note.txt", "hello", 420).fs
+    set op to SimVfs.fs_open(fs, "/note.txt", 2)
+    expect op.ok to be yes
+    expect op.fd to be 0
+    set fs to op.fs
+    set rd to SimVfs.fs_read_fd(fs, op.fd, 2)
+    expect rd.ok to be yes
+    expect rd.data to be "he"
+    set fs to rd.fs
+    set wr to SimVfs.fs_write_fd(fs, op.fd, "LLO")
+    expect wr.ok to be yes
+    set fs to wr.fs
+    expect SimVfs.fs_read_file(fs, "/note.txt").data to be "heLLO"
+    set cl to SimVfs.fs_close(fs, op.fd)
+    expect cl.ok to be yes
+    set fs to cl.fs
+    set bad to SimVfs.fs_read_fd(fs, op.fd, 1)
+    expect bad.ok to be no
+    expect bad.reason to be "bad_fd"
+end
+
+test "vfs: append fd writes at end and fd bounds report exhaustion"
+    import SimVfs
+    set fs to SimVfs.ramfs_new()
+    set fs to SimVfs.fs_write_file(fs, "/log.txt", "a", 420).fs
+    set op to SimVfs.fs_open(fs, "/log.txt", 3)
+    expect op.ok to be yes
+    set fs to op.fs
+    set fs to SimVfs.fs_write_fd(fs, op.fd, "b").fs
+    expect SimVfs.fs_read_file(fs, "/log.txt").data to be "ab"
+    set fs to SimVfs.fs_close(fs, op.fd).fs
+    set table to SimVfs.new_fd_table(1)
+    set first to SimVfs.fd_alloc(table, "/x", 0)
+    expect first.ok to be yes
+    set full to SimVfs.fd_alloc(first.table, "/y", 0)
+    expect full.ok to be no
+    expect full.reason to be "fd_exhausted"
+    expect SimVfs.fd_get(first.table, 1).reason to be "bad_fd"
+end
+
+test "vfs: devfs null discards data while uart retains target"
+    import SimVfs
+    set dev to SimVfs.devfs_new()
+    set empty to SimVfs.fs_read_file(dev, "/dev/null")
+    expect empty.ok to be yes
+    expect empty.data to be ""
+    set wr to SimVfs.fs_write_file(dev, "/dev/null", "discard", 438)
+    expect wr.ok to be yes
+    set after to SimVfs.fs_read_file(wr.fs, "/dev/null")
+    expect after.data to be ""
+    set uart to SimVfs.fs_read_file(dev, "/dev/uart")
+    expect uart.ok to be yes
+    expect uart.data to be "uart"
+end
+
+test "vfs: writes through a mount stay in the mounted filesystem"
+    import SimVfs
+    set root to SimVfs.vfs_new()
+    set tar to SimVfs.tarfs_new("hello.txt:inside\n")
+    set m to SimVfs.vfs_mount(root, "/mnt/tar", tar)
+    expect m.ok to be yes
+    set root to m.fs
+    set wr to SimVfs.vfs_write_file(root, "/mnt/tar/new.txt", "mounted")
+    expect wr.ok to be yes
+    set root to wr.fs
+    set rd to SimVfs.vfs_read_file(root, "/mnt/tar/new.txt")
+    expect rd.ok to be yes
+    expect rd.data to be "mounted"
+    expect SimVfs.vfs_read_file(root, "/new.txt").ok to be no
+    set mk to SimVfs.vfs_mkdir_p(root, "/mnt/tar/deep/dir")
+    expect mk.ok to be yes
+    set root to mk.fs
+    expect SimVfs.vfs_lookup(root, "/mnt/tar/deep/dir").ok to be yes
+    set rm to SimVfs.vfs_unlink(root, "/mnt/tar/new.txt")
+    expect rm.ok to be yes
+    set root to rm.fs
+    expect SimVfs.vfs_read_file(root, "/mnt/tar/new.txt").ok to be no
+end
+
+test "vfs: mount-aware mkdev and stat wrappers report device nodes"
+    import SimVfs
+    set root to SimVfs.vfs_new()
+    set mk to SimVfs.vfs_mkdev(root, "/dev/kbd", "kbd")
+    expect mk.ok to be yes
+    set root to mk.fs
+    set st to SimVfs.vfs_stat(root, "/dev/kbd")
+    expect st.ok to be yes
+    expect st.kind to be "dev"
+    expect st.name to be "kbd"
+end

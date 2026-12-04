@@ -532,6 +532,9 @@ module SimVfs
             give back {ok: no, reason: "is_dir", path: v32_norm}
         end
         if v32_inode.kind is "dev" then
+            if v32_inode.target is "null" then
+                give back {ok: yes, data: "", inode: v32_inode, path: v32_norm, reason: "ok"}
+            end
             give back {ok: yes, data: v32_inode.target, inode: v32_inode, path: v32_norm, reason: "ok"}
         end
         give back {ok: yes, data: v32_inode.data, inode: v32_inode, path: v32_norm, reason: "ok"}
@@ -857,11 +860,14 @@ module SimVfs
     end
 
     to ramfs_new()
-        give back new_fs("ramfs")
+        set v70_fs to new_fs("ramfs")
+        set v70_fs.fds to new_fd_table(MAX_FDS)
+        give back v70_fs
     end
 
     to devfs_new()
         set v48_fs to new_fs("devfs")
+        set v48_fs.fds to new_fd_table(MAX_FDS)
         set v48_mk to fs_mkdir_p(v48_fs, "/dev")
         set v48_fs to v48_mk.fs
         set v48_uart to fs_mkdev(v48_fs, "/dev/uart", "uart", 438)
@@ -881,6 +887,7 @@ module SimVfs
 
     to tarfs_new(v50_blob)
         set v50_fs to new_fs("tarfs")
+        set v50_fs.fds to new_fd_table(MAX_FDS)
         set v50_lines to split(v50_blob, "\n")
         for each v50_line in v50_lines
             set v50_len to str_len(v50_line)
@@ -925,15 +932,113 @@ module SimVfs
     end
 
     to vfs_mkdir(v53_vfs, v53_path)
-        give back fs_mkdir(v53_vfs, v53_path)
+        set v53_norm to normalize_path(v53_path)
+        set v53_res to resolve_mount(v53_vfs, v53_norm)
+        if v53_res.mounted then
+            set v53_mk to fs_mkdir(v53_res.fs, v53_res.rel_path)
+            if v53_mk.ok is no then
+                give back {ok: no, fs: v53_vfs, reason: v53_mk.reason, path: v53_norm}
+            end
+            set v53_mounts to []
+            for each v53_m in v53_vfs.mounts
+                if v53_m.path is v53_res.mount_path then
+                    set v53_mounts to push(v53_mounts, new_mount(v53_m.path, v53_mk.fs))
+                else
+                    set v53_mounts to push(v53_mounts, v53_m)
+                end
+            end
+            set v53_vfs.mounts to v53_mounts
+            give back {ok: yes, fs: v53_vfs, path: v53_norm, reason: "ok"}
+        end
+        give back fs_mkdir(v53_vfs, v53_norm)
     end
 
     to vfs_mkdir_p(v54_vfs, v54_path)
-        give back fs_mkdir_p(v54_vfs, v54_path)
+        set v54_norm to normalize_path(v54_path)
+        set v54_res to resolve_mount(v54_vfs, v54_norm)
+        if v54_res.mounted then
+            set v54_mk to fs_mkdir_p(v54_res.fs, v54_res.rel_path)
+            if v54_mk.ok is no then
+                give back {ok: no, fs: v54_vfs, reason: v54_mk.reason, path: v54_norm}
+            end
+            set v54_mounts to []
+            for each v54_m in v54_vfs.mounts
+                if v54_m.path is v54_res.mount_path then
+                    set v54_mounts to push(v54_mounts, new_mount(v54_m.path, v54_mk.fs))
+                else
+                    set v54_mounts to push(v54_mounts, v54_m)
+                end
+            end
+            set v54_vfs.mounts to v54_mounts
+            give back {ok: yes, fs: v54_vfs, path: v54_norm, reason: "ok"}
+        end
+        give back fs_mkdir_p(v54_vfs, v54_norm)
     end
 
     to vfs_write_file(v55_vfs, v55_path, v55_data)
-        give back fs_write_file(v55_vfs, v55_path, v55_data, 420)
+        set v55_norm to normalize_path(v55_path)
+        set v55_res to resolve_mount(v55_vfs, v55_norm)
+        if v55_res.mounted then
+            set v55_wr to fs_write_file(v55_res.fs, v55_res.rel_path, v55_data, 420)
+            if v55_wr.ok is no then
+                give back {ok: no, fs: v55_vfs, reason: v55_wr.reason, path: v55_norm}
+            end
+            set v55_mounts to []
+            for each v55_m in v55_vfs.mounts
+                if v55_m.path is v55_res.mount_path then
+                    set v55_mounts to push(v55_mounts, new_mount(v55_m.path, v55_wr.fs))
+                else
+                    set v55_mounts to push(v55_mounts, v55_m)
+                end
+            end
+            set v55_vfs.mounts to v55_mounts
+            give back {ok: yes, fs: v55_vfs, path: v55_norm, inode: v55_wr.inode, reason: "ok"}
+        end
+        give back fs_write_file(v55_vfs, v55_norm, v55_data, 420)
+    end
+
+    to vfs_unlink(v66_vfs, v66_path)
+        set v66_norm to normalize_path(v66_path)
+        set v66_res to resolve_mount(v66_vfs, v66_norm)
+        if v66_res.mounted then
+            set v66_rm to fs_unlink(v66_res.fs, v66_res.rel_path)
+            if v66_rm.ok is no then
+                give back {ok: no, fs: v66_vfs, reason: v66_rm.reason, path: v66_norm}
+            end
+            set v66_mounts to []
+            for each v66_m in v66_vfs.mounts
+                if v66_m.path is v66_res.mount_path then
+                    set v66_mounts to push(v66_mounts, new_mount(v66_m.path, v66_rm.fs))
+                else
+                    set v66_mounts to push(v66_mounts, v66_m)
+                end
+            end
+            set v66_vfs.mounts to v66_mounts
+            give back {ok: yes, fs: v66_vfs, path: v66_norm, reason: "ok"}
+        end
+        give back fs_unlink(v66_vfs, v66_norm)
+    end
+
+    to vfs_mkdev(v67_vfs, v67_path, v67_target)
+        set v67_norm to normalize_path(v67_path)
+        set v67_res to resolve_mount(v67_vfs, v67_norm)
+        if v67_res.mounted then
+            set v67_mk to fs_mkdev(v67_res.fs, v67_res.rel_path, v67_target, 438)
+            if v67_mk.ok is no then
+                give back {ok: no, fs: v67_vfs, reason: v67_mk.reason, path: v67_norm}
+            end
+            set v67_mounts to []
+            for each v67_m in v67_vfs.mounts
+                if v67_m.path is v67_res.mount_path then
+                    set v67_mounts to push(v67_mounts, new_mount(v67_m.path, v67_mk.fs))
+                else
+                    set v67_mounts to push(v67_mounts, v67_m)
+                end
+            end
+            set v67_vfs.mounts to v67_mounts
+            give back {ok: yes, fs: v67_vfs, path: v67_norm, inode: v67_mk.inode, reason: "ok"}
+        end
+        give back fs_mkdev(v67_vfs, v67_norm, v67_target, 438)
     end
 
     to vfs_read_file(v56_vfs, v56_path)
@@ -1088,6 +1193,10 @@ module SimVfs
         end
         set v64_inode to v64_res.inode
         give back {ok: yes, kind: v64_inode.kind, name: v64_inode.name, size: v64_inode.size, mode: v64_inode.mode, reason: "ok"}
+    end
+
+    to vfs_stat(v68_vfs, v68_path)
+        give back fs_stat(v68_vfs, v68_path)
     end
 
     export all
