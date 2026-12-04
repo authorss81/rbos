@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless test-virtio-headless test-peripherals-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless test-virtio-headless test-peripherals-headless test-vfs-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -9,7 +9,7 @@ XORRISO ?= $(shell command -v xorriso 2>/dev/null)
 CFLAGS := -m64 -march=x86-64 -mtune=generic -std=gnu11 -O2 -ffreestanding -fno-pie -fno-pic \
           -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
           -fno-unwind-tables -mno-red-zone -mgeneral-regs-only \
-          -Wall -Wextra -Werror -Ikernel/arch/x86_64 -Ikernel/mem -Ikernel/sched -Ikernel/drivers
+          -Wall -Wextra -Werror -Ikernel/arch/x86_64 -Ikernel/mem -Ikernel/sched -Ikernel/drivers -Ifs
 ASFLAGS := -m64 -ffreestanding -fno-pie -fno-pic -c
 LDFLAGS := -m elf_x86_64 -nostdlib -z noexecstack -T kernel/boot/linker.ld
 
@@ -41,7 +41,14 @@ KERNEL_OBJS := \
 	build/kernel/drivers/virtio_input.o \
 	build/kernel/drivers/acpi.o \
 	build/kernel/drivers/nvme.o \
-	build/kernel/drivers/drivers_selftest.o
+	build/kernel/drivers/drivers_selftest.o \
+	build/kernel/fs/initrd_blob.o \
+	build/kernel/fs/vfs.o \
+	build/kernel/fs/ramfs.o \
+	build/kernel/fs/devfs.o \
+	build/kernel/fs/tarfs.o \
+	build/kernel/fs/simplefs.o \
+	build/kernel/fs/fs_selftest.o
 
 all: iso
 
@@ -82,6 +89,18 @@ build/kernel/drivers/%.o: kernel/drivers/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+build/kernel/fs/initrd_blob.c: tools/mkinitrd.py
+	@mkdir -p $(dir $@)
+	python3 tools/mkinitrd.py $@
+
+build/kernel/fs/initrd_blob.o: build/kernel/fs/initrd_blob.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+build/kernel/fs/%.o: fs/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 rbos.bin: $(KERNEL_OBJS) kernel/boot/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
 
@@ -110,6 +129,10 @@ test-headless: iso
 	bash tests/headless_qemu/check_sched.sh
 	bash tests/headless_qemu/check_virtio.sh
 	bash tests/headless_qemu/check_peripherals.sh
+	bash tests/headless_qemu/check_vfs.sh
+
+test-vfs-headless: iso
+	bash tests/headless_qemu/check_vfs.sh
 
 test-virtio-headless: iso
 	bash tests/headless_qemu/check_virtio.sh

@@ -2,6 +2,7 @@
 
 #include "acpi.h"
 #include "drivers_selftest.h"
+#include "fs_selftest.h"
 #include "gdt.h"
 #include "idt.h"
 #include "io.h"
@@ -71,6 +72,13 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info)
     serial_flush();
 
     drivers_selftest();
+
+    if (fs_selftest() != 0) {
+        serial_puts("RBOS_L5_SELFTEST_FAIL\n");
+        serial_flush();
+        kernel_poweroff();
+        boot_halt();
+    }
 
     sched_demo_start();
 

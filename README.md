@@ -69,3 +69,17 @@ write/read checksum round-trip. The boot path prints
 `make test-peripherals-headless` attaches VirtIO-Net, VirtIO keyboard/mouse and
 an NVMe namespace to headless QEMU, asserts those markers, and requires QEMU to
 exit cleanly after the ACPI S5 poweroff.
+
+## Tier 2 Layer 5 (`vfs-storage`)
+
+`fs/` adds the kernel VFS mount layer, RAMFS, DevFS, a ustar TarFS initrd
+loader, and a read/write SimpleFS persisted over VirtIO-Block. RAMFS backs the
+root tree, DevFS exposes `/dev/uart` and `/dev/null`, TarFS mounts the generated
+`tools/mkinitrd.py` ustar image at `/initrd`, and SimpleFS formats a superblock,
+inode table and block bitmap on the block device before syncing file data. The
+boot path prints `RBOS_L5_RAMFS_OK`, `RBOS_L5_DEVFS_OK`,
+`RBOS_L5_VFS_MOUNT_OK`, `RBOS_L5_TARFS_LIST_OK`, `RBOS_L5_TARFS_READ_OK`,
+`RBOS_L5_TARFS_OK`, `RBOS_L5_SIMPLEFS_*`, and `RBOS_L5_BOOT_OK`.
+`make test-vfs-headless` boots headless QEMU twice against the same raw disk,
+asserts file create/write/read and TarFS listing on the first boot, then asserts
+that the SimpleFS file is read back after reboot.
