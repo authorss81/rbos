@@ -170,17 +170,13 @@ int pci_find_class(uint8_t class_code, uint8_t subclass, uint8_t prog_if,
     return -1;
 }
 
-int pci_find_virtio(uint16_t virtio_id, struct pci_device *out)
+static int pci_collect_virtio(uint16_t virtio_id, struct pci_device *devices,
+                             int capacity)
 {
-    struct pci_device devices[32];
     int count = 0;
 
-    if (out == 0) {
-        return -1;
-    }
-
-    for (uint32_t bus = 0; bus < 256 && count < 32; ++bus) {
-        for (uint32_t slot = 0; slot < 32 && count < 32; ++slot) {
+    for (uint32_t bus = 0; bus < 256 && count < capacity; ++bus) {
+        for (uint32_t slot = 0; slot < 32 && count < capacity; ++slot) {
             struct pci_device probe;
             uint8_t functions = 1;
 
@@ -215,6 +211,38 @@ int pci_find_virtio(uint16_t virtio_id, struct pci_device *out)
         }
     }
 
+    return count;
+}
+
+int pci_find_virtio_nth(uint16_t virtio_id, int index,
+                        struct pci_device *out)
+{
+    struct pci_device devices[32];
+    int count;
+
+    if (out == 0 || index < 0) {
+        return -1;
+    }
+
+    count = pci_collect_virtio(virtio_id, devices, 32);
+    if (index >= count) {
+        return -1;
+    }
+
+    *out = devices[index];
+    return 0;
+}
+
+int pci_find_virtio(uint16_t virtio_id, struct pci_device *out)
+{
+    struct pci_device devices[32];
+    int count;
+
+    if (out == 0) {
+        return -1;
+    }
+
+    count = pci_collect_virtio(virtio_id, devices, 32);
     if (count == 0) {
         return -1;
     }

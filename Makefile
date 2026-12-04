@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless test-virtio-headless test-peripherals-headless test-vfs-headless test-userland-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless test-virtio-headless test-peripherals-headless test-vfs-headless test-userland-headless test-desktop-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -9,7 +9,7 @@ XORRISO ?= $(shell command -v xorriso 2>/dev/null)
 CFLAGS := -m64 -march=x86-64 -mtune=generic -std=gnu11 -O2 -ffreestanding -fno-pie -fno-pic \
           -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
           -fno-unwind-tables -mno-red-zone -mgeneral-regs-only \
-          -Wall -Wextra -Werror -Ikernel/arch/x86_64 -Ikernel/mem -Ikernel/sched -Ikernel/drivers -Ifs -Iuserland
+          -Wall -Wextra -Werror -Ikernel/arch/x86_64 -Ikernel/mem -Ikernel/sched -Ikernel/drivers -Ifs -Iuserland -Idesktop
 ASFLAGS := -m64 -ffreestanding -fno-pie -fno-pic -c
 LDFLAGS := -m elf_x86_64 -nostdlib -z noexecstack -T kernel/boot/linker.ld
 
@@ -52,7 +52,11 @@ KERNEL_OBJS := \
 	build/userland/ulib.o \
 	build/userland/coreutils.o \
 	build/userland/sh.o \
-	build/userland/init.o
+	build/userland/init.o \
+	build/desktop/compositor.o \
+	build/desktop/terminal.o \
+	build/desktop/input.o \
+	build/desktop/desktop.o
 
 all: iso
 
@@ -109,6 +113,10 @@ build/userland/%.o: userland/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+build/desktop/%.o: desktop/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 rbos.bin: $(KERNEL_OBJS) kernel/boot/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
 
@@ -139,12 +147,16 @@ test-headless: iso
 	bash tests/headless_qemu/check_peripherals.sh
 	bash tests/headless_qemu/check_vfs.sh
 	bash tests/headless_qemu/check_userland.sh
+	bash tests/headless_qemu/check_desktop.sh
 
 test-vfs-headless: iso
 	bash tests/headless_qemu/check_vfs.sh
 
 test-userland-headless: iso
 	bash tests/headless_qemu/check_userland.sh
+
+test-desktop-headless: iso
+	bash tests/headless_qemu/check_desktop.sh
 
 test-virtio-headless: iso
 	bash tests/headless_qemu/check_virtio.sh
@@ -159,10 +171,16 @@ test-mem-headless: iso
 	bash tests/headless_qemu/check_mem.sh
 
 run-headless: iso
-	qemu-system-x86_64 -cdrom rbos.iso -serial stdio -display none -no-reboot
+	qemu-system-x86_64 -cdrom rbos.iso -serial stdio -display none -no-reboot \
+		-device virtio-gpu-pci,id=gpu0 \
+		-device virtio-keyboard-pci,id=kbd0 \
+		-device virtio-mouse-pci,id=mouse0
 
 run: iso
-	qemu-system-x86_64 -cdrom rbos.iso
+	qemu-system-x86_64 -cdrom rbos.iso \
+		-device virtio-gpu-pci,id=gpu0 \
+		-device virtio-keyboard-pci,id=kbd0 \
+		-device virtio-mouse-pci,id=mouse0
 
 clean:
 	rm -rf build rbos.iso rbos.bin

@@ -98,3 +98,24 @@ on `/dev/uart` with line editing and `>` redirection. The boot path prints
 `RBOS_L6_SHELL_READY`, `SHELL_READY`, and `RBOS_L6_BOOT_OK`.
 `make test-userland-headless` boots headless QEMU, asserts the init -> sh ->
 coreutils serial script, then pipes interactive commands to the COM1 shell.
+
+## Tier 2 Layer 6b (`desktop-wm`)
+
+`desktop/` adds the framebuffer desktop workspace layered over the Layer 4
+VirtIO-GPU scanout. The compositor maintains a clipped 32-bit BGRA surface,
+draws a gradient desktop, a task bar, and three overlapping 2D windows
+(Terminal Workspace, Compositor, and Input Router), then transfers and flushes
+the composed framebuffer back to the VirtIO-GPU resource. The terminal pane is
+a real character grid with an 8x8 bitmap font, line wrapping, scrolling,
+backspace handling, a command buffer (`help`, `uname`, `windows`, `input`,
+`clear`, `about`), and a focused cursor. The VirtIO-Input router supports
+multiple keyboard and mouse devices, translates HID relative/absolute motion
+into a clamped framebuffer cursor, tracks buttons and shift state, raises the
+window under a left click, and routes printable keys into the focused terminal.
+The boot path prints `RBOS_L6_DESKTOP_READY`, `RBOS_L6_DESKTOP_INPUT_ROUTE_OK`,
+`RBOS_L6_DESKTOP_OK` with the framebuffer checksum, and
+`RBOS_L6_DESKTOP_COMPOSITOR_OK`; the compositor then runs as a scheduler fiber
+alongside the serial shell. `make run` attaches `virtio-gpu-pci`,
+`virtio-keyboard-pci`, and `virtio-mouse-pci`, while
+`make test-desktop-headless` boots headless QEMU with the same devices and
+asserts the compositor, terminal, and input-routing markers.

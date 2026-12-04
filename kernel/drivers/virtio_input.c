@@ -13,8 +13,9 @@
 #define VIRTIO_INPUT_CFG_DATA_OFFSET 0x08u
 #define VIRTIO_INPUT_NAME_LENGTH 64u
 #define VIRTIO_INPUT_QUEUE_SIZE 32u
+#define VIRTIO_INPUT_MAX_DEVICES 4u
 
-struct virtio_input_state {
+struct virtio_input_device {
     struct virtio_dev device;
     struct virtqueue event_queue;
     struct virtio_input_event event_buffer;
@@ -28,175 +29,206 @@ struct virtio_input_state {
     int ready;
 };
 
-static struct virtio_input_state input;
+static struct virtio_input_device devices[VIRTIO_INPUT_MAX_DEVICES];
+static uint32_t device_count;
+static uint32_t poll_cursor;
 
-static uint8_t input_config_read8(uint8_t select, uint8_t subsel,
+static uint8_t input_config_read8(struct virtio_input_device *device,
+                                  uint8_t select, uint8_t subsel,
                                   uint16_t offset)
 {
-    virtio_write8(input.device.device_cfg, 0, select);
-    virtio_write8(input.device.device_cfg, 1, subsel);
+    virtio_write8(device->device.device_cfg, 0, select);
+    virtio_write8(device->device.device_cfg, 1, subsel);
 
-    return virtio_read8(input.device.device_cfg,
+    return virtio_read8(device->device.device_cfg,
                         VIRTIO_INPUT_CFG_DATA_OFFSET + offset);
 }
 
-static void input_read_name(void)
+static void input_read_name(struct virtio_input_device *device)
 {
     uint8_t size;
     uint32_t copied = 0;
 
-    virtio_write8(input.device.device_cfg, 0, VIRTIO_INPUT_CFG_ID_NAME);
-    virtio_write8(input.device.device_cfg, 1, 0);
-    size = virtio_read8(input.device.device_cfg, 2);
+    virtio_write8(device->device.device_cfg, 0, VIRTIO_INPUT_CFG_ID_NAME);
+    virtio_write8(device->device.device_cfg, 1, 0);
+    size = virtio_read8(device->device.device_cfg, 2);
 
     if (size > VIRTIO_INPUT_NAME_LENGTH - 1u) {
         size = VIRTIO_INPUT_NAME_LENGTH - 1u;
     }
 
     for (uint32_t index = 0; index < size; ++index) {
-        uint8_t value = input_config_read8(VIRTIO_INPUT_CFG_ID_NAME, 0,
-                                           (uint16_t)index);
+        uint8_t value = input_config_read8(device, VIRTIO_INPUT_CFG_ID_NAME,
+                                           0, (uint16_t)index);
 
         if (value == 0) {
             break;
         }
-        input.name[copied++] = (char)value;
+        device->name[copied++] = (char)value;
     }
 
-    input.name[copied] = '\0';
-    input.name_length = (uint8_t)copied;
+    device->name[copied] = '\0';
+    device->name_length = (uint8_t)copied;
 }
 
-static void input_read_ids(void)
+static void input_read_ids(struct virtio_input_device *device)
 {
     uint8_t size;
 
-    virtio_write8(input.device.device_cfg, 0, VIRTIO_INPUT_CFG_ID_DEVIDS);
-    virtio_write8(input.device.device_cfg, 1, 0);
-    size = virtio_read8(input.device.device_cfg, 2);
+    virtio_write8(device->device.device_cfg, 0, VIRTIO_INPUT_CFG_ID_DEVIDS);
+    virtio_write8(device->device.device_cfg, 1, 0);
+    size = virtio_read8(device->device.device_cfg, 2);
 
     if (size >= 8u) {
-        input.bustype = (uint16_t)input_config_read8(
-            VIRTIO_INPUT_CFG_ID_DEVIDS, 0, 0) |
+        device->bustype = (uint16_t)input_config_read8(
+            device, VIRTIO_INPUT_CFG_ID_DEVIDS, 0, 0) |
             (uint16_t)((uint16_t)input_config_read8(
-                VIRTIO_INPUT_CFG_ID_DEVIDS, 0, 1) << 8);
-        input.vendor = (uint16_t)input_config_read8(
-            VIRTIO_INPUT_CFG_ID_DEVIDS, 0, 2) |
+                device, VIRTIO_INPUT_CFG_ID_DEVIDS, 0, 1) << 8);
+        device->vendor = (uint16_t)input_config_read8(
+            device, VIRTIO_INPUT_CFG_ID_DEVIDS, 0, 2) |
             (uint16_t)((uint16_t)input_config_read8(
-                VIRTIO_INPUT_CFG_ID_DEVIDS, 0, 3) << 8);
-        input.product = (uint16_t)input_config_read8(
-            VIRTIO_INPUT_CFG_ID_DEVIDS, 0, 4) |
+                device, VIRTIO_INPUT_CFG_ID_DEVIDS, 0, 3) << 8);
+        device->product = (uint16_t)input_config_read8(
+            device, VIRTIO_INPUT_CFG_ID_DEVIDS, 0, 4) |
             (uint16_t)((uint16_t)input_config_read8(
-                VIRTIO_INPUT_CFG_ID_DEVIDS, 0, 5) << 8);
+                device, VIRTIO_INPUT_CFG_ID_DEVIDS, 0, 5) << 8);
     }
 }
 
-static int input_post_event(void)
+static int input_post_event(struct virtio_input_device *device)
 {
     struct virtq_buffer buffer;
     uint16_t head = 0;
 
-    memset(&input.event_buffer, 0, sizeof(input.event_buffer));
-    buffer.addr = (uint64_t)(uintptr_t)&input.event_buffer;
-    buffer.len = (uint32_t)sizeof(input.event_buffer);
+    memset(&device->event_buffer, 0, sizeof(device->event_buffer));
+    buffer.addr = (uint64_t)(uintptr_t)&device->event_buffer;
+    buffer.len = (uint32_t)sizeof(device->event_buffer);
     buffer.flags = VIRTQ_DESC_F_WRITE;
 
-    if (virtqueue_submit(&input.event_queue, &buffer, 1, &head) != 0) {
+    if (virtqueue_submit(&device->event_queue, &buffer, 1, &head) != 0) {
         return -1;
     }
 
-    input.event_posted = 1;
+    device->event_posted = 1;
+    return 0;
+}
+
+static int input_probe_one(struct virtio_input_device *device,
+                           const struct pci_device *pci)
+{
+    memset(device, 0, sizeof(*device));
+
+    if (virtio_pci_init(&device->device, pci) != 0) {
+        return -1;
+    }
+    if (virtio_begin(&device->device) != 0) {
+        return -1;
+    }
+    if (virtio_queue_setup(&device->device, 0, &device->event_queue) != 0) {
+        return -1;
+    }
+
+    input_read_name(device);
+    input_read_ids(device);
+
+    if (virtio_finish(&device->device) != 0) {
+        return -1;
+    }
+    if (input_post_event(device) != 0) {
+        return -1;
+    }
+
+    device->ready = 1;
     return 0;
 }
 
 int virtio_input_ready(void)
 {
-    return input.ready;
+    return device_count > 0 ? 1 : 0;
 }
 
 int virtio_input_probe(void)
 {
-    struct pci_device pci;
+    device_count = 0;
+    poll_cursor = 0;
 
-    input.ready = 0;
-    input.event_posted = 0;
-    input.events = 0;
-    input.vendor = 0;
-    input.product = 0;
-    input.bustype = 0;
-    memset(input.name, 0, sizeof(input.name));
+    for (uint32_t index = 0; index < VIRTIO_INPUT_MAX_DEVICES; ++index) {
+        struct pci_device pci;
+        struct virtio_input_device *device;
 
-    if (pci_find_virtio(VIRTIO_ID_INPUT, &pci) != 0) {
-        return 1;
+        if (pci_find_virtio_nth(VIRTIO_ID_INPUT, (int)index, &pci) != 0) {
+            break;
+        }
+
+        device = &devices[device_count];
+        if (input_probe_one(device, &pci) != 0) {
+            continue;
+        }
+        device_count++;
     }
 
-    if (virtio_pci_init(&input.device, &pci) != 0) {
-        return -1;
-    }
-    if (virtio_begin(&input.device) != 0) {
-        return -1;
-    }
-    if (virtio_queue_setup(&input.device, 0, &input.event_queue) != 0) {
-        return -1;
-    }
-
-    input_read_name();
-    input_read_ids();
-
-    if (virtio_finish(&input.device) != 0) {
-        return -1;
-    }
-
-    if (input_post_event() != 0) {
-        return -1;
-    }
-
-    input.ready = 1;
-    return 0;
+    return device_count > 0 ? 0 : 1;
 }
 
 int virtio_input_poll_event(struct virtio_input_event *event)
 {
-    struct virtio_input_event decoded;
-    uint16_t head = 0;
-    uint32_t used_length = 0;
-    int result;
-
-    if (input.ready == 0 || event == 0) {
+    if (device_count == 0 || event == 0) {
         return -1;
     }
-    if (input.event_posted == 0) {
-        if (input_post_event() != 0) {
+
+    for (uint32_t attempt = 0; attempt < device_count; ++attempt) {
+        struct virtio_input_device *device;
+        struct virtio_input_event decoded;
+        uint16_t head = 0;
+        uint32_t used_length = 0;
+        uint32_t index;
+        int result;
+
+        index = poll_cursor % device_count;
+        poll_cursor++;
+        device = &devices[index];
+
+        if (device->ready == 0) {
+            continue;
+        }
+        if (device->event_posted == 0) {
+            if (input_post_event(device) != 0) {
+                continue;
+            }
+        }
+
+        result = virtqueue_poll(&device->event_queue, &head, &used_length);
+        if (result < 0) {
+            continue;
+        }
+        if (result != 0) {
+            continue;
+        }
+
+        if (used_length < sizeof(decoded)) {
+            device->event_posted = 0;
+            continue;
+        }
+
+        decoded = device->event_buffer;
+        device->event_posted = 0;
+        device->events++;
+        *event = decoded;
+
+        if (input_post_event(device) != 0) {
             return -1;
         }
+
+        return 1;
     }
 
-    result = virtqueue_poll(&input.event_queue, &head, &used_length);
-    if (result != 0) {
-        return result;
-    }
-
-    if (used_length < sizeof(decoded)) {
-        input.event_posted = 0;
-        return 0;
-    }
-
-    decoded = input.event_buffer;
-    input.event_posted = 0;
-    input.events++;
-    *event = decoded;
-
-    if (input_post_event() != 0) {
-        return -1;
-    }
-
-    return 1;
+    return 0;
 }
 
-static void input_print_name(void)
+static void input_print_name(const struct virtio_input_device *device)
 {
-    for (uint32_t index = 0; index < input.name_length; ++index) {
-        char value = input.name[index];
+    for (uint32_t index = 0; index < device->name_length; ++index) {
+        char value = device->name[index];
 
         if (value < 0x20 || value > 0x7E) {
             value = '.';
@@ -208,25 +240,31 @@ static void input_print_name(void)
 int virtio_input_selftest(void)
 {
     struct virtio_input_event event;
+    uint32_t total_events = 0;
     int polled;
 
-    if (input.ready == 0) {
+    if (device_count == 0) {
         serial_puts("RBOS_L4_VIRTIO_INPUT_FAIL not_ready\n");
         return -1;
     }
 
     polled = virtio_input_poll_event(&event);
+    for (uint32_t index = 0; index < device_count; ++index) {
+        total_events += devices[index].events;
+    }
 
     serial_puts("RBOS_L4_VIRTIO_INPUT_OK NAME=");
-    input_print_name();
+    input_print_name(&devices[0]);
     serial_puts(" BUSTYPE=");
-    serial_write_hex(input.bustype);
+    serial_write_hex(devices[0].bustype);
     serial_puts(" VENDOR=");
-    serial_write_hex(input.vendor);
+    serial_write_hex(devices[0].vendor);
     serial_puts(" PRODUCT=");
-    serial_write_hex(input.product);
+    serial_write_hex(devices[0].product);
+    serial_puts(" DEVICES=");
+    serial_write_hex(device_count);
     serial_puts(" EVENTS=");
-    serial_write_hex(input.events);
+    serial_write_hex(total_events);
     serial_puts(" QUEUED=");
     serial_write_hex((uint64_t)(polled < 0 ? 0 : polled));
     serial_puts("\n");

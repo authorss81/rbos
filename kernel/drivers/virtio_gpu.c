@@ -99,8 +99,7 @@ struct virtio_gpu_attach_backing {
 struct virtio_gpu_state {
     struct virtio_dev device;
     struct virtqueue queue;
-    uint32_t width;
-    uint32_t height;
+    struct virtio_gpu_framebuffer framebuffer;
     int ready;
 };
 
@@ -159,12 +158,97 @@ int virtio_gpu_ready(void)
 
 uint32_t virtio_gpu_width(void)
 {
-    return gpu.width;
+    return gpu.framebuffer.width;
 }
 
 uint32_t virtio_gpu_height(void)
 {
-    return gpu.height;
+    return gpu.framebuffer.height;
+}
+
+const struct virtio_gpu_framebuffer *virtio_gpu_framebuffer(void)
+{
+    if (gpu.ready == 0 || gpu.framebuffer.pixels == 0) {
+        return 0;
+    }
+
+    return &gpu.framebuffer;
+}
+
+static int gpu_flush_region(uint32_t x, uint32_t y, uint32_t width,
+                            uint32_t height)
+{
+    struct virtio_gpu_transfer_to_host_2d transfer_request;
+    struct virtio_gpu_resource_flush flush_request;
+    struct virtio_gpu_ctrl_hdr response;
+
+    if (gpu.ready == 0 || gpu.framebuffer.pixels == 0 || width == 0 ||
+        height == 0) {
+        return -1;
+    }
+
+    memset(&transfer_request, 0, sizeof(transfer_request));
+    fill_header(&transfer_request.header,
+                VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D);
+    transfer_request.rect.x = x;
+    transfer_request.rect.y = y;
+    transfer_request.rect.width = width;
+    transfer_request.rect.height = height;
+    transfer_request.offset = (uint64_t)y * gpu.framebuffer.pitch +
+                              (uint64_t)x * 4ULL;
+    transfer_request.resource_id = VIRTIO_GPU_RESOURCE_ID;
+    if (gpu_command(&transfer_request, sizeof(transfer_request), &response,
+                    sizeof(response), VIRTIO_GPU_RESP_OK_NODATA) != 0) {
+        return -1;
+    }
+
+    memset(&flush_request, 0, sizeof(flush_request));
+    fill_header(&flush_request.header, VIRTIO_GPU_CMD_RESOURCE_FLUSH);
+    flush_request.rect.x = x;
+    flush_request.rect.y = y;
+    flush_request.rect.width = width;
+    flush_request.rect.height = height;
+    flush_request.resource_id = VIRTIO_GPU_RESOURCE_ID;
+    if (gpu_command(&flush_request, sizeof(flush_request), &response,
+                    sizeof(response), VIRTIO_GPU_RESP_OK_NODATA) != 0) {
+        return -1;
+    }
+
+    return 0;
+}
+
+int virtio_gpu_present(void)
+{
+    if (gpu.framebuffer.pixels == 0) {
+        return -1;
+    }
+
+    return gpu_flush_region(0, 0, gpu.framebuffer.width,
+                            gpu.framebuffer.height);
+}
+
+int virtio_gpu_present_rect(uint32_t x, uint32_t y, uint32_t width,
+                            uint32_t height)
+{
+    uint32_t right;
+    uint32_t bottom;
+
+    if (gpu.framebuffer.pixels == 0 || width == 0 || height == 0) {
+        return -1;
+    }
+    if (x >= gpu.framebuffer.width || y >= gpu.framebuffer.height) {
+        return 0;
+    }
+    right = x + width;
+    bottom = y + height;
+    if (right < x || right > gpu.framebuffer.width) {
+        right = gpu.framebuffer.width;
+    }
+    if (bottom < y || bottom > gpu.framebuffer.height) {
+        bottom = gpu.framebuffer.height;
+    }
+
+    return gpu_flush_region(x, y, right - x, bottom - y);
 }
 
 int virtio_gpu_probe(void)
@@ -172,8 +256,7 @@ int virtio_gpu_probe(void)
     struct pci_device pci;
 
     gpu.ready = 0;
-    gpu.width = 0;
-    gpu.height = 0;
+    memset(&gpu.framebuffer, 0, sizeof(gpu.framebuffer));
 
     if (pci_find_virtio(VIRTIO_ID_GPU, &pci) != 0) {
         return 1;
@@ -203,8 +286,6 @@ int virtio_gpu_selftest(void)
     struct virtio_gpu_resource_create_2d create_request;
     struct virtio_gpu_attach_backing attach_request;
     struct virtio_gpu_set_scanout scanout_request;
-    struct virtio_gpu_transfer_to_host_2d transfer_request;
-    struct virtio_gpu_resource_flush flush_request;
     struct virtio_gpu_ctrl_hdr response;
     uint32_t width = 0;
     uint32_t height = 0;
@@ -316,36 +397,16 @@ int virtio_gpu_selftest(void)
         return -1;
     }
 
-    memset(&transfer_request, 0, sizeof(transfer_request));
-    fill_header(&transfer_request.header,
-                VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D);
-    transfer_request.rect.x = 0;
-    transfer_request.rect.y = 0;
-    transfer_request.rect.width = width;
-    transfer_request.rect.height = height;
-    transfer_request.offset = 0;
-    transfer_request.resource_id = VIRTIO_GPU_RESOURCE_ID;
-    if (gpu_command(&transfer_request, sizeof(transfer_request), &response,
-                    sizeof(response), VIRTIO_GPU_RESP_OK_NODATA) != 0) {
+    gpu.framebuffer.pixels = framebuffer;
+    gpu.framebuffer.width = width;
+    gpu.framebuffer.height = height;
+    gpu.framebuffer.pitch = width * 4u;
+    gpu.framebuffer.bytes = framebuffer_bytes;
+
+    if (gpu_flush_region(0, 0, width, height) != 0) {
         serial_puts("RBOS_L4_VIRTIO_GPU_FAIL transfer\n");
         return -1;
     }
-
-    memset(&flush_request, 0, sizeof(flush_request));
-    fill_header(&flush_request.header, VIRTIO_GPU_CMD_RESOURCE_FLUSH);
-    flush_request.rect.x = 0;
-    flush_request.rect.y = 0;
-    flush_request.rect.width = width;
-    flush_request.rect.height = height;
-    flush_request.resource_id = VIRTIO_GPU_RESOURCE_ID;
-    if (gpu_command(&flush_request, sizeof(flush_request), &response,
-                    sizeof(response), VIRTIO_GPU_RESP_OK_NODATA) != 0) {
-        serial_puts("RBOS_L4_VIRTIO_GPU_FAIL flush\n");
-        return -1;
-    }
-
-    gpu.width = width;
-    gpu.height = height;
 
     serial_puts("RBOS_L4_VIRTIO_GPU_SCANOUT_OK\n");
     serial_puts("RBOS_L4_VIRTIO_GPU_OK WIDTH=");

@@ -1,11 +1,13 @@
 #include "userland.h"
 
 #include "coreutils.h"
+#include "desktop.h"
 #include "sh.h"
 #include "ulib.h"
 
 #define USERLAND_RC_CAPACITY 2048
 #define USERLAND_IDLE_TICKS 500
+#define USERLAND_DESKTOP_IDLE_TICKS 1500
 
 static const char fallback_rc[] =
     "echo RBOS_L6_RC_BEGIN\n"
@@ -89,11 +91,18 @@ void userland_boot(void)
         ul_out_line("");
     }
 
-    ul_out_line("RBOS_L6_SHELL_READY");
-    ul_out_line("SHELL_READY");
+    {
+        int desktop_status = desktop_boot();
+        uint64_t idle_ticks = desktop_status == 0
+                                  ? USERLAND_DESKTOP_IDLE_TICKS
+                                  : USERLAND_IDLE_TICKS;
 
-    ul_process_set_current(shell);
-    (void)sh_interactive(shell, USERLAND_IDLE_TICKS);
+        ul_out_line("RBOS_L6_SHELL_READY");
+        ul_out_line("SHELL_READY");
+
+        ul_process_set_current(shell);
+        (void)sh_interactive(shell, idle_ticks);
+    }
     ul_out_line("RBOS_L6_SHELL_EXIT");
 
     ul_process_exit(shell, 0);
