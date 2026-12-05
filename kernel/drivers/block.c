@@ -277,6 +277,30 @@ static int block_write_emulated(uint64_t lba, const void *buffer,
     return 0;
 }
 
+int block_nvme_read(uint64_t lba, void *buffer, uint32_t sector_count)
+{
+    if (buffer == 0 || sector_count == 0 || nvme_ready() == 0) {
+        return -1;
+    }
+    if (nvme_sector_size() == BLOCK_LOGICAL_SECTOR_SIZE) {
+        return block_nvme_read_512(lba, buffer, sector_count);
+    }
+
+    return block_read_emulated(lba, buffer, sector_count);
+}
+
+int block_nvme_write(uint64_t lba, const void *buffer, uint32_t sector_count)
+{
+    if (buffer == 0 || sector_count == 0 || nvme_ready() == 0) {
+        return -1;
+    }
+    if (nvme_sector_size() == BLOCK_LOGICAL_SECTOR_SIZE) {
+        return block_nvme_write_512(lba, buffer, sector_count);
+    }
+
+    return block_write_emulated(lba, buffer, sector_count);
+}
+
 int block_read(uint64_t lba, void *buffer, uint32_t sector_count)
 {
     if (buffer == 0 || sector_count == 0) {
@@ -288,11 +312,8 @@ int block_read(uint64_t lba, void *buffer, uint32_t sector_count)
     if (block_use_nvme() == 0) {
         return -1;
     }
-    if (nvme_sector_size() == BLOCK_LOGICAL_SECTOR_SIZE) {
-        return block_nvme_read_512(lba, buffer, sector_count);
-    }
 
-    return block_read_emulated(lba, buffer, sector_count);
+    return block_nvme_read(lba, buffer, sector_count);
 }
 
 int block_write(uint64_t lba, const void *buffer, uint32_t sector_count)
@@ -306,11 +327,8 @@ int block_write(uint64_t lba, const void *buffer, uint32_t sector_count)
     if (block_use_nvme() == 0) {
         return -1;
     }
-    if (nvme_sector_size() == BLOCK_LOGICAL_SECTOR_SIZE) {
-        return block_nvme_write_512(lba, buffer, sector_count);
-    }
 
-    return block_write_emulated(lba, buffer, sector_count);
+    return block_nvme_write(lba, buffer, sector_count);
 }
 
 int block_flush(void)

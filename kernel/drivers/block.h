@@ -14,4 +14,11 @@ int block_read(uint64_t lba, void *buffer, uint32_t sector_count);
 int block_write(uint64_t lba, const void *buffer, uint32_t sector_count);
 int block_flush(void);
 
+/*
+ * Backend-explicit NVMe access for driver self-tests.  Unlike block_read()/
+ * block_write(), these never fall back to a co-present virtio-blk device.
+ */
+int block_nvme_read(uint64_t lba, void *buffer, uint32_t sector_count);
+int block_nvme_write(uint64_t lba, const void *buffer, uint32_t sector_count);
+
 #endif

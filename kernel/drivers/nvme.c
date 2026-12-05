@@ -126,9 +126,25 @@ struct nvme_state {
     uint16_t cid;
     uint16_t last_status;
     uint16_t last_cid;
+    uint64_t frames_baseline;
+    uint64_t mmio_virt_base;
+    uint32_t mmio_pages;
+    uint32_t submit_count;
+    int frames_baseline_valid;
+    int mmio_mapped;
     int ready;
     int usable;
+    int io_quarantined;
+    int fault_mode;
+    int fault_delete_armed;
 };
+
+#define NVME_FAULT_NONE 0
+#define NVME_FAULT_DEPTH 1
+#define NVME_FAULT_ABORT 2
+#define NVME_FAULT_PROBE 3
+#define NVME_STATUS_SC_MASK 0xFFu
+#define NVME_STATUS_SC_INVALID_QID 0x02u
 
 static struct nvme_state nvme;
 
@@ -192,11 +208,17 @@ static int nvme_map_registers(uint64_t physical, uint32_t length,
         if (vmm_map_page(window + index * VMM_PAGE_SIZE,
                          page + index * VMM_PAGE_SIZE,
                          VMM_FLAG_WRITABLE | VMM_FLAG_PCD | VMM_FLAG_PWT) != 0) {
+            for (uint64_t mapped = 0; mapped < index; ++mapped) {
+                (void)vmm_unmap_page(window + mapped * VMM_PAGE_SIZE);
+            }
             return -1;
         }
     }
 
     *out = (volatile uint8_t *)(uintptr_t)(window + page_offset);
+    nvme.mmio_virt_base = window;
+    nvme.mmio_pages = (uint32_t)pages;
+    nvme.mmio_mapped = 1;
     next_nvme_window = window + NVME_MMIO_WINDOW_STRIDE;
     return 0;
 }
@@ -392,6 +414,7 @@ static int nvme_wait_cid(struct nvme_queue *queue, uint16_t cid,
         if (status == 0) {
             if (completion.cid != cid) {
                 nvme.usable = 0;
+                nvme.io_quarantined = 1;
                 return -1;
             }
             if ((completion.status >> 1) != 0) {
@@ -407,6 +430,7 @@ static int nvme_wait_cid(struct nvme_queue *queue, uint16_t cid,
     }
 
     nvme.usable = 0;
+    nvme.io_quarantined = 1;
     return -3;
 }
 
@@ -417,10 +441,12 @@ static int nvme_submit(struct nvme_queue *queue,
     uint16_t slot;
 
     if (queue == 0 || command == 0 || out_cid == 0 ||
-        queue->size == 0 || queue->outstanding >= queue->size) {
+        queue->size == 0 || queue->outstanding >= queue->size ||
+        nvme.io_quarantined != 0) {
         return -1;
     }
 
+    nvme.submit_count++;
     cid = (uint16_t)nvme_make_cid();
     slot = queue->sq_tail;
 
@@ -677,7 +703,8 @@ static int nvme_transfer_chunked(uint32_t opcode, uint64_t lba, void *buffer,
     uint32_t max_blocks;
 
     if (buffer == 0 || block_count == 0 || nvme.ready == 0 ||
-        nvme.nsid == 0 || nvme.max_transfer_blocks == 0) {
+        nvme.nsid == 0 || nvme.max_transfer_blocks == 0 ||
+        nvme.io_quarantined != 0) {
         return -1;
     }
     if (lba >= nvme.capacity ||
@@ -722,7 +749,8 @@ int nvme_flush(void)
     struct nvme_command command;
     uint32_t result = 0;
 
-    if (queue == 0 || nvme.ready == 0 || nvme.nsid == 0) {
+    if (queue == 0 || nvme.ready == 0 || nvme.nsid == 0 ||
+        nvme.io_quarantined != 0) {
         return -1;
     }
 
@@ -795,6 +823,24 @@ static void nvme_queue_release(struct nvme_queue *queue, int release_cq)
     queue->cq_doorbell = 0;
 }
 
+static int nvme_delete_sq(uint16_t qid)
+{
+    struct nvme_command command;
+    uint32_t result = 0;
+
+    if (nvme.fault_delete_armed != 0) {
+        nvme.fault_delete_armed = 0;
+        nvme.last_status = (uint16_t)((0x06u << 1) | 0x1u);
+        return -2;
+    }
+
+    memset(&command, 0, sizeof(command));
+    command.cdw0 = NVME_OP_ADMIN_DELETE_SQ;
+    command.cdw10 = (uint32_t)qid;
+
+    return nvme_admin_command(&command, &result);
+}
+
 static int nvme_delete_cq(uint16_t qid)
 {
     struct nvme_command command;
@@ -805,6 +851,205 @@ static int nvme_delete_cq(uint16_t qid)
     command.cdw10 = (uint32_t)qid;
 
     return nvme_admin_command(&command, &result);
+}
+
+static int nvme_delete_status_invalid_qid(int status)
+{
+    uint16_t raw;
+    uint16_t sc;
+    uint16_t sct;
+
+    if (status != -2) {
+        return 0;
+    }
+
+    raw = nvme.last_status;
+    sc = (uint16_t)((raw >> 1) & NVME_STATUS_SC_MASK);
+    sct = (uint16_t)((raw >> 9) & 0x7u);
+    if (sct == 1u && sc <= 2u) {
+        return 1;
+    }
+    if (sct == 0u && (sc == 0x02u || sc == 0x0Bu)) {
+        return 1;
+    }
+
+    return 0;
+}
+
+static int nvme_delete_status_fatal(int status, int exposed)
+{
+    if (status == 0) {
+        return 0;
+    }
+    if (nvme_delete_status_invalid_qid(status) != 0) {
+        return 0;
+    }
+    if (exposed == 0 && status == -2) {
+        return 0;
+    }
+
+    return 1;
+}
+
+static void nvme_controller_disable(void)
+{
+    uint32_t cc;
+
+    if (nvme.regs == 0) {
+        nvme.ready = 0;
+        return;
+    }
+
+    cc = nvme_read32(NVME_REG_CC);
+    cc &= ~NVME_CC_ENABLE;
+    nvme_write32(NVME_REG_CC, cc);
+    (void)nvme_wait_ready(0);
+    nvme_barrier();
+    nvme.ready = 0;
+}
+
+static void nvme_quarantine(void)
+{
+    nvme_controller_disable();
+    nvme.io_quarantined = 1;
+}
+
+/*
+ * Drop an I/O queue pair whose SQ may not have been created.  DELETE_SQ is
+ * attempted before DELETE_CQ because a timed-out CREATE_SQ can still have left
+ * the SQ live in the controller.  If either delete reports anything other than
+ * "invalid queue id", the controller is disabled before the host frames are
+ * released so it can never DMA into freed memory.
+ */
+static int nvme_abort_io_queue(struct nvme_queue *queue, uint16_t qid,
+                               int exposed)
+{
+    int fatal = 0;
+
+    if (nvme.ready == 0 || nvme.admin.size == 0 ||
+        nvme.io_quarantined != 0) {
+        fatal = 1;
+    } else {
+        int sq_status = nvme_delete_sq(qid);
+        int cq_status;
+
+        if (nvme_delete_status_fatal(sq_status, exposed) != 0) {
+            fatal = 1;
+        }
+        cq_status = nvme_delete_cq(qid);
+        if (nvme_delete_status_fatal(cq_status, exposed) != 0) {
+            fatal = 1;
+        }
+    }
+
+    if (fatal != 0) {
+        nvme_quarantine();
+    }
+    nvme_queue_release(queue, 1);
+    return fatal != 0 ? -1 : 0;
+}
+
+static void nvme_release_io_queues(void)
+{
+    for (uint32_t index = 0; index < NVME_MAX_IO_QUEUES; ++index) {
+        if (nvme.io[index].sq_phys != 0 || nvme.io[index].cq_phys != 0) {
+            nvme_queue_release(&nvme.io[index], 1);
+        }
+    }
+}
+
+static void nvme_release_admin_queue(void)
+{
+    if (nvme.admin.sq_phys != 0 || nvme.admin.cq_phys != 0) {
+        nvme_queue_release(&nvme.admin, 1);
+    }
+}
+
+static void nvme_release_mmio(void)
+{
+    if (nvme.mmio_mapped != 0) {
+        for (uint32_t index = 0; index < nvme.mmio_pages; ++index) {
+            (void)vmm_unmap_page(nvme.mmio_virt_base +
+                                 (uint64_t)index * VMM_PAGE_SIZE);
+        }
+    }
+
+    nvme.regs = 0;
+    nvme.mmio_virt_base = 0;
+    nvme.mmio_pages = 0;
+    nvme.mmio_mapped = 0;
+}
+
+static void nvme_teardown(void)
+{
+    nvme_controller_disable();
+    nvme_release_io_queues();
+    nvme_release_admin_queue();
+    nvme_release_mmio();
+    nvme.nsid = 0;
+    nvme.capacity = 0;
+    nvme.io_queue_count = 0;
+    nvme.io_next = 0;
+    nvme.ready = 0;
+    nvme.usable = 0;
+}
+
+static int nvme_selftest_queue_cleanup(void)
+{
+    struct nvme_queue queue;
+    uint64_t before = pmm_free_frames();
+    uint64_t page_frames = (uint64_t)nvme.page_size / PMM_PAGE_SIZE;
+    uint16_t qid = (uint16_t)(NVME_IO_QUEUE_ID + NVME_MAX_IO_QUEUES);
+
+    memset(&queue, 0, sizeof(queue));
+    if (nvme_queue_init(&queue, qid, 2u) != 0) {
+        return -1;
+    }
+    if (before < page_frames * 2u ||
+        before - pmm_free_frames() != page_frames * 2u) {
+        nvme_queue_release(&queue, 1);
+        return -1;
+    }
+
+    /* qid was never exposed through the admin queue: both deletes report
+     * invalid-queue-id, which must not force a controller reset. */
+    if (nvme_abort_io_queue(&queue, qid, 0) != 0 || queue.sq != 0 ||
+        queue.cq != 0 || queue.sq_phys != 0 || queue.cq_phys != 0 ||
+        queue.size != 0 || nvme.ready == 0 ||
+        pmm_free_frames() != before) {
+        nvme_queue_release(&queue, 1);
+        return -1;
+    }
+
+    serial_puts("RBOS_L4_NVME_QUEUE_CLEANUP_OK\n");
+    return 0;
+}
+
+static int nvme_selftest_abort_fatal(void)
+{
+    struct nvme_queue queue;
+    uint64_t before = pmm_free_frames();
+    uint16_t qid = (uint16_t)(NVME_IO_QUEUE_ID + NVME_MAX_IO_QUEUES);
+
+    memset(&queue, 0, sizeof(queue));
+    if (nvme_queue_init(&queue, qid, 2u) != 0) {
+        return -1;
+    }
+
+    nvme.fault_delete_armed = 1;
+    if (nvme_abort_io_queue(&queue, qid, 1) == 0) {
+        serial_puts("RBOS_L4_NVME_ABORT_FATAL_FAIL\n");
+        return -1;
+    }
+    if (queue.sq != 0 || queue.cq != 0 || queue.sq_phys != 0 ||
+        queue.cq_phys != 0 || queue.size != 0 || nvme.ready != 0 ||
+        pmm_free_frames() != before) {
+        serial_puts("RBOS_L4_NVME_ABORT_FATAL_FAIL\n");
+        return -1;
+    }
+
+    serial_puts("RBOS_L4_NVME_ABORT_FATAL_OK\n");
+    return 0;
 }
 
 static int nvme_create_io_queues(uint16_t size)
@@ -843,7 +1088,7 @@ static int nvme_create_io_queues(uint16_t size)
                 serial_puts(" io_status=");
                 serial_write_hex(nvme.last_status);
                 serial_puts("\n");
-                nvme_queue_release(queue, 1);
+                (void)nvme_abort_io_queue(queue, qid, 0);
                 return -1;
             }
             serial_puts("RBOS_L4_NVME_QUEUE_PARTIAL CQ qid=");
@@ -851,7 +1096,7 @@ static int nvme_create_io_queues(uint16_t size)
             serial_puts(" status=");
             serial_write_hex((uint64_t)status);
             serial_puts("\n");
-            nvme_queue_release(queue, 1);
+            (void)nvme_abort_io_queue(queue, qid, 0);
             break;
         }
 
@@ -863,7 +1108,7 @@ static int nvme_create_io_queues(uint16_t size)
         command.cdw11 = 1u | ((uint32_t)qid << 16);
         status = nvme_admin_command(&command, &result);
         if (status != 0) {
-            int release_cq = nvme_delete_cq(qid) == 0;
+            uint16_t sq_io_status = nvme.last_status;
 
             if (index == 0) {
                 serial_puts("RBOS_L4_NVME_FAIL create_sq qid=");
@@ -871,17 +1116,19 @@ static int nvme_create_io_queues(uint16_t size)
                 serial_puts(" status=");
                 serial_write_hex((uint64_t)status);
                 serial_puts(" io_status=");
-                serial_write_hex(nvme.last_status);
+                serial_write_hex(sq_io_status);
                 serial_puts("\n");
-                nvme_queue_release(queue, release_cq);
+                (void)nvme_abort_io_queue(queue, qid, 1);
                 return -1;
             }
             serial_puts("RBOS_L4_NVME_QUEUE_PARTIAL SQ qid=");
             serial_write_hex(qid);
             serial_puts(" status=");
             serial_write_hex((uint64_t)status);
+            serial_puts(" io_status=");
+            serial_write_hex(sq_io_status);
             serial_puts("\n");
-            nvme_queue_release(queue, release_cq);
+            (void)nvme_abort_io_queue(queue, qid, 1);
             break;
         }
 
@@ -904,6 +1151,7 @@ static int nvme_queue_depth_test(uint64_t lba, uint32_t blocks)
     uint32_t depth = NVME_QUEUE_DEPTH;
     uint32_t reaped;
     uint32_t expected = 0;
+    int aborted = 0;
     int result = -1;
 
     (void)blocks;
@@ -947,6 +1195,10 @@ static int nvme_queue_depth_test(uint64_t lba, uint32_t blocks)
         if (nvme_submit(queue, &command, &cids[index]) != 0) {
             goto cleanup;
         }
+    }
+
+    if (nvme.fault_mode == NVME_FAULT_DEPTH) {
+        goto cleanup;
     }
 
     reaped = 0;
@@ -1066,6 +1318,11 @@ static int nvme_queue_depth_test(uint64_t lba, uint32_t blocks)
     result = 0;
 
 cleanup:
+    if (result != 0 && queue->outstanding > 0) {
+        nvme_quarantine();
+        aborted = 1;
+    }
+
     for (uint32_t index = 0; index < NVME_QUEUE_DEPTH; ++index) {
         if (lists[index] != 0) {
             nvme_free_bytes(lists[index], nvme.page_size);
@@ -1073,6 +1330,11 @@ cleanup:
         if (buffers[index] != 0) {
             nvme_free_bytes(buffers[index], nvme.sector_size);
         }
+    }
+
+    if (aborted != 0) {
+        serial_puts("RBOS_L4_NVME_DEPTH_ABORT_OK\n");
+        return -2;
     }
 
     return result;
@@ -1118,6 +1380,18 @@ uint32_t nvme_max_transfer(void)
     return nvme.max_transfer;
 }
 
+static int nvme_probe_fail(void)
+{
+    nvme_teardown();
+    if (nvme.frames_baseline_valid != 0 &&
+        pmm_free_frames() == nvme.frames_baseline) {
+        serial_puts("RBOS_L4_NVME_PROBE_CLEANUP_OK\n");
+    } else {
+        serial_puts("RBOS_L4_NVME_PROBE_CLEANUP_FAIL\n");
+    }
+    return -1;
+}
+
 int nvme_probe(void)
 {
     struct pci_device pci;
@@ -1148,6 +1422,16 @@ int nvme_probe(void)
     nvme.doorbell_stride = 0;
     nvme.io_queue_count = 0;
     nvme.io_next = 0;
+    nvme.regs = 0;
+    nvme.mmio_virt_base = 0;
+    nvme.mmio_pages = 0;
+    nvme.mmio_mapped = 0;
+    nvme.submit_count = 0;
+    nvme.io_quarantined = 0;
+    nvme.fault_mode = NVME_FAULT_NONE;
+    nvme.fault_delete_armed = 0;
+    nvme.frames_baseline = pmm_free_frames();
+    nvme.frames_baseline_valid = 1;
 
     if (pci_find_class(NVME_PCI_CLASS, NVME_PCI_SUBCLASS,
                        NVME_PCI_PROG_IF, &pci) != 0) {
@@ -1155,15 +1439,16 @@ int nvme_probe(void)
     }
 
     if (pci_enable_device(&pci) != 0) {
-        return -1;
+        return nvme_probe_fail();
     }
     if (pci_get_bar(&pci, 0, &bar) != 0 || bar.base == 0) {
-        return -1;
+        return nvme_probe_fail();
     }
 
     if (nvme_map_registers(bar.base, (uint32_t)bar.size, &regs) != 0) {
-        return -1;
+        return nvme_probe_fail();
     }
+    nvme.frames_baseline = pmm_free_frames();
 
     nvme.pci = pci;
     nvme.regs = regs;
@@ -1173,7 +1458,7 @@ int nvme_probe(void)
     max_entries = mqes + 1u;
 
     if (max_entries < 2u) {
-        return -1;
+        return nvme_probe_fail();
     }
 
     nvme.cap = cap;
@@ -1185,7 +1470,7 @@ int nvme_probe(void)
                         NVME_CAP_MPSMAX_MASK);
     if (mpsmin > mpsmax || mpsmin > (NVME_MAX_PAGE_SHIFT -
                                      NVME_MIN_PAGE_SHIFT)) {
-        return -1;
+        return nvme_probe_fail();
     }
     nvme.page_size = 1u << (NVME_MIN_PAGE_SHIFT + mpsmin);
 
@@ -1193,14 +1478,14 @@ int nvme_probe(void)
     cc &= ~NVME_CC_ENABLE;
     nvme_write32(NVME_REG_CC, cc);
     if (nvme_wait_ready(0) != 0) {
-        return -1;
+        return nvme_probe_fail();
     }
 
     admin_size = (uint16_t)(max_entries < NVME_ADMIN_QUEUE_SIZE
                                 ? max_entries
                                 : NVME_ADMIN_QUEUE_SIZE);
     if (nvme_queue_init(&nvme.admin, 0, admin_size) != 0) {
-        return -1;
+        return nvme_probe_fail();
     }
 
     aqa = (uint32_t)(admin_size - 1u) |
@@ -1218,7 +1503,7 @@ int nvme_probe(void)
          (4u << NVME_CC_IOCQES_SHIFT);
     nvme_write32(NVME_REG_CC, cc);
     if (nvme_wait_ready(NVME_CSTS_READY) != 0) {
-        return -1;
+        return nvme_probe_fail();
     }
 
     nvme.ready = 1;
@@ -1337,21 +1622,22 @@ static int nvme_selftest_limits(void)
 
 static int nvme_selftest_lba_formats(void)
 {
+    static const uint8_t accepted[] = {9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u};
     uint8_t data[256];
     uint32_t sector = 0;
 
-    memset(data, 0, sizeof(data));
-    data[25] = 0u;
-    data[26] = 0u;
-    data[128u + 2u] = 9u;
-    if (nvme_parse_lba_format(data, &sector) != 0 || sector != 512u) {
-        return -1;
-    }
-    data[128u + 2u] = 16u;
-    if (nvme_parse_lba_format(data, &sector) != 0 || sector != 65536u) {
-        return -1;
+    for (uint32_t index = 0; index < sizeof(accepted); ++index) {
+        memset(data, 0, sizeof(data));
+        data[25] = 0u;
+        data[26] = 0u;
+        data[128u + 2u] = accepted[index];
+        if (nvme_parse_lba_format(data, &sector) != 0 ||
+            sector != (1u << accepted[index])) {
+            return -1;
+        }
     }
 
+    memset(data, 0, sizeof(data));
     data[26] = 1u;
     if (nvme_parse_lba_format(data, &sector) == 0) {
         return -1;
@@ -1516,11 +1802,11 @@ static int nvme_selftest_block_unaligned(uint64_t scratch_lba,
     uint32_t test_bytes = NVME_BLOCK_TEST_BYTES;
     uint32_t sectors = test_bytes / BLOCK_LOGICAL_SECTOR_SIZE;
     uint64_t sectors_per_device;
+    uint64_t logical_capacity;
     uint64_t logical_lba;
     uint8_t *buffer;
 
-    if (block_ready() == 0 ||
-        nvme.sector_size < BLOCK_LOGICAL_SECTOR_SIZE ||
+    if (nvme.sector_size < BLOCK_LOGICAL_SECTOR_SIZE ||
         (nvme.sector_size % BLOCK_LOGICAL_SECTOR_SIZE) != 0) {
         serial_puts("RBOS_L4_NVME_BLOCK_UNALIGNED_SKIP\n");
         return 0;
@@ -1528,8 +1814,9 @@ static int nvme_selftest_block_unaligned(uint64_t scratch_lba,
 
     sectors_per_device =
         nvme.sector_size / BLOCK_LOGICAL_SECTOR_SIZE;
+    logical_capacity = nvme.capacity * sectors_per_device;
     logical_lba = scratch_lba * sectors_per_device;
-    if (logical_lba + sectors > block_capacity() ||
+    if (logical_lba + sectors > logical_capacity ||
         (uint64_t)scratch_blocks * nvme.sector_size < test_bytes) {
         serial_puts("RBOS_L4_NVME_BLOCK_UNALIGNED_SKIP\n");
         return 0;
@@ -1542,12 +1829,14 @@ static int nvme_selftest_block_unaligned(uint64_t scratch_lba,
                       0xFFu);
     }
 
-    if (block_write(logical_lba, buffer, sectors) != 0) {
+    /* Use the NVMe-specific block entry points: the generic block layer may
+     * prefer a co-present virtio-blk device, which would corrupt that disk. */
+    if (block_nvme_write(logical_lba, buffer, sectors) != 0) {
         return -1;
     }
 
     memset(buffer, 0, test_bytes);
-    if (block_read(logical_lba, buffer, sectors) != 0) {
+    if (block_nvme_read(logical_lba, buffer, sectors) != 0) {
         return -1;
     }
 
@@ -1563,6 +1852,236 @@ static int nvme_selftest_block_unaligned(uint64_t scratch_lba,
 
     serial_puts("RBOS_L4_NVME_BLOCK_UNALIGNED_OK BYTES=2000\n");
     return 0;
+}
+
+static int nvme_selftest_block_subpage(uint64_t scratch_lba,
+                                       uint32_t scratch_blocks)
+{
+    uint64_t sectors_per_device;
+    uint64_t logical_capacity;
+    uint64_t logical_lba;
+    uint32_t offset = PMM_PAGE_SIZE - BLOCK_LOGICAL_SECTOR_SIZE - 64u;
+    uint8_t *buffer = nvme_block_test_buffer + offset;
+    uint8_t expected;
+
+    if (nvme.sector_size < BLOCK_LOGICAL_SECTOR_SIZE ||
+        (nvme.sector_size % BLOCK_LOGICAL_SECTOR_SIZE) != 0 ||
+        scratch_blocks == 0) {
+        serial_puts("RBOS_L4_NVME_BLOCK_SUBPAGE_SKIP\n");
+        return 0;
+    }
+
+    sectors_per_device = nvme.sector_size / BLOCK_LOGICAL_SECTOR_SIZE;
+    logical_capacity = nvme.capacity * sectors_per_device;
+    logical_lba = scratch_lba * sectors_per_device;
+    if (logical_lba + 1u > logical_capacity) {
+        serial_puts("RBOS_L4_NVME_BLOCK_SUBPAGE_SKIP\n");
+        return 0;
+    }
+
+    expected = (uint8_t)((uint32_t)scratch_lba * 13u + 0x96u);
+    memset(buffer, expected, BLOCK_LOGICAL_SECTOR_SIZE);
+    if (block_nvme_write(logical_lba, buffer, 1) != 0) {
+        return -1;
+    }
+
+    memset(buffer, 0, BLOCK_LOGICAL_SECTOR_SIZE);
+    if (block_nvme_read(logical_lba, buffer, 1) != 0) {
+        return -1;
+    }
+
+    for (uint32_t index = 0; index < BLOCK_LOGICAL_SECTOR_SIZE; ++index) {
+        if (buffer[index] != expected) {
+            return -1;
+        }
+    }
+
+    serial_puts("RBOS_L4_NVME_BLOCK_SUBPAGE_OK BYTES=200\n");
+    return 0;
+}
+
+static int nvme_selftest_block_cross_sector(uint64_t scratch_lba,
+                                            uint32_t scratch_blocks)
+{
+    uint32_t device_sector = nvme.sector_size;
+    uint64_t sectors_per_device;
+    uint64_t logical_capacity;
+    uint64_t start_lba;
+    uint64_t first_device;
+    uint64_t last_device;
+    uint32_t logical_count;
+    uint32_t device_count;
+    uint32_t device_bytes;
+    uint32_t logical_bytes;
+    uint32_t span_offset;
+    uint64_t original_phys = 0;
+    uint64_t canary_phys = 0;
+    uint64_t verify_phys = 0;
+    uint64_t span_phys = 0;
+    uint64_t result_phys = 0;
+    uint8_t *original;
+    uint8_t *canary;
+    uint8_t *verify;
+    uint8_t *span;
+    uint8_t *result_buffer;
+    int have_original = 0;
+    int restore_needed = 0;
+    int rc = -1;
+
+    if (device_sector <= BLOCK_LOGICAL_SECTOR_SIZE ||
+        (device_sector % BLOCK_LOGICAL_SECTOR_SIZE) != 0 ||
+        scratch_blocks < 2u) {
+        serial_puts("RBOS_L4_NVME_BLOCK_CROSS_SKIP\n");
+        return 0;
+    }
+
+    sectors_per_device = device_sector / BLOCK_LOGICAL_SECTOR_SIZE;
+    logical_capacity = nvme.capacity * sectors_per_device;
+    start_lba = scratch_lba * sectors_per_device + 1u;
+    logical_count = (uint32_t)sectors_per_device + 1u;
+    if (start_lba >= logical_capacity ||
+        (uint64_t)logical_count > logical_capacity - start_lba) {
+        serial_puts("RBOS_L4_NVME_BLOCK_CROSS_SKIP\n");
+        return 0;
+    }
+
+    first_device = start_lba / sectors_per_device;
+    last_device = (start_lba + logical_count - 1u) / sectors_per_device;
+    if (last_device <= first_device || first_device < scratch_lba ||
+        last_device >= scratch_lba + scratch_blocks) {
+        serial_puts("RBOS_L4_NVME_BLOCK_CROSS_SKIP\n");
+        return 0;
+    }
+
+    device_count = (uint32_t)(last_device - first_device + 1u);
+    device_bytes = device_count * device_sector;
+    logical_bytes = logical_count * BLOCK_LOGICAL_SECTOR_SIZE;
+    span_offset = (uint32_t)((start_lba -
+                              first_device * sectors_per_device) *
+                             BLOCK_LOGICAL_SECTOR_SIZE);
+
+    original_phys = nvme_alloc_aligned_bytes(device_bytes, nvme.page_size);
+    canary_phys = nvme_alloc_aligned_bytes(device_bytes, nvme.page_size);
+    verify_phys = nvme_alloc_aligned_bytes(device_bytes, nvme.page_size);
+    span_phys = nvme_alloc_aligned_bytes(logical_bytes, nvme.page_size);
+    result_phys = nvme_alloc_aligned_bytes(logical_bytes, nvme.page_size);
+    if (original_phys == 0 || canary_phys == 0 || verify_phys == 0 ||
+        span_phys == 0 || result_phys == 0) {
+        goto done;
+    }
+
+    original = (uint8_t *)(uintptr_t)original_phys;
+    canary = (uint8_t *)(uintptr_t)canary_phys;
+    verify = (uint8_t *)(uintptr_t)verify_phys;
+    span = (uint8_t *)(uintptr_t)span_phys;
+    result_buffer = (uint8_t *)(uintptr_t)result_phys;
+
+    if (nvme_read(first_device, original, device_count) != 0) {
+        goto done;
+    }
+    have_original = 1;
+
+    for (uint32_t index = 0; index < device_bytes; ++index) {
+        canary[index] =
+            (uint8_t)((index * 17u + (uint32_t)scratch_lba * 23u + 0xC7u) &
+                      0xFFu);
+    }
+    if (nvme_write(first_device, canary, device_count) != 0) {
+        goto done;
+    }
+    restore_needed = 1;
+
+    for (uint32_t index = 0; index < logical_bytes; ++index) {
+        span[index] =
+            (uint8_t)((index * 41u + (uint32_t)start_lba * 5u + 0x71u) &
+                      0xFFu);
+    }
+    if (block_nvme_write(start_lba, span, logical_count) != 0) {
+        goto done;
+    }
+
+    memset(result_buffer, 0, logical_bytes);
+    if (block_nvme_read(start_lba, result_buffer, logical_count) != 0 ||
+        memcmp(result_buffer, span, logical_bytes) != 0) {
+        goto done;
+    }
+
+    if (nvme_read(first_device, verify, device_count) != 0) {
+        goto done;
+    }
+    for (uint32_t index = 0; index < device_bytes; ++index) {
+        uint8_t expected;
+
+        if (index >= span_offset && index < span_offset + logical_bytes) {
+            expected = span[index - span_offset];
+        } else {
+            expected = canary[index];
+        }
+        if (verify[index] != expected) {
+            goto done;
+        }
+    }
+
+    if (nvme_write(first_device, original, device_count) != 0) {
+        goto done;
+    }
+    restore_needed = 0;
+    rc = 0;
+
+done:
+    if (restore_needed != 0 && have_original != 0) {
+        (void)nvme_write(first_device, original, device_count);
+    }
+    if (original_phys != 0) {
+        nvme_free_bytes(original_phys, device_bytes);
+    }
+    if (canary_phys != 0) {
+        nvme_free_bytes(canary_phys, device_bytes);
+    }
+    if (verify_phys != 0) {
+        nvme_free_bytes(verify_phys, device_bytes);
+    }
+    if (span_phys != 0) {
+        nvme_free_bytes(span_phys, logical_bytes);
+    }
+    if (result_phys != 0) {
+        nvme_free_bytes(result_phys, logical_bytes);
+    }
+
+    if (rc == 0) {
+        serial_puts("RBOS_L4_NVME_BLOCK_CROSS_OK BYTES=");
+        serial_write_hex((uint64_t)logical_bytes);
+        serial_puts(" SECTOR=");
+        serial_write_hex(device_sector);
+        serial_puts("\n");
+    }
+    return rc;
+}
+
+static int nvme_identify_prefix(const uint8_t *identify, const char *prefix)
+{
+    uint32_t index = 0;
+
+    while (prefix[index] != 0) {
+        if (identify[4u + index] != (uint8_t)prefix[index]) {
+            return 0;
+        }
+        index++;
+    }
+
+    return 1;
+}
+
+static void nvme_detect_fault_mode(const uint8_t *identify)
+{
+    nvme.fault_mode = NVME_FAULT_NONE;
+    if (nvme_identify_prefix(identify, "FAULTDEPTH") != 0) {
+        nvme.fault_mode = NVME_FAULT_DEPTH;
+    } else if (nvme_identify_prefix(identify, "FAULTABORT") != 0) {
+        nvme.fault_mode = NVME_FAULT_ABORT;
+    } else if (nvme_identify_prefix(identify, "FAULTPROBE") != 0) {
+        nvme.fault_mode = NVME_FAULT_PROBE;
+    }
 }
 
 int nvme_selftest(void)
@@ -1593,8 +2112,11 @@ int nvme_selftest(void)
     uint8_t mdts = 0;
     uint64_t frames_queue_before = 0;
     uint64_t frames_before = 0;
+    uint64_t failure_submit_count = 0;
     int depth_fits = 1;
     int backup_saved = 0;
+    int queue_unclean = 0;
+    int failure_submit_valid = 0;
     int failure = 0;
     const char *stage = "unknown";
     int status = -1;
@@ -1625,6 +2147,30 @@ int nvme_selftest(void)
     command.cdw10 = NVME_IDENTIFY_CONTROLLER;
     if (nvme_admin_command(&command, &result) != 0) {
         stage = "identify_controller";
+        goto fail;
+    }
+
+    nvme_detect_fault_mode(identify);
+    if (nvme.fault_mode == NVME_FAULT_ABORT) {
+        if (nvme_selftest_abort_fatal() != 0) {
+            stage = "abort_fatal";
+            failure = 1;
+            goto fail;
+        }
+        failure_submit_count = nvme.submit_count;
+        failure_submit_valid = 1;
+        stage = "abort_fatal";
+        failure = 1;
+        goto fail;
+    }
+    if (nvme.fault_mode == NVME_FAULT_PROBE) {
+        nvme_free_bytes(identify_phys, nvme.page_size);
+        identify_phys = 0;
+        nvme_free_bytes(namespace_phys, nvme.page_size);
+        namespace_phys = 0;
+        (void)nvme_probe_fail();
+        stage = "probe_fault";
+        failure = 1;
         goto fail;
     }
 
@@ -1734,6 +2280,11 @@ int nvme_selftest(void)
     serial_write_hex(io_size);
     serial_puts("\n");
 
+    if (nvme_selftest_queue_cleanup() != 0) {
+        stage = "queue_cleanup";
+        goto fail;
+    }
+
     frames_before = pmm_free_frames();
 
     depth = NVME_QUEUE_DEPTH;
@@ -1825,8 +2376,22 @@ int nvme_selftest(void)
         }
     }
     if (failure == 0) {
+        nvme.usable = 1;
         if (nvme_selftest_block_unaligned(scratch_lba, scratch_blocks) != 0) {
             stage = "block_unaligned";
+            failure = 1;
+        }
+    }
+    if (failure == 0) {
+        if (nvme_selftest_block_subpage(scratch_lba, scratch_blocks) != 0) {
+            stage = "block_subpage";
+            failure = 1;
+        }
+    }
+    if (failure == 0) {
+        if (nvme_selftest_block_cross_sector(scratch_lba,
+                                             scratch_blocks) != 0) {
+            stage = "block_cross";
             failure = 1;
         }
     }
@@ -1843,24 +2408,36 @@ int nvme_selftest(void)
         }
     }
     if (failure == 0 && depth_fits != 0) {
-        if (nvme_queue_depth_test(scratch_lba + blocks, blocks) != 0) {
+        int depth_status =
+            nvme_queue_depth_test(scratch_lba + blocks, blocks);
+
+        if (depth_status != 0) {
             stage = "queue_depth";
             failure = 1;
+            if (depth_status == -2) {
+                queue_unclean = 1;
+                failure_submit_count = nvme.submit_count;
+                failure_submit_valid = 1;
+            }
         }
     }
 
     if (backup_saved != 0) {
-        if (nvme_write(scratch_lba, backup_buffer, scratch_blocks) != 0) {
-            if (failure == 0) {
-                stage = "scratch_restore";
+        if (queue_unclean != 0 || nvme.io_quarantined != 0) {
+            serial_puts("RBOS_L4_NVME_RESTORE_SKIP DIRTY=1\n");
+        } else {
+            if (nvme_write(scratch_lba, backup_buffer, scratch_blocks) != 0) {
+                if (failure == 0) {
+                    stage = "scratch_restore";
+                }
+                failure = 1;
             }
-            failure = 1;
-        }
-        if (nvme_flush() != 0) {
-            if (failure == 0) {
-                stage = "flush";
+            if (nvme_flush() != 0) {
+                if (failure == 0) {
+                    stage = "flush";
+                }
+                failure = 1;
             }
-            failure = 1;
         }
     }
 
@@ -1868,8 +2445,13 @@ int nvme_selftest(void)
         goto fail;
     }
     if (depth_fits == 0) {
-        stage = "depth_capacity";
-        goto fail;
+        serial_puts("RBOS_L4_NVME_QUEUE_DEPTH_SKIP CAPACITY=");
+        serial_write_hex(nsze);
+        serial_puts(" BLOCKS=");
+        serial_write_hex(blocks);
+        serial_puts(" DEPTH=");
+        serial_write_hex(depth);
+        serial_puts("\n");
     }
 
     serial_puts("RBOS_L4_NVME_FLUSH_OK\n");
@@ -1958,10 +2540,20 @@ fail:
         nvme.usable = 1;
     } else {
         nvme.usable = 0;
-        nvme.nsid = 0;
-        nvme.capacity = 0;
-        nvme.io_queue_count = 0;
-        nvme.io_next = 0;
+        nvme_teardown();
+        if (nvme.frames_baseline_valid != 0 &&
+            pmm_free_frames() == nvme.frames_baseline) {
+            serial_puts("RBOS_L4_NVME_CLEANUP_OK\n");
+        } else {
+            serial_puts("RBOS_L4_NVME_CLEANUP_FAIL\n");
+        }
+        if (failure_submit_valid != 0) {
+            if (nvme.submit_count == failure_submit_count) {
+                serial_puts("RBOS_L4_NVME_NO_POST_FAIL_IO_OK\n");
+            } else {
+                serial_puts("RBOS_L4_NVME_NO_POST_FAIL_IO_FAIL\n");
+            }
+        }
     }
 
     return status;
