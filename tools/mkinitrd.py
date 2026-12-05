@@ -34,11 +34,11 @@ FILES = {
 }
 
 
-def build_blob() -> bytes:
+def build_blob(files: dict) -> bytes:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w", format=tarfile.USTAR_FORMAT) as archive:
-        for name in sorted(FILES):
-            data = FILES[name]
+        for name in sorted(files):
+            data = files[name]
             info = tarfile.TarInfo(name=name)
             info.size = len(data)
             info.mode = 0o644
@@ -66,10 +66,21 @@ def emit(path: str, blob: bytes) -> None:
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("usage: mkinitrd.py <output.c>", file=sys.stderr)
+    if len(sys.argv) < 2:
+        print("usage: mkinitrd.py <output.c> [archive/name=path ...]",
+              file=sys.stderr)
         return 2
-    emit(sys.argv[1], build_blob())
+
+    files = dict(FILES)
+    for spec in sys.argv[2:]:
+        name, separator, path = spec.partition("=")
+        if separator == "" or name == "" or path == "":
+            print("invalid extra file spec: %s" % spec, file=sys.stderr)
+            return 2
+        with open(path, "rb") as source:
+            files[name] = source.read()
+
+    emit(sys.argv[1], build_blob(files))
     return 0
 
 

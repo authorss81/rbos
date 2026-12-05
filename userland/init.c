@@ -2,6 +2,7 @@
 
 #include "coreutils.h"
 #include "desktop.h"
+#include "elf_selftest.h"
 #include "sh.h"
 #include "ulib.h"
 
@@ -44,6 +45,8 @@ void userland_boot(void)
         ul_out_line("RBOS_L6_INIT_FAIL runtime");
         return;
     }
+
+    (void)elf_selftest();
 
     init = ul_process_register("init", 0);
     if (init == 0) {

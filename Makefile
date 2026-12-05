@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-sched-headless test-irq-timer-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-virtio-snd-headless test-vfs-headless test-userland-headless test-desktop-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-sched-headless test-irq-timer-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-virtio-snd-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -11,6 +11,10 @@ CFLAGS := -m64 -march=x86-64 -mtune=generic -std=gnu11 -O2 -ffreestanding -fno-p
           -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
           -fno-unwind-tables -mno-red-zone -mgeneral-regs-only \
           -Wall -Wextra -Werror -Ikernel/arch/x86_64 -Ikernel/mem -Ikernel/sched -Ikernel/drivers -Ifs -Iuserland -Idesktop
+PAYLOAD_CFLAGS := -m64 -march=x86-64 -mtune=generic -std=gnu11 -O2 -ffreestanding \
+          -fno-pie -fno-pic -fno-stack-protector -fno-builtin \
+          -fno-asynchronous-unwind-tables -fno-unwind-tables -mno-red-zone \
+          -mgeneral-regs-only -mcmodel=large -Wall -Wextra -Werror
 ASFLAGS := -m64 -ffreestanding -fno-pie -fno-pic -c
 LDFLAGS := -m elf_x86_64 -nostdlib -z noexecstack -T kernel/boot/linker.ld
 
@@ -54,6 +58,8 @@ KERNEL_OBJS := \
 	build/kernel/fs/simplefs.o \
 	build/kernel/fs/fs_selftest.o \
 	build/userland/ulib.o \
+	build/userland/elf.o \
+	build/userland/elf_selftest.o \
 	build/userland/coreutils.o \
 	build/userland/sh.o \
 	build/userland/init.o \
@@ -101,9 +107,17 @@ build/kernel/drivers/%.o: kernel/drivers/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-build/kernel/fs/initrd_blob.c: tools/mkinitrd.py
+build/userland/elf_payload.o: userland/elf_payload.c
 	@mkdir -p $(dir $@)
-	python3 tools/mkinitrd.py $@
+	$(CC) $(PAYLOAD_CFLAGS) -c $< -o $@
+
+build/userland/elf_payload.elf: build/userland/elf_payload.o userland/elf_payload.ld
+	@mkdir -p $(dir $@)
+	$(LD) -m elf_x86_64 -nostdlib -z noexecstack -T userland/elf_payload.ld -o $@ build/userland/elf_payload.o
+
+build/kernel/fs/initrd_blob.c: tools/mkinitrd.py build/userland/elf_payload.elf
+	@mkdir -p $(dir $@)
+	python3 tools/mkinitrd.py $@ bin/hello.elf=build/userland/elf_payload.elf
 
 build/kernel/fs/initrd_blob.o: build/kernel/fs/initrd_blob.c
 	@mkdir -p $(dir $@)
@@ -157,6 +171,7 @@ test-headless: iso
 	bash tests/headless_qemu/check_virtio_snd.sh
 	bash tests/headless_qemu/check_vfs.sh
 	bash tests/headless_qemu/check_userland.sh
+	bash tests/headless_qemu/check_elf_loader.sh
 	bash tests/headless_qemu/check_desktop.sh
 
 test-vfs-headless: iso
@@ -167,6 +182,9 @@ test-userland-headless: iso
 
 test-desktop-headless: iso
 	bash tests/headless_qemu/check_desktop.sh
+
+test-elf-loader-headless: iso
+	bash tests/headless_qemu/check_elf_loader.sh
 
 test-virtio-headless: iso
 	bash tests/headless_qemu/check_virtio.sh
