@@ -66,6 +66,11 @@ static void tss_init(void)
     memcpy(&gdt[6], &descriptor_high, sizeof(descriptor_high));
 }
 
+void gdt_ap_load(void)
+{
+    gdt_flush(&gdt_pointer);
+}
+
 void gdt_init(void)
 {
     gdt_set_entry(0, 0, 0, 0x00, 0x00);

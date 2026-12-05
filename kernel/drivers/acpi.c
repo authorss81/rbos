@@ -31,6 +31,7 @@
 
 struct acpi_state {
     uint64_t rsdp_address;
+    uint64_t root_address;
     uint64_t fadt_address;
     uint64_t dsdt_address;
     uint16_t pm1a_cnt;
@@ -225,6 +226,26 @@ static uint64_t find_table(uint64_t root, const char *signature)
     }
 
     return 0;
+}
+
+uint64_t acpi_find_table(const char *signature)
+{
+    uint64_t rsdp;
+    uint64_t root;
+
+    if (signature == 0) {
+        return 0;
+    }
+
+    if (acpi.root_address == 0) {
+        rsdp = acpi.rsdp_address != 0 ? acpi.rsdp_address : find_rsdp();
+        if (rsdp == 0 || find_root_table(rsdp, &root) != 0) {
+            return 0;
+        }
+        acpi.root_address = root;
+    }
+
+    return find_table(acpi.root_address, signature);
 }
 
 static int aml_pkg_length(uint64_t address, uint64_t end,
@@ -433,6 +454,7 @@ int acpi_init(void)
     uint32_t fadt_length;
 
     acpi.ready = 0;
+    acpi.root_address = 0;
 
     rsdp = find_rsdp();
     if (rsdp == 0) {
@@ -442,6 +464,7 @@ int acpi_init(void)
     if (find_root_table(rsdp, &root) != 0) {
         return -1;
     }
+    acpi.root_address = root;
 
     fadt = find_table(root, ACPI_FADT_SIGNATURE);
     if (fadt == 0) {

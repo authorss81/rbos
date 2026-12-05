@@ -2,6 +2,7 @@
 #include "irq_timer.h"
 #include "sched.h"
 #include "serial.h"
+#include "smp.h"
 
 #define IDT_VECTOR_COUNT 256
 #define IDT_EXCEPTION_COUNT 32
@@ -15,6 +16,8 @@
 extern void *isr_table[IDT_EXCEPTION_COUNT];
 extern void *irq_table[IDT_IRQ_COUNT];
 extern void ring3_gate(void);
+extern void smp_ipi_isr(void);
+extern void isr_spurious(void);
 
 static struct idt_entry idt[IDT_VECTOR_COUNT];
 static struct idt_pointer idt_pointer;
@@ -43,6 +46,11 @@ void isr_dispatch(uint64_t vector, uint64_t error_code)
     if (vector >= IDT_IRQ_BASE && vector < IDT_IRQ_BASE + IDT_IRQ_COUNT) {
         irq_timer_account(vector);
         sched_irq_dispatch(vector);
+        return;
+    }
+
+    if (vector == SMP_IPI_VECTOR) {
+        smp_handle_ipi();
         return;
     }
 
@@ -76,8 +84,18 @@ void idt_init(void)
     idt_set_gate(IDT_RING3_TEST_VECTOR, (uint64_t)ring3_gate,
                  KERNEL_CODE_SELECTOR, IDT_USER_INTERRUPT_GATE);
 
+    idt_set_gate(SMP_IPI_VECTOR, (uint64_t)smp_ipi_isr,
+                 KERNEL_CODE_SELECTOR, IDT_INTERRUPT_GATE);
+    idt_set_gate(SMP_SPURIOUS_VECTOR, (uint64_t)isr_spurious,
+                 KERNEL_CODE_SELECTOR, IDT_INTERRUPT_GATE);
+
     idt_pointer.limit = (uint16_t)(sizeof(idt) - 1);
     idt_pointer.base = (uint64_t)&idt[0];
 
+    __asm__ volatile("lidt %0" : : "m"(idt_pointer) : "memory");
+}
+
+void idt_load(void)
+{
     __asm__ volatile("lidt %0" : : "m"(idt_pointer) : "memory");
 }

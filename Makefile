@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-sched-headless test-irq-timer-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-virtio-snd-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-sched-headless test-irq-timer-headless test-smp-apic-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-virtio-snd-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -27,6 +27,8 @@ KERNEL_OBJS := \
 	build/kernel/arch/x86_64/isr.o \
 	build/kernel/arch/x86_64/segments.o \
 	build/kernel/arch/x86_64/serial.o \
+	build/kernel/arch/x86_64/smp.o \
+	build/kernel/arch/x86_64/smp_trampoline.o \
 	build/kernel/mem/memutil.o \
 	build/kernel/mem/memmap.o \
 	build/kernel/mem/pmm.o \
@@ -163,6 +165,7 @@ test-headless: iso
 	bash tests/headless_qemu/check_mem.sh
 	bash tests/headless_qemu/check_sched.sh
 	bash tests/headless_qemu/check_irq_timer.sh
+	bash tests/headless_qemu/check_smp_apic.sh
 	bash tests/headless_qemu/check_virtio.sh
 	bash tests/headless_qemu/check_peripherals.sh
 	bash tests/headless_qemu/check_nvme.sh
@@ -209,6 +212,9 @@ test-sched-headless: iso
 
 test-irq-timer-headless: iso
 	bash tests/headless_qemu/check_irq_timer.sh
+
+test-smp-apic-headless: iso
+	bash tests/headless_qemu/check_smp_apic.sh
 
 test-gdt-tss-headless: iso
 	bash tests/headless_qemu/check_gdt_tss.sh

@@ -82,6 +82,20 @@ IRQ 13
 IRQ 14
 IRQ 15
 
+.global smp_ipi_isr
+.type smp_ipi_isr, @function
+smp_ipi_isr:
+    pushq $0
+    pushq $0x50
+    jmp isr_common
+.size smp_ipi_isr, .-smp_ipi_isr
+
+.global isr_spurious
+.type isr_spurious, @function
+isr_spurious:
+    iretq
+.size isr_spurious, .-isr_spurious
+
 .global isr_common
 .type isr_common, @function
 isr_common:

@@ -19,5 +19,6 @@ struct idt_pointer {
 } __attribute__((packed));
 
 void idt_init(void);
+void idt_load(void);
 
 #endif

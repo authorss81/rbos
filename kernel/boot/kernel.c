@@ -11,6 +11,7 @@
 #include "mem_selftest.h"
 #include "sched_selftest.h"
 #include "serial.h"
+#include "smp.h"
 
 extern void boot_halt(void);
 
@@ -84,6 +85,11 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info)
         serial_flush();
         kernel_poweroff();
         boot_halt();
+    }
+
+    if (smp_init() != 0) {
+        serial_puts("RBOS_L1_SMP_SKIP\n");
+        serial_flush();
     }
 
     drivers_selftest();

@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 int acpi_init(void);
+uint64_t acpi_find_table(const char *signature);
 int acpi_selftest(void);
 int acpi_ready(void);
 int acpi_s5_found(void);

@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+void serial_lock(void);
+void serial_unlock(void);
 void serial_init(void);
 void serial_putc(char c);
 void serial_puts(const char *text);

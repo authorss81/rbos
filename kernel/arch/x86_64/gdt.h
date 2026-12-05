@@ -27,6 +27,7 @@ struct gdt_pointer {
 } __attribute__((packed));
 
 void gdt_init(void);
+void gdt_ap_load(void);
 int gdt_selftest(void);
 
 #endif

@@ -7,6 +7,20 @@
 #define UART_LSR_THRE 0x20
 #define UART_LSR_TEMT 0x40
 
+static volatile int serial_lock_word;
+
+void serial_lock(void)
+{
+    while (__atomic_exchange_n(&serial_lock_word, 1, __ATOMIC_ACQUIRE) != 0) {
+        __asm__ volatile("pause" : : : "memory");
+    }
+}
+
+void serial_unlock(void)
+{
+    __atomic_store_n(&serial_lock_word, 0, __ATOMIC_RELEASE);
+}
+
 void serial_init(void)
 {
     outb(COM1_BASE + 1, 0x00);
