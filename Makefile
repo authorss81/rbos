@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-mmap-demand-headless test-sched-headless test-irq-timer-headless test-smp-apic-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-virtio-snd-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-mmap-demand-headless test-posix-signals-headless test-sched-headless test-irq-timer-headless test-smp-apic-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-virtio-snd-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -42,6 +42,8 @@ KERNEL_OBJS := \
 	build/kernel/sched/sched.o \
 	build/kernel/sched/context.o \
 	build/kernel/sched/sched_selftest.o \
+	build/kernel/sched/signal.o \
+	build/kernel/sched/signal_selftest.o \
 	build/kernel/drivers/pci.o \
 	build/kernel/drivers/virtio.o \
 	build/kernel/drivers/virtio_blk.o \
@@ -165,6 +167,7 @@ test-headless: iso
 	bash tests/headless_qemu/check_gdt_tss.sh
 	bash tests/headless_qemu/check_mem.sh
 	bash tests/headless_qemu/check_mmap_demand.sh
+	bash tests/headless_qemu/check_posix_signals.sh
 	bash tests/headless_qemu/check_sched.sh
 	bash tests/headless_qemu/check_irq_timer.sh
 	bash tests/headless_qemu/check_smp_apic.sh
@@ -226,6 +229,9 @@ test-mem-headless: iso
 
 test-mmap-demand-headless: iso
 	bash tests/headless_qemu/check_mmap_demand.sh
+
+test-posix-signals-headless: iso
+	bash tests/headless_qemu/check_posix_signals.sh
 
 run-headless: iso
 	qemu-system-x86_64 -cdrom rbos.iso -serial stdio -display none -no-reboot \
