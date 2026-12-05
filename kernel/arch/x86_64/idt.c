@@ -1,4 +1,5 @@
 #include "idt.h"
+#include "irq_timer.h"
 #include "sched.h"
 #include "serial.h"
 
@@ -40,6 +41,7 @@ void isr_dispatch(uint64_t vector, uint64_t error_code)
     }
 
     if (vector >= IDT_IRQ_BASE && vector < IDT_IRQ_BASE + IDT_IRQ_COUNT) {
+        irq_timer_account(vector);
         sched_irq_dispatch(vector);
         return;
     }

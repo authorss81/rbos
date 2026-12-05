@@ -6,6 +6,7 @@
 #include "gdt.h"
 #include "idt.h"
 #include "io.h"
+#include "irq_timer.h"
 #include "mem.h"
 #include "mem_selftest.h"
 #include "sched_selftest.h"
@@ -73,6 +74,13 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info)
 
     if (gdt_selftest() != 0) {
         serial_puts("RBOS_L1_GDT_SELFTEST_FAIL\n");
+        serial_flush();
+        kernel_poweroff();
+        boot_halt();
+    }
+
+    if (irq_timer_selftest() != 0) {
+        serial_puts("RBOS_L1_IRQ_TIMER_FAIL\n");
         serial_flush();
         kernel_poweroff();
         boot_halt();
