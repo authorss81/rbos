@@ -8,17 +8,22 @@
 #include "simplefs.h"
 #include "tarfs.h"
 #include "vfs.h"
-#include "virtio_blk.h"
+#include "block.h"
 
 #define L5_RAMFS_PATH "/tmp/l5/ramfs.txt"
 #define L5_FD_PATH "/tmp/l5/fd.txt"
 #define L5_SIMPLEFS_PATH "/mnt/simplefs/rbos012.txt"
+#define L5_SIMPLEFS_LARGE_PATH "/mnt/simplefs/rbos015-large.bin"
+#define L5_SIMPLEFS_LARGE_BYTES (12u * 1024u)
 
 static const char ramfs_payload[] = "RBOS Layer 5 RAMFS payload\n";
 static const char fd_payload[] = "RBOS Layer 5 descriptor write\n";
 static const char tarfs_motd[] = "Welcome to Redblue Sovereign OS\n";
 static const char simplefs_payload[] =
     "RBOS_L5_SIMPLEFS_PERSISTENT_PAYLOAD\n";
+
+static uint8_t simplefs_large_source[L5_SIMPLEFS_LARGE_BYTES];
+static uint8_t simplefs_large_buffer[L5_SIMPLEFS_LARGE_BYTES];
 
 static uint32_t checksum32(const void *data, uint32_t length)
 {
@@ -221,6 +226,45 @@ static int check_simplefs_payload(struct vfs *vfs, const char *stage)
     return 0;
 }
 
+static void fill_simplefs_large(uint8_t *buffer, uint32_t length)
+{
+    for (uint32_t index = 0; index < length; ++index) {
+        buffer[index] =
+            (uint8_t)((index * 31u + (index >> 7) * 13u + 0x5Au) & 0xFFu);
+    }
+}
+
+static int verify_simplefs_large(const uint8_t *buffer, uint32_t length)
+{
+    for (uint32_t index = 0; index < length; ++index) {
+        uint8_t expected =
+            (uint8_t)((index * 31u + (index >> 7) * 13u + 0x5Au) & 0xFFu);
+
+        if (buffer[index] != expected) {
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+static int check_simplefs_large(struct vfs *vfs, const char *stage)
+{
+    uint32_t length = 0;
+
+    memset(simplefs_large_buffer, 0, sizeof(simplefs_large_buffer));
+    if (vfs_read_file(vfs, L5_SIMPLEFS_LARGE_PATH, simplefs_large_buffer,
+                      sizeof(simplefs_large_buffer), &length) != 0) {
+        return fail(stage);
+    }
+    if (length != L5_SIMPLEFS_LARGE_BYTES ||
+        verify_simplefs_large(simplefs_large_buffer, length) != 0) {
+        return fail(stage);
+    }
+
+    return 0;
+}
+
 static int test_simplefs(struct vfs *vfs)
 {
     int fresh = 0;
@@ -231,7 +275,20 @@ static int test_simplefs(struct vfs *vfs)
     uint8_t buffer[128];
     int fd = -1;
 
-    if (virtio_blk_ready() == 0) {
+    if (block_ready() == 0) {
+        serial_puts("RBOS_L5_SIMPLEFS_ABSENT\n");
+        return 0;
+    }
+
+    serial_puts("RBOS_L5_SIMPLEFS_BACKEND=");
+    serial_puts(block_backend());
+    serial_puts(" SECTOR=");
+    serial_write_hex(block_device_sector_size());
+    serial_puts(" CAPACITY=");
+    serial_write_hex(block_capacity());
+    serial_puts("\n");
+
+    if (block_capacity() < 12u) {
         serial_puts("RBOS_L5_SIMPLEFS_ABSENT\n");
         return 0;
     }
@@ -297,6 +354,62 @@ static int test_simplefs(struct vfs *vfs)
         serial_write_hex(length);
         serial_puts(" CHECKSUM=");
         serial_write_hex(checksum32(buffer, length));
+        serial_puts("\n");
+    }
+
+    fill_simplefs_large(simplefs_large_source, L5_SIMPLEFS_LARGE_BYTES);
+    if (fresh != 0) {
+        if (vfs_write_file(vfs, L5_SIMPLEFS_LARGE_PATH,
+                           simplefs_large_source,
+                           L5_SIMPLEFS_LARGE_BYTES) != 0) {
+            return fail("simplefs_large_write");
+        }
+        if (check_simplefs_large(vfs, "simplefs_large_read") != 0) {
+            return -1;
+        }
+        serial_puts("RBOS_L5_SIMPLEFS_LARGE_OK FRESH=1 SIZE=");
+        serial_write_hex(L5_SIMPLEFS_LARGE_BYTES);
+        serial_puts(" CHECKSUM=");
+        serial_write_hex(checksum32(simplefs_large_source,
+                                    L5_SIMPLEFS_LARGE_BYTES));
+        serial_puts("\n");
+
+        {
+            int remount_fresh = 1;
+
+            if (simplefs_mount(vfs, "/mnt/simplefs", &remount_fresh) != 0) {
+                return fail("simplefs_large_remount");
+            }
+            if (check_simplefs_large(vfs,
+                                     "simplefs_large_remount_read") != 0) {
+                return -1;
+            }
+            if (check_simplefs_payload(vfs,
+                                       "simplefs_large_remount_small") != 0) {
+                return -1;
+            }
+            serial_puts("RBOS_L5_SIMPLEFS_LARGE_REMOUNT_OK SIZE=");
+            serial_write_hex(L5_SIMPLEFS_LARGE_BYTES);
+            serial_puts("\n");
+        }
+    } else {
+        if (check_simplefs_large(vfs, "simplefs_large_persist") != 0) {
+            return -1;
+        }
+        serial_puts("RBOS_L5_SIMPLEFS_LARGE_PERSIST_OK SIZE=");
+        serial_write_hex(L5_SIMPLEFS_LARGE_BYTES);
+        serial_puts("\n");
+
+        if (vfs_write_file(vfs, L5_SIMPLEFS_LARGE_PATH,
+                           simplefs_large_source,
+                           L5_SIMPLEFS_LARGE_BYTES) != 0) {
+            return fail("simplefs_large_rewrite");
+        }
+        if (check_simplefs_large(vfs, "simplefs_large_rewrite_read") != 0) {
+            return -1;
+        }
+        serial_puts("RBOS_L5_SIMPLEFS_LARGE_REWRITE_OK SIZE=");
+        serial_write_hex(L5_SIMPLEFS_LARGE_BYTES);
         serial_puts("\n");
     }
 

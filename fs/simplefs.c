@@ -2,7 +2,7 @@
 
 #include "heap.h"
 #include "memutil.h"
-#include "virtio_blk.h"
+#include "block.h"
 
 #define SIMPLEFS_INODE_TABLE_LBA 1u
 #define SIMPLEFS_INODE_TABLE_BLOCKS 2u
@@ -42,12 +42,12 @@ static uint32_t super_checksum(const struct simplefs_superblock *super)
 
 static int read_sectors(uint64_t lba, void *buffer, uint32_t count)
 {
-    return virtio_blk_read(lba, buffer, count) < 0 ? -1 : 0;
+    return block_read(lba, buffer, count) < 0 ? -1 : 0;
 }
 
 static int write_sectors(uint64_t lba, const void *buffer, uint32_t count)
 {
-    return virtio_blk_write(lba, buffer, count) < 0 ? -1 : 0;
+    return block_write(lba, buffer, count) < 0 ? -1 : 0;
 }
 
 static uint32_t count_used_inodes(void)
@@ -161,7 +161,7 @@ static int validate_superblock(void)
 
 static int format_filesystem(void)
 {
-    uint64_t capacity = virtio_blk_capacity();
+    uint64_t capacity = block_capacity();
     uint32_t total_blocks;
 
     if (capacity < SIMPLEFS_DATA_LBA + 8u) {
@@ -549,7 +549,7 @@ int simplefs_mount(struct vfs *vfs, const char *mountpoint, int *out_fresh)
     if (vfs == 0 || mountpoint == 0) {
         return -1;
     }
-    if (virtio_blk_ready() == 0) {
+    if (block_ready() == 0) {
         return -1;
     }
 
