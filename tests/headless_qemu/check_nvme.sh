@@ -164,6 +164,7 @@ check_marker "$LOG" 'RBOS_L4_NVME_DRIVER_OK' 'NVMe controller did not initialize
 check_marker "$LOG" 'RBOS_L4_NVME_MDTS_OK' 'NVMe MDTS was not parsed'
 check_marker "$LOG" 'RBOS_L4_NVME_LIMITS_OK MPSMIN=0 PAGE_SIZE=1000' 'NVMe MPS/MDTS limits were not derived correctly'
 check_marker "$LOG" 'RBOS_L4_NVME_LBAFMT_OK' 'NVMe LBA format validation self-test failed'
+check_marker "$LOG" 'RBOS_L4_NVME_NLB_OK' 'NVMe NLB clamp/reject self-test failed'
 check_marker "$LOG" 'RBOS_L4_NVME_QUEUES_OK' 'NVMe I/O queue pairs were not created'
 check_marker "$LOG" 'RBOS_L4_NVME_READWRITE_OK' 'NVMe multi-block read/write self-test failed'
 check_marker "$LOG" 'RBOS_L4_NVME_BLOCK_UNALIGNED_OK BYTES=2000' 'block layer rejected unaligned multi-sector NVMe I/O'
@@ -212,6 +213,21 @@ check_regex "$LOG" 'RBOS_L4_NVME_OK.*MAX_XFER=2000' 'NVMe MDTS=1 transfer limit 
 reject_marker "$LOG" 'RBOS_L4_NVME_FAIL' 'NVMe MDTS=1 reported a failure'
 
 # ---------------------------------------------------------------------------
+# 2b. MDTS too small for the reported logical sector size: the namespace is
+#     unusable, so the driver must degrade cleanly instead of taking down the
+#     rest of the boot through SimpleFS.
+# ---------------------------------------------------------------------------
+run_case mdts_bad 64M "mdts=1,logical_block_size=65536,physical_block_size=65536"
+[ "$CASE_RC" -eq 0 ] || fail "bad-MDTS NVMe boot exited with status $CASE_RC"
+LOG="$CASE_LOG"
+check_marker "$LOG" 'RBOS_L4_NVME_FAIL mdts' 'bad-MDTS controller was not rejected with mdts'
+check_marker "$LOG" 'RBOS_L5_SIMPLEFS_ABSENT' 'bad-MDTS controller should skip SimpleFS'
+check_marker "$LOG" 'RBOS_L4_BOOT_OK' 'boot did not continue after bad-MDTS selftest'
+reject_marker "$LOG" 'RBOS_L5_FAIL' 'bad-MDTS controller failed the filesystem layer'
+reject_marker "$LOG" 'RBOS_L5_SELFTEST_FAIL' 'bad-MDTS controller failed the boot selftest'
+reject_marker "$LOG" 'RBOS_L5_SIMPLEFS_BACKEND=nvme' 'bad-MDTS controller remained exposed to the block layer'
+
+# ---------------------------------------------------------------------------
 # 3. Small submission queue (MQES=1 and MQES=3): never submit more commands
 #    than the ring can hold.
 # ---------------------------------------------------------------------------
@@ -244,6 +260,7 @@ check_regex "$LOG" 'RBOS_L4_NVME_QUEUES_OK.*QUEUES=1' 'max_ioqpairs=1 was not ho
 check_marker "$LOG" 'RBOS_L4_NVME_QUEUE_PARTIAL' 'partial I/O queue creation was not reported'
 check_marker "$LOG" 'RBOS_L4_NVME_QUEUE_DEPTH_OK' 'max_ioqpairs=1 queue depth test failed'
 check_marker "$LOG" 'RBOS_L4_NVME_OK' 'max_ioqpairs=1 self-test marker missing'
+check_marker "$LOG" 'RBOS_L4_NVME_LEAK_OK' 'max_ioqpairs=1 self-test leaked physical frames'
 check_marker "$LOG" 'RBOS_L5_SIMPLEFS_OK FRESH=1' 'max_ioqpairs=1 SimpleFS boot failed'
 reject_marker "$LOG" 'RBOS_L4_NVME_FAIL' 'max_ioqpairs=1 reported a failure'
 
@@ -255,6 +272,7 @@ check_regex "$LOG" 'RBOS_L4_NVME_QUEUES_OK.*QUEUES=2' 'max_ioqpairs=2 was not ho
 check_marker "$LOG" 'RBOS_L4_NVME_QUEUE_PARTIAL' 'partial I/O queue creation was not reported'
 check_marker "$LOG" 'RBOS_L4_NVME_QUEUE_DEPTH_OK' 'max_ioqpairs=2 queue depth test failed'
 check_marker "$LOG" 'RBOS_L4_NVME_OK' 'max_ioqpairs=2 self-test marker missing'
+check_marker "$LOG" 'RBOS_L4_NVME_LEAK_OK' 'max_ioqpairs=2 self-test leaked physical frames'
 check_marker "$LOG" 'RBOS_L5_SIMPLEFS_OK FRESH=1' 'max_ioqpairs=2 SimpleFS boot failed'
 reject_marker "$LOG" 'RBOS_L4_NVME_FAIL' 'max_ioqpairs=2 reported a failure'
 
@@ -313,6 +331,19 @@ check_marker "$LOG" 'RBOS_L5_SIMPLEFS_OK FRESH=1' 'SimpleFS 64 KiB NVMe mount ma
 reject_marker "$LOG" 'RBOS_L4_NVME_FAIL' '64 KiB sector NVMe reported a failure'
 
 # ---------------------------------------------------------------------------
+# 4c. Unsupported logical sector size (128 KiB): the namespace must be rejected
+#     at LBA-format validation and simply not expose a block device.
+# ---------------------------------------------------------------------------
+run_case sector128k 64M "logical_block_size=131072,physical_block_size=131072"
+[ "$CASE_RC" -eq 0 ] || fail "128 KiB sector NVMe boot exited with status $CASE_RC"
+LOG="$CASE_LOG"
+check_marker "$LOG" 'RBOS_L4_NVME_FAIL lba_format' '128 KiB sector NVMe was not rejected at LBA-format validation'
+check_marker "$LOG" 'RBOS_L5_SIMPLEFS_ABSENT' '128 KiB sector NVMe should skip SimpleFS'
+check_marker "$LOG" 'RBOS_L4_BOOT_OK' 'boot did not continue after 128 KiB sector rejection'
+reject_marker "$LOG" 'RBOS_L5_FAIL' '128 KiB sector NVMe failed the filesystem layer'
+reject_marker "$LOG" 'RBOS_L5_SELFTEST_FAIL' '128 KiB sector NVMe failed the boot selftest'
+
+# ---------------------------------------------------------------------------
 # 5. Tiny namespace: fail gracefully with depth_capacity, keep the boot alive,
 #    and restore the prefilled image rather than corrupting it.
 # ---------------------------------------------------------------------------
@@ -324,6 +355,19 @@ check_marker "$LOG" 'RBOS_L4_NVME_FAIL depth_capacity' 'tiny namespace did not f
 check_marker "$LOG" 'RBOS_L5_SIMPLEFS_ABSENT' 'tiny namespace should skip SimpleFS'
 check_marker "$LOG" 'RBOS_L4_BOOT_OK' 'boot did not continue after tiny namespace selftest'
 verify_region "$CASE_IMG" 0 4096 'tiny namespace selftest did not restore prefilled data'
+
+# ---------------------------------------------------------------------------
+# 5b. Zero-length namespace backing file: a valid controller with NSZE=0 must
+#     be rejected as namespace_empty without exposing it to the block layer.
+# ---------------------------------------------------------------------------
+run_case empty 0 ""
+[ "$CASE_RC" -eq 0 ] || fail "zero-length namespace NVMe boot exited with status $CASE_RC"
+LOG="$CASE_LOG"
+check_marker "$LOG" 'RBOS_L4_NVME_FAIL namespace_empty' 'zero-length NVMe namespace was not rejected cleanly'
+check_marker "$LOG" 'RBOS_L5_SIMPLEFS_ABSENT' 'SimpleFS should be absent with a zero-length namespace'
+check_marker "$LOG" 'RBOS_L4_BOOT_OK' 'zero-length namespace boot marker missing'
+reject_marker "$LOG" 'RBOS_L5_FAIL' 'zero-length namespace failed the filesystem layer'
+reject_marker "$LOG" 'RBOS_L5_SELFTEST_FAIL' 'zero-length namespace failed the boot selftest'
 
 # ---------------------------------------------------------------------------
 # 6. Empty namespace: a controller with no usable namespace must fail cleanly
