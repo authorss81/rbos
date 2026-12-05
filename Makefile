@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-mmap-demand-headless test-posix-signals-headless test-sched-headless test-irq-timer-headless test-smp-apic-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-virtio-snd-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-mmap-demand-headless test-posix-signals-headless test-sched-headless test-irq-timer-headless test-smp-apic-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-virtio-snd-headless test-net-tcpip-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -10,7 +10,7 @@ MFORMAT ?= $(shell command -v mformat 2>/dev/null)
 CFLAGS := -m64 -march=x86-64 -mtune=generic -std=gnu11 -O2 -ffreestanding -fno-pie -fno-pic \
           -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
           -fno-unwind-tables -mno-red-zone -mgeneral-regs-only \
-          -Wall -Wextra -Werror -Ikernel/arch/x86_64 -Ikernel/mem -Ikernel/sched -Ikernel/drivers -Ifs -Iuserland -Idesktop
+          -Wall -Wextra -Werror -Ikernel/arch/x86_64 -Ikernel/mem -Ikernel/sched -Ikernel/drivers -Ikernel/net -Ifs -Iuserland -Idesktop
 PAYLOAD_CFLAGS := -m64 -march=x86-64 -mtune=generic -std=gnu11 -O2 -ffreestanding \
           -fno-pie -fno-pic -fno-stack-protector -fno-builtin \
           -fno-asynchronous-unwind-tables -fno-unwind-tables -mno-red-zone \
@@ -55,6 +55,8 @@ KERNEL_OBJS := \
 	build/kernel/drivers/nvme.o \
 	build/kernel/drivers/usb_hid.o \
 	build/kernel/drivers/drivers_selftest.o \
+	build/kernel/net/net.o \
+	build/kernel/net/net_selftest.o \
 	build/kernel/fs/initrd_blob.o \
 	build/kernel/fs/vfs.o \
 	build/kernel/fs/ramfs.o \
@@ -109,6 +111,10 @@ build/kernel/sched/%.o: kernel/sched/%.S
 	$(CC) $(ASFLAGS) $< -o $@
 
 build/kernel/drivers/%.o: kernel/drivers/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+build/kernel/net/%.o: kernel/net/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -177,6 +183,7 @@ test-headless: iso
 	bash tests/headless_qemu/check_usb_hid.sh
 	bash tests/headless_qemu/check_acpi.sh
 	bash tests/headless_qemu/check_virtio_snd.sh
+	bash tests/headless_qemu/check_net_tcpip.sh
 	bash tests/headless_qemu/check_vfs.sh
 	bash tests/headless_qemu/check_userland.sh
 	bash tests/headless_qemu/check_elf_loader.sh
@@ -211,6 +218,9 @@ test-acpi-headless: iso
 
 test-virtio-snd-headless: iso
 	bash tests/headless_qemu/check_virtio_snd.sh
+
+test-net-tcpip-headless: iso
+	bash tests/headless_qemu/check_net_tcpip.sh
 
 test-sched-headless: iso
 	bash tests/headless_qemu/check_sched.sh

@@ -10,6 +10,7 @@
 #include "mem.h"
 #include "mem_selftest.h"
 #include "mmap.h"
+#include "net.h"
 #include "sched_selftest.h"
 #include "serial.h"
 #include "signal.h"
@@ -104,6 +105,15 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info)
     }
 
     drivers_selftest();
+
+    if (net_selftest() != 0) {
+        serial_puts("RBOS_L5_NET_SELFTEST_FAIL\n");
+        serial_flush();
+        kernel_poweroff();
+        boot_halt();
+    }
+    serial_puts("RBOS_L5_NET_BOOT_OK\n");
+    serial_flush();
 
     if (fs_selftest() != 0) {
         serial_puts("RBOS_L5_SELFTEST_FAIL\n");
