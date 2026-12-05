@@ -6,6 +6,7 @@
 #include "sched.h"
 #include "serial.h"
 #include "terminal.h"
+#include "usb_hid.h"
 #include "virtio_gpu.h"
 #include "virtio_input.h"
 
@@ -562,6 +563,19 @@ static void desktop_fiber(void *arg)
                     serial_write_hex(event.value);
                     serial_puts("\n");
                 }
+            }
+        }
+
+        if (usb_hid_ready() != 0) {
+            struct virtio_input_event event;
+
+            for (;;) {
+                int polled = usb_hid_poll_event(&event);
+
+                if (polled != 1) {
+                    break;
+                }
+                (void)desktop_route_event(&desktop, &event);
             }
         }
 

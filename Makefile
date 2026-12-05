@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-vfs-headless test-userland-headless test-desktop-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-vfs-headless test-userland-headless test-desktop-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -41,6 +41,7 @@ KERNEL_OBJS := \
 	build/kernel/drivers/virtio_input.o \
 	build/kernel/drivers/acpi.o \
 	build/kernel/drivers/nvme.o \
+	build/kernel/drivers/usb_hid.o \
 	build/kernel/drivers/drivers_selftest.o \
 	build/kernel/fs/initrd_blob.o \
 	build/kernel/fs/vfs.o \
@@ -146,6 +147,7 @@ test-headless: iso
 	bash tests/headless_qemu/check_virtio.sh
 	bash tests/headless_qemu/check_peripherals.sh
 	bash tests/headless_qemu/check_nvme.sh
+	bash tests/headless_qemu/check_usb_hid.sh
 	bash tests/headless_qemu/check_vfs.sh
 	bash tests/headless_qemu/check_userland.sh
 	bash tests/headless_qemu/check_desktop.sh
@@ -167,6 +169,9 @@ test-peripherals-headless: iso
 
 test-nvme-headless: iso
 	bash tests/headless_qemu/check_nvme.sh
+
+test-usb-hid-headless: iso
+	bash tests/headless_qemu/check_usb_hid.sh
 
 test-sched-headless: iso
 	bash tests/headless_qemu/check_sched.sh

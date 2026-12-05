@@ -2,6 +2,7 @@
 #include "acpi.h"
 #include "nvme.h"
 #include "serial.h"
+#include "usb_hid.h"
 #include "virtio_blk.h"
 #include "virtio_gpu.h"
 #include "virtio_input.h"
@@ -15,12 +16,14 @@ int drivers_selftest(void)
     int input_status;
     int nvme_status;
     int acpi_status;
+    int usb_status;
     int block_ok = 0;
     int gpu_ok = 0;
     int net_ok = 0;
     int input_ok = 0;
     int nvme_ok = 0;
     int acpi_ok = 0;
+    int usb_ok = 0;
 
     serial_puts("RBOS_L4_PCI_SCAN_OK\n");
 
@@ -93,6 +96,18 @@ int drivers_selftest(void)
         }
     }
 
+    usb_status = usb_hid_probe();
+    if (usb_status == 1) {
+        serial_puts("RBOS_L4_USB_HID_ABSENT\n");
+    } else if (usb_status != 0) {
+        serial_puts("RBOS_L4_USB_HID_FAIL probe\n");
+    } else {
+        serial_puts("RBOS_L4_USB_HID_DRIVER_OK\n");
+        if (usb_hid_selftest() == 0) {
+            usb_ok = 1;
+        }
+    }
+
     if (block_ok != 0 && gpu_ok != 0) {
         serial_puts("RBOS_L4_DRIVERS_OK\n");
     } else if (block_ok != 0 || gpu_ok != 0) {
@@ -106,9 +121,11 @@ int drivers_selftest(void)
         serial_write_hex(input_ok ? 1u : 0u);
         serial_puts(" NVME=");
         serial_write_hex(nvme_ok ? 1u : 0u);
+        serial_puts(" USB=");
+        serial_write_hex(usb_ok ? 1u : 0u);
         serial_puts("\n");
     } else if (net_ok != 0 || input_ok != 0 || nvme_ok != 0 ||
-               acpi_ok != 0) {
+               acpi_ok != 0 || usb_ok != 0) {
         serial_puts("RBOS_L4_PERIPHERALS_PARTIAL NET=");
         serial_write_hex(net_ok ? 1u : 0u);
         serial_puts(" ACPI=");
@@ -117,6 +134,8 @@ int drivers_selftest(void)
         serial_write_hex(input_ok ? 1u : 0u);
         serial_puts(" NVME=");
         serial_write_hex(nvme_ok ? 1u : 0u);
+        serial_puts(" USB=");
+        serial_write_hex(usb_ok ? 1u : 0u);
         serial_puts("\n");
     } else {
         serial_puts("RBOS_L4_PERIPHERALS_ABSENT\n");
