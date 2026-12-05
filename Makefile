@@ -1,10 +1,11 @@
-.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-vfs-headless test-userland-headless test-desktop-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-virtio-snd-headless test-vfs-headless test-userland-headless test-desktop-headless clean
 
 CC ?= gcc
 LD ?= ld
 GRUB_MKRESCUE ?= grub-mkrescue
 GRUB_MKSTANDALONE ?= grub-mkstandalone
 XORRISO ?= $(shell command -v xorriso 2>/dev/null)
+MFORMAT ?= $(shell command -v mformat 2>/dev/null)
 
 CFLAGS := -m64 -march=x86-64 -mtune=generic -std=gnu11 -O2 -ffreestanding -fno-pie -fno-pic \
           -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
@@ -39,6 +40,7 @@ KERNEL_OBJS := \
 	build/kernel/drivers/virtio_gpu.o \
 	build/kernel/drivers/virtio_net.o \
 	build/kernel/drivers/virtio_input.o \
+	build/kernel/drivers/virtio_snd.o \
 	build/kernel/drivers/acpi.o \
 	build/kernel/drivers/nvme.o \
 	build/kernel/drivers/usb_hid.o \
@@ -126,7 +128,7 @@ rbos.iso: rbos.bin kernel/boot/grub.cfg tools/mkiso.py
 	mkdir -p build/iso/boot/grub
 	cp rbos.bin build/iso/boot/rbos.bin
 	cp kernel/boot/grub.cfg build/iso/boot/grub/grub.cfg
-	if [ -n "$(XORRISO)" ]; then \
+	if [ -n "$(XORRISO)" ] && [ -n "$(MFORMAT)" ]; then \
 		$(GRUB_MKRESCUE) -o rbos.iso build/iso; \
 	else \
 		mkdir -p build/fallback; \
@@ -149,6 +151,7 @@ test-headless: iso
 	bash tests/headless_qemu/check_nvme.sh
 	bash tests/headless_qemu/check_usb_hid.sh
 	bash tests/headless_qemu/check_acpi.sh
+	bash tests/headless_qemu/check_virtio_snd.sh
 	bash tests/headless_qemu/check_vfs.sh
 	bash tests/headless_qemu/check_userland.sh
 	bash tests/headless_qemu/check_desktop.sh
@@ -176,6 +179,9 @@ test-usb-hid-headless: iso
 
 test-acpi-headless: iso
 	bash tests/headless_qemu/check_acpi.sh
+
+test-virtio-snd-headless: iso
+	bash tests/headless_qemu/check_virtio_snd.sh
 
 test-sched-headless: iso
 	bash tests/headless_qemu/check_sched.sh

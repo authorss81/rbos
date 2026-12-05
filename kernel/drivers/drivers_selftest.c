@@ -7,6 +7,7 @@
 #include "virtio_gpu.h"
 #include "virtio_input.h"
 #include "virtio_net.h"
+#include "virtio_snd.h"
 
 int drivers_selftest(void)
 {
@@ -17,6 +18,7 @@ int drivers_selftest(void)
     int nvme_status;
     int acpi_status;
     int usb_status;
+    int snd_status;
     int block_ok = 0;
     int gpu_ok = 0;
     int net_ok = 0;
@@ -24,6 +26,7 @@ int drivers_selftest(void)
     int nvme_ok = 0;
     int acpi_ok = 0;
     int usb_ok = 0;
+    int snd_ok = 0;
 
     serial_puts("RBOS_L4_PCI_SCAN_OK\n");
 
@@ -108,6 +111,18 @@ int drivers_selftest(void)
         }
     }
 
+    snd_status = virtio_snd_probe();
+    if (snd_status == 1) {
+        serial_puts("RBOS_L4_VIRTIO_SND_ABSENT\n");
+    } else if (snd_status != 0) {
+        serial_puts("RBOS_L4_VIRTIO_SND_FAIL probe\n");
+    } else {
+        serial_puts("RBOS_L4_VIRTIO_SND_DRIVER_OK\n");
+        if (virtio_snd_selftest() == 0) {
+            snd_ok = 1;
+        }
+    }
+
     if (block_ok != 0 && gpu_ok != 0) {
         serial_puts("RBOS_L4_DRIVERS_OK\n");
     } else if (block_ok != 0 || gpu_ok != 0) {
@@ -139,6 +154,12 @@ int drivers_selftest(void)
         serial_puts("\n");
     } else {
         serial_puts("RBOS_L4_PERIPHERALS_ABSENT\n");
+    }
+
+    if (snd_ok != 0) {
+        serial_puts("RBOS_L4_AUDIO_OK SND=1\n");
+    } else {
+        serial_puts("RBOS_L4_AUDIO_ABSENT SND=0\n");
     }
 
     serial_puts("RBOS_L4_BOOT_OK\n");
