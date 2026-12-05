@@ -3,6 +3,15 @@
 
 #include <stdint.h>
 
+#define GDT_NULL_SELECTOR 0x00
+#define GDT_KERNEL_CODE_SELECTOR 0x08
+#define GDT_KERNEL_DATA_SELECTOR 0x10
+#define GDT_USER_DATA_SELECTOR 0x18
+#define GDT_USER_CODE_SELECTOR 0x20
+#define GDT_TSS_SELECTOR 0x28
+
+#define GDT_RING3_SELECTOR(selector) ((uint16_t)((selector) | 0x03))
+
 struct gdt_entry {
     uint16_t limit_low;
     uint16_t base_low;
@@ -18,5 +27,6 @@ struct gdt_pointer {
 } __attribute__((packed));
 
 void gdt_init(void);
+int gdt_selftest(void);
 
 #endif

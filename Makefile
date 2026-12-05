@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-virtio-snd-headless test-vfs-headless test-userland-headless test-desktop-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-sched-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-virtio-snd-headless test-vfs-headless test-userland-headless test-desktop-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -144,6 +144,7 @@ rbos.iso: rbos.bin kernel/boot/grub.cfg tools/mkiso.py
 
 test-headless: iso
 	bash tests/headless_qemu/check_boot.sh
+	bash tests/headless_qemu/check_gdt_tss.sh
 	bash tests/headless_qemu/check_mem.sh
 	bash tests/headless_qemu/check_sched.sh
 	bash tests/headless_qemu/check_virtio.sh
@@ -185,6 +186,9 @@ test-virtio-snd-headless: iso
 
 test-sched-headless: iso
 	bash tests/headless_qemu/check_sched.sh
+
+test-gdt-tss-headless: iso
+	bash tests/headless_qemu/check_gdt_tss.sh
 
 test-mem-headless: iso
 	bash tests/headless_qemu/check_mem.sh

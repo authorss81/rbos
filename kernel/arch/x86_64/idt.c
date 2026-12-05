@@ -6,11 +6,14 @@
 #define IDT_EXCEPTION_COUNT 32
 #define KERNEL_CODE_SELECTOR 0x08
 #define IDT_INTERRUPT_GATE 0x8E
+#define IDT_USER_INTERRUPT_GATE 0xEE
 #define IDT_IRQ_COUNT 16
 #define IDT_IRQ_BASE 32
+#define IDT_RING3_TEST_VECTOR 0x80
 
 extern void *isr_table[IDT_EXCEPTION_COUNT];
 extern void *irq_table[IDT_IRQ_COUNT];
+extern void ring3_gate(void);
 
 static struct idt_entry idt[IDT_VECTOR_COUNT];
 static struct idt_pointer idt_pointer;
@@ -67,6 +70,9 @@ void idt_init(void)
         idt_set_gate(IDT_IRQ_BASE + vector, (uint64_t)irq_table[vector],
                      KERNEL_CODE_SELECTOR, IDT_INTERRUPT_GATE);
     }
+
+    idt_set_gate(IDT_RING3_TEST_VECTOR, (uint64_t)ring3_gate,
+                 KERNEL_CODE_SELECTOR, IDT_USER_INTERRUPT_GATE);
 
     idt_pointer.limit = (uint16_t)(sizeof(idt) - 1);
     idt_pointer.base = (uint64_t)&idt[0];

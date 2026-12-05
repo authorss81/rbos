@@ -71,6 +71,13 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info)
     serial_puts("RBOS_L2_BOOT_OK\n");
     serial_flush();
 
+    if (gdt_selftest() != 0) {
+        serial_puts("RBOS_L1_GDT_SELFTEST_FAIL\n");
+        serial_flush();
+        kernel_poweroff();
+        boot_halt();
+    }
+
     drivers_selftest();
 
     if (fs_selftest() != 0) {
