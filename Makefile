@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-vfs-headless test-userland-headless test-desktop-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-mem-headless test-sched-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-vfs-headless test-userland-headless test-desktop-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -148,6 +148,7 @@ test-headless: iso
 	bash tests/headless_qemu/check_peripherals.sh
 	bash tests/headless_qemu/check_nvme.sh
 	bash tests/headless_qemu/check_usb_hid.sh
+	bash tests/headless_qemu/check_acpi.sh
 	bash tests/headless_qemu/check_vfs.sh
 	bash tests/headless_qemu/check_userland.sh
 	bash tests/headless_qemu/check_desktop.sh
@@ -172,6 +173,9 @@ test-nvme-headless: iso
 
 test-usb-hid-headless: iso
 	bash tests/headless_qemu/check_usb_hid.sh
+
+test-acpi-headless: iso
+	bash tests/headless_qemu/check_acpi.sh
 
 test-sched-headless: iso
 	bash tests/headless_qemu/check_sched.sh

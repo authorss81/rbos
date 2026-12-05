@@ -6,6 +6,7 @@
 int acpi_init(void);
 int acpi_selftest(void);
 int acpi_ready(void);
+int acpi_s5_found(void);
 void acpi_poweroff(void);
 
 #endif
