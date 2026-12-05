@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+
+command -v qemu-system-x86_64 >/dev/null 2>&1 || {
+    echo "[FAIL] qemu-system-x86_64 not found on PATH" >&2
+    exit 1
+}
+
+make iso
+
+LOG="$(mktemp)"
+trap 'rm -f "$LOG"' EXIT
+
+set +e
+timeout 40 qemu-system-x86_64 -cdrom rbos.iso -serial stdio -display none -no-reboot >"$LOG" 2>&1
+QEMU_RC=$?
+set -e
+
+require_marker() {
+    local marker="$1"
+    local description="$2"
+    if ! grep -qF "$marker" "$LOG"; then
+        echo "[FAIL] $description ($marker missing)" >&2
+        cat "$LOG" >&2
+        exit 1
+    fi
+}
+
+require_marker 'RBOS_L2_MMAP_INIT_OK' 'demand mmap subsystem did not initialize'
+require_marker 'RBOS_L2_MMAP_DEMAND_OK' 'anonymous pages were not faulted in on demand'
+require_marker 'RBOS_L2_MMAP_COW_OK' 'copy-on-write fork did not isolate parent and child'
+require_marker 'RBOS_L2_MMAP_SWAP_OK' 'swap-backed reclaim did not evict and restore the page'
+require_marker 'RBOS_L2_MMAP_SELFTEST_OK' 'mmap self-test summary marker missing'
+require_marker 'RBOS_L2_MMAP_BOOT_OK' 'mmap demand boot marker missing'
+require_marker 'RBOS_L2_BOOT_OK' 'Layer 2 boot marker missing'
+
+if grep -q 'RBOS_L2_MMAP_FAIL' "$LOG"; then
+    echo "[FAIL] mmap demand self-test reported a failure" >&2
+    cat "$LOG" >&2
+    exit 1
+fi
+
+if [ "$QEMU_RC" -ne 0 ]; then
+    echo "[FAIL] QEMU exited with status $QEMU_RC (expected clean ACPI poweroff)" >&2
+    cat "$LOG" >&2
+    exit 1
+fi
+
+echo "[PASS] mmap-demand: anonymous demand paging, COW fork isolation and swap-backed reclaim verified in headless QEMU"

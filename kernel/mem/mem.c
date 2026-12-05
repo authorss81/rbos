@@ -1,6 +1,7 @@
 #include "mem.h"
 #include "heap.h"
 #include "memmap.h"
+#include "mmap.h"
 #include "pmm.h"
 #include "serial.h"
 #include "vmm.h"
@@ -32,6 +33,12 @@ int mem_init(uint32_t magic, uintptr_t multiboot_info)
         return -1;
     }
     serial_puts("RBOS_L2_HEAP_INIT_OK\n");
+
+    if (mmap_init() != 0) {
+        serial_puts("RBOS_L2_MMAP_INIT_FAIL\n");
+        return -1;
+    }
+    serial_puts("RBOS_L2_MMAP_INIT_OK\n");
 
     return 0;
 }

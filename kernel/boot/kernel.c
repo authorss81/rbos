@@ -9,6 +9,7 @@
 #include "irq_timer.h"
 #include "mem.h"
 #include "mem_selftest.h"
+#include "mmap.h"
 #include "sched_selftest.h"
 #include "serial.h"
 #include "smp.h"
@@ -69,6 +70,14 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info)
         kernel_poweroff();
         boot_halt();
     }
+
+    if (mmap_selftest() != 0) {
+        serial_puts("RBOS_L2_MMAP_SELFTEST_FAIL\n");
+        serial_flush();
+        kernel_poweroff();
+        boot_halt();
+    }
+    serial_puts("RBOS_L2_MMAP_BOOT_OK\n");
 
     serial_puts("RBOS_L2_BOOT_OK\n");
     serial_flush();

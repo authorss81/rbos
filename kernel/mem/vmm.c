@@ -21,6 +21,15 @@ static inline void write_cr3(uint64_t value)
     __asm__ volatile("mov %0, %%cr3" : : "r"(value) : "memory");
 }
 
+static void enable_write_protect(void)
+{
+    uint64_t cr0;
+
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0) : : "memory");
+    cr0 |= (1ULL << 16);
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
+}
+
 static uint64_t table_alloc(void)
 {
     uint64_t phys = pmm_alloc_frame();
@@ -54,6 +63,7 @@ int vmm_init(void)
     kernel_pml4[0] = ((uint64_t)(uintptr_t)kernel_pdpt) | PTE_PRESENT | PTE_WRITABLE;
 
     write_cr3((uint64_t)(uintptr_t)kernel_pml4);
+    enable_write_protect();
     return 0;
 }
 
@@ -150,6 +160,87 @@ int vmm_unmap_page(uint64_t virt)
     pt[pt_index] = 0;
     vmm_invlpg(virt);
     return 0;
+}
+
+int vmm_protect_page(uint64_t virt, uint64_t flags)
+{
+    if ((virt % VMM_PAGE_SIZE) != 0) {
+        return -1;
+    }
+
+    uint64_t pml4_index = (virt >> 39) & 0x1FFULL;
+    uint64_t pdpt_index = (virt >> 30) & 0x1FFULL;
+    uint64_t pd_index = (virt >> 21) & 0x1FFULL;
+    uint64_t pt_index = (virt >> 12) & 0x1FFULL;
+
+    uint64_t pml4_entry = kernel_pml4[pml4_index];
+    if ((pml4_entry & PTE_PRESENT) == 0) {
+        return -1;
+    }
+
+    uint64_t *pdpt = (uint64_t *)(uintptr_t)(pml4_entry & PTE_ADDR_4K);
+    uint64_t pdpt_entry = pdpt[pdpt_index];
+    if ((pdpt_entry & PTE_PRESENT) == 0 || (pdpt_entry & PTE_HUGE) != 0) {
+        return -1;
+    }
+
+    uint64_t *pd = (uint64_t *)(uintptr_t)(pdpt_entry & PTE_ADDR_4K);
+    uint64_t pd_entry = pd[pd_index];
+    if ((pd_entry & PTE_PRESENT) == 0 || (pd_entry & PTE_HUGE) != 0) {
+        return -1;
+    }
+
+    uint64_t *pt = (uint64_t *)(uintptr_t)(pd_entry & PTE_ADDR_4K);
+    uint64_t pt_entry = pt[pt_index];
+    if ((pt_entry & PTE_PRESENT) == 0) {
+        return -1;
+    }
+
+    pt[pt_index] = (pt_entry & PTE_ADDR_4K) | PTE_PRESENT |
+                   (flags & (PTE_WRITABLE | PTE_USER | VMM_FLAG_PWT |
+                             VMM_FLAG_PCD | VMM_FLAG_NX));
+    vmm_invlpg(virt);
+    return 0;
+}
+
+int vmm_query_page(uint64_t virt, uint64_t *phys_out, uint64_t *flags_out)
+{
+    uint64_t pml4_index = (virt >> 39) & 0x1FFULL;
+    uint64_t pdpt_index = (virt >> 30) & 0x1FFULL;
+    uint64_t pd_index = (virt >> 21) & 0x1FFULL;
+    uint64_t pt_index = (virt >> 12) & 0x1FFULL;
+
+    uint64_t pml4_entry = kernel_pml4[pml4_index];
+    if ((pml4_entry & PTE_PRESENT) == 0) {
+        return 0;
+    }
+
+    uint64_t *pdpt = (uint64_t *)(uintptr_t)(pml4_entry & PTE_ADDR_4K);
+    uint64_t pdpt_entry = pdpt[pdpt_index];
+    if ((pdpt_entry & PTE_PRESENT) == 0 || (pdpt_entry & PTE_HUGE) != 0) {
+        return 0;
+    }
+
+    uint64_t *pd = (uint64_t *)(uintptr_t)(pdpt_entry & PTE_ADDR_4K);
+    uint64_t pd_entry = pd[pd_index];
+    if ((pd_entry & PTE_PRESENT) == 0 || (pd_entry & PTE_HUGE) != 0) {
+        return 0;
+    }
+
+    uint64_t *pt = (uint64_t *)(uintptr_t)(pd_entry & PTE_ADDR_4K);
+    uint64_t pt_entry = pt[pt_index];
+    if ((pt_entry & PTE_PRESENT) == 0) {
+        return 0;
+    }
+
+    if (phys_out != 0) {
+        *phys_out = (pt_entry & PTE_ADDR_4K) | (virt & 0xFFFULL);
+    }
+    if (flags_out != 0) {
+        *flags_out = pt_entry & (PTE_WRITABLE | PTE_USER | VMM_FLAG_PWT |
+                                 VMM_FLAG_PCD | VMM_FLAG_NX);
+    }
+    return 1;
 }
 
 int vmm_translate(uint64_t virt, uint64_t *phys_out)

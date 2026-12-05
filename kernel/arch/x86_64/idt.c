@@ -1,5 +1,6 @@
 #include "idt.h"
 #include "irq_timer.h"
+#include "mmap.h"
 #include "sched.h"
 #include "serial.h"
 #include "smp.h"
@@ -36,11 +37,18 @@ static void idt_set_gate(int vector, uint64_t handler, uint16_t selector,
 
 void isr_dispatch(uint64_t vector, uint64_t error_code)
 {
-    (void)error_code;
-
     if (vector == 3) {
         serial_puts("RBOS_L1_IDT_OK\n");
         return;
+    }
+
+    if (vector == 14) {
+        uint64_t fault_addr;
+
+        __asm__ volatile("mov %%cr2, %0" : "=r"(fault_addr) : : "memory");
+        if (mmap_handle_page_fault(fault_addr, error_code) == 0) {
+            return;
+        }
     }
 
     if (vector >= IDT_IRQ_BASE && vector < IDT_IRQ_BASE + IDT_IRQ_COUNT) {

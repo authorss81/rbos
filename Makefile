@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-sched-headless test-irq-timer-headless test-smp-apic-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-virtio-snd-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-mmap-demand-headless test-sched-headless test-irq-timer-headless test-smp-apic-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-virtio-snd-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -37,6 +37,7 @@ KERNEL_OBJS := \
 	build/kernel/mem/arena.o \
 	build/kernel/mem/mem.o \
 	build/kernel/mem/mem_selftest.o \
+	build/kernel/mem/mmap.o \
 	build/kernel/sched/chase_lev.o \
 	build/kernel/sched/sched.o \
 	build/kernel/sched/context.o \
@@ -163,6 +164,7 @@ test-headless: iso
 	bash tests/headless_qemu/check_boot.sh
 	bash tests/headless_qemu/check_gdt_tss.sh
 	bash tests/headless_qemu/check_mem.sh
+	bash tests/headless_qemu/check_mmap_demand.sh
 	bash tests/headless_qemu/check_sched.sh
 	bash tests/headless_qemu/check_irq_timer.sh
 	bash tests/headless_qemu/check_smp_apic.sh
@@ -221,6 +223,9 @@ test-gdt-tss-headless: iso
 
 test-mem-headless: iso
 	bash tests/headless_qemu/check_mem.sh
+
+test-mmap-demand-headless: iso
+	bash tests/headless_qemu/check_mmap_demand.sh
 
 run-headless: iso
 	qemu-system-x86_64 -cdrom rbos.iso -serial stdio -display none -no-reboot \
