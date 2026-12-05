@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-mmap-demand-headless test-posix-signals-headless test-sched-headless test-irq-timer-headless test-smp-apic-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-virtio-snd-headless test-net-tcpip-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless test-dyn-linker-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-mmap-demand-headless test-posix-signals-headless test-sched-headless test-irq-timer-headless test-smp-apic-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-acpi-power-headless test-virtio-snd-headless test-net-tcpip-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless test-dyn-linker-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -251,6 +251,10 @@ test-usb-hid-headless: iso
 
 test-acpi-headless: iso
 	bash tests/headless_qemu/check_acpi.sh
+
+test-acpi-power-headless: iso
+	bash tests/headless_qemu/check_acpi.sh
+	bash tests/headless_qemu/check_acpi_absent.sh
 
 test-virtio-snd-headless: iso
 	bash tests/headless_qemu/check_virtio_snd.sh

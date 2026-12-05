@@ -28,6 +28,8 @@ check_marker() {
 }
 
 check_marker 'RBOS_L4_ACPI_FADT_OK' 'ACPI FADT parser did not validate the table header'
+check_marker 'RBOS_L4_ACPI_AML_OK' 'ACPI AML parser failed its _S5_ self-test'
+check_marker 'RBOS_L4_ACPI_TABLE_OK' 'ACPI table self-test failed fallback/checksum hardening'
 check_marker 'RBOS_L4_ACPI_S5_READY' 'ACPI S5 sleep state was not discovered'
 check_marker 'RBOS_L4_ACPI_OK' 'ACPI FADT/S5 shutdown state was not discovered'
 check_marker 'RBOS_L4_ACPI_POWEROFF' 'ACPI S5 controller did not attempt a soft poweroff'
@@ -39,8 +41,20 @@ if grep -q 'RBOS_L4_ACPI_FAIL' "$LOG"; then
     exit 1
 fi
 
-if ! grep -Eq 'RBOS_L4_ACPI_FADT_OK REV=[0-9a-f]+ LEN=[0-9a-f]+ PM1A=[1-9a-f][0-9a-f]* PM1B=[0-9a-f]+ SMI=[0-9a-f]+ DSDT=' "$LOG"; then
-    echo "[FAIL] FADT marker missing revision, length, PM1 control block or DSDT address" >&2
+if ! grep -qF 'RBOS_L4_ACPI_AML_OK FORMS=7 MALFORMED=8' "$LOG"; then
+    echo "[FAIL] ACPI AML self-test did not cover every _S5_ NameString form" >&2
+    cat "$LOG" >&2
+    exit 1
+fi
+
+if ! grep -qF 'RBOS_L4_ACPI_TABLE_OK XSDT_FALLBACK=1 HIGH_REJECT=1 DSDT_CHECKSUM=1 XDSDT_FALLBACK=1 XPM1=1' "$LOG"; then
+    echo "[FAIL] ACPI table self-test did not cover XSDT fallback, high-address rejection, DSDT checksum or XPM1 parsing" >&2
+    cat "$LOG" >&2
+    exit 1
+fi
+
+if ! grep -Eq 'RBOS_L4_ACPI_FADT_OK REV=[0-9a-f]+ LEN=[0-9a-f]+ PM1A=[1-9a-f][0-9a-f]* PM1B=[0-9a-f]+ SMI=[0-9a-f]+ DSDT=[1-9a-f][0-9a-f]*' "$LOG"; then
+    echo "[FAIL] FADT marker missing revision, length, PM1 control block or nonzero DSDT address" >&2
     cat "$LOG" >&2
     exit 1
 fi
@@ -60,6 +74,8 @@ fi
 FADT_PM1A="$(sed -n 's/.*RBOS_L4_ACPI_FADT_OK .*PM1A=\([0-9a-f]*\).*/\1/p' "$LOG" | tail -n 1)"
 OK_PM1A="$(sed -n 's/.*RBOS_L4_ACPI_OK .*PM1A=\([0-9a-f]*\).*/\1/p' "$LOG" | tail -n 1)"
 POWEROFF_PM1A="$(sed -n 's/.*RBOS_L4_ACPI_POWEROFF PM1A=\([0-9a-f]*\).*/\1/p' "$LOG" | tail -n 1)"
+SLP_TYPA="$(sed -n 's/.*RBOS_L4_ACPI_S5_READY .*SLP_TYPA=\([0-9a-f]*\).*/\1/p' "$LOG" | tail -n 1)"
+SLP_TYPB="$(sed -n 's/.*RBOS_L4_ACPI_S5_READY .*SLP_TYPB=\([0-9a-f]*\).*/\1/p' "$LOG" | tail -n 1)"
 VALUE_A="$(sed -n 's/.*RBOS_L4_ACPI_POWEROFF .*VALUE_A=\([0-9a-f]*\).*/\1/p' "$LOG" | tail -n 1)"
 
 if [ -z "$FADT_PM1A" ] || [ "$FADT_PM1A" != "$OK_PM1A" ] || [ "$FADT_PM1A" != "$POWEROFF_PM1A" ]; then
@@ -68,8 +84,21 @@ if [ -z "$FADT_PM1A" ] || [ "$FADT_PM1A" != "$OK_PM1A" ] || [ "$FADT_PM1A" != "$
     exit 1
 fi
 
-if [ -z "$VALUE_A" ] || [ $((16#$VALUE_A & 0x2000)) -eq 0 ]; then
-    echo "[FAIL] ACPI poweroff value does not assert PM1_CNT.SLP_EN" >&2
+if [ -z "$SLP_TYPA" ] || [ -z "$SLP_TYPB" ] || [ -z "$VALUE_A" ]; then
+    echo "[FAIL] ACPI poweroff marker did not expose parsed sleep types and PM1 value" >&2
+    cat "$LOG" >&2
+    exit 1
+fi
+
+if [ "$SLP_TYPA" != "0" ] || [ "$SLP_TYPB" != "0" ]; then
+    echo "[FAIL] QEMU _S5_ sleep types were not parsed as the expected 0/0" >&2
+    cat "$LOG" >&2
+    exit 1
+fi
+
+EXPECTED_A=$(( (16#$SLP_TYPA << 10) | 0x2000 ))
+if [ $((16#$VALUE_A)) -ne "$EXPECTED_A" ]; then
+    echo "[FAIL] ACPI poweroff VALUE_A does not match SLP_TYPA<<10 | SLP_EN" >&2
     cat "$LOG" >&2
     exit 1
 fi

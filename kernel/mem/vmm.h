@@ -5,6 +5,8 @@
 
 #define VMM_PAGE_SIZE 4096ULL
 #define VMM_VIRTUAL_BASE 0x0000008000000000ULL
+#define VMM_IDENTITY_GIB 4ULL
+#define VMM_IDENTITY_LIMIT (VMM_IDENTITY_GIB << 30)
 
 #define VMM_FLAG_WRITABLE (1ULL << 1)
 #define VMM_FLAG_USER (1ULL << 2)
@@ -13,6 +15,7 @@
 #define VMM_FLAG_NX (1ULL << 63)
 
 int vmm_init(void);
+int vmm_identity_range(uint64_t address, uint64_t length);
 int vmm_map_page(uint64_t virt, uint64_t phys, uint64_t flags);
 int vmm_unmap_page(uint64_t virt);
 int vmm_protect_page(uint64_t virt, uint64_t flags);

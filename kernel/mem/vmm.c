@@ -10,7 +10,7 @@
 #define PTE_ADDR_2M 0x000FFFFFFFE00000ULL
 #define PTE_ADDR_1G 0x000FFFFFC0000000ULL
 
-#define IDENTITY_GIB 4ULL
+#define IDENTITY_GIB VMM_IDENTITY_GIB
 
 static uint64_t kernel_pml4[512] __attribute__((aligned(4096)));
 static uint64_t kernel_pdpt[512] __attribute__((aligned(4096)));
@@ -297,4 +297,16 @@ void vmm_invlpg(uint64_t virt)
 uint64_t vmm_kernel_pml4_phys(void)
 {
     return (uint64_t)(uintptr_t)kernel_pml4;
+}
+
+int vmm_identity_range(uint64_t address, uint64_t length)
+{
+    if (length == 0) {
+        return 0;
+    }
+    if (address >= VMM_IDENTITY_LIMIT) {
+        return 0;
+    }
+
+    return length <= VMM_IDENTITY_LIMIT - address;
 }
