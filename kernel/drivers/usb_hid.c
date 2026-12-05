@@ -41,6 +41,8 @@
 #define XHCI_TRB_ENABLE_SLOT 9u
 #define XHCI_TRB_ADDRESS_DEVICE 11u
 #define XHCI_TRB_CONFIGURE_ENDPOINT 12u
+#define XHCI_TRB_EVALUATE_CONTEXT 13u
+#define XHCI_TRB_DISABLE_SLOT 10u
 #define XHCI_TRB_EVENT_TRANSFER 32u
 #define XHCI_TRB_EVENT_COMMAND 33u
 
@@ -48,11 +50,15 @@
 #define XHCI_EP_TYPE_INTERRUPT_IN 7u
 
 #define USB_HID_EVENT_QUEUE 128u
-#define USB_HID_MAX_BUTTONS 8u
+#define USB_HID_MAX_BUTTONS 16u
 #define USB_HID_CTL_BUFFER 4096u
+#define USB_HID_MAX_BITS (USB_HID_MAX_REPORT_BYTES * 8u)
+#define USB_HID_MAX_FIELDS USB_HID_MAX_BITS
+#define USB_HID_REPORT_ID_COUNT 256u
 
 #define USB_HID_BTN_LEFT 0x110u
 #define USB_HID_REL_WHEEL 8u
+#define USB_HID_REL_HWHEEL 6u
 
 struct xhci_trb {
     uint32_t d0;
@@ -89,10 +95,11 @@ struct usb_hid_field {
 struct usb_hid_layout {
     int has_report_id;
     uint8_t report_id;
-    uint32_t report_bits[8];
+    uint32_t report_bits[USB_HID_REPORT_ID_COUNT];
     struct usb_hid_field x;
     struct usb_hid_field y;
     struct usb_hid_field wheel;
+    struct usb_hid_field hwheel;
     struct usb_hid_field buttons[USB_HID_MAX_BUTTONS];
     uint32_t button_count;
     uint32_t report_bytes;
@@ -114,8 +121,16 @@ struct usb_hid_device {
     uint64_t report_phys;
     uint32_t report_len;
     struct usb_hid_layout layout;
-    uint8_t prev_buttons;
     uint32_t events;
+    uint32_t live_events;
+    uint32_t live_rel;
+    uint32_t live_abs;
+    uint32_t live_key;
+    uint32_t live_wheel;
+    uint32_t live_hwheel;
+    uint64_t device_context_phys;
+    uint16_t ep0_mps;
+    uint16_t prev_buttons;
     int ready;
 };
 
@@ -149,7 +164,6 @@ static struct virtio_input_event event_queue[USB_HID_EVENT_QUEUE];
 static uint32_t event_head;
 static uint32_t event_tail;
 static uint32_t event_count;
-static uint32_t live_reported;
 static uint64_t next_xhci_window = XHCI_MMIO_WINDOW_BASE;
 
 static void barrier(void)
@@ -462,25 +476,26 @@ static int enable_slot(uint32_t *slot_out)
 
 static int address_device(struct usb_hid_device *device, uint32_t ep0_mps)
 {
-    uint8_t *input = (uint8_t *)(uintptr_t)0;
     uint64_t input_phys = alloc_page_zero();
-    uint8_t *device_context;
-    uint64_t device_context_phys;
+    uint8_t *input;
     struct xhci_trb command;
     uint32_t code = 0;
+    int result;
 
     if (input_phys == 0) {
         return -1;
     }
     input = (uint8_t *)(uintptr_t)input_phys;
 
-    device_context_phys = alloc_page_zero();
-    if (device_context_phys == 0) {
-        return -1;
+    if (device->device_context_phys == 0) {
+        device->device_context_phys = alloc_page_zero();
+        if (device->device_context_phys == 0) {
+            (void)pmm_free_frame(input_phys);
+            return -1;
+        }
     }
-    device_context = (uint8_t *)(uintptr_t)device_context_phys;
 
-    xhci.dcbaa[device->slot] = device_context_phys;
+    xhci.dcbaa[device->slot] = device->device_context_phys;
 
     *(uint32_t *)(input + 0u) = 0;
     *(uint32_t *)(input + 4u) = 1u | (1u << 1);
@@ -496,12 +511,81 @@ static int address_device(struct usb_hid_device *device, uint32_t ep0_mps)
     command.d3 = (XHCI_TRB_ADDRESS_DEVICE << 10) |
                  (device->slot << 24);
 
-    if (submit_command_wait(device->slot, command, 0, &code) != 0) {
+    result = submit_command_wait(device->slot, command, 0, &code);
+    (void)pmm_free_frame(input_phys);
+    return result == 0 && code == 1 ? 0 : -1;
+}
+
+static int evaluate_ep0_mps(struct usb_hid_device *device, uint32_t ep0_mps)
+{
+    uint64_t input_phys = alloc_page_zero();
+    uint8_t *input;
+    struct xhci_trb command;
+    uint32_t code = 0;
+    int result;
+
+    if (input_phys == 0) {
         return -1;
     }
+    input = (uint8_t *)(uintptr_t)input_phys;
 
-    (void)device_context;
-    return code == 1 ? 0 : -1;
+    *(uint32_t *)(input + 0u) = 0;
+    *(uint32_t *)(input + 4u) = 1u | (1u << 1);
+    slot_context_fill(slot_context(input), device->speed, device->port, 1u,
+                      device->address);
+    endpoint_context_fill(endpoint_context(input, 1u, 1),
+                          XHCI_EP_TYPE_CONTROL, ep0_mps, 0,
+                          device->ep0.phys + (uint64_t)device->ep0.index *
+                          sizeof(struct xhci_trb), 8u);
+
+    memset(&command, 0, sizeof(command));
+    command.d0 = (uint32_t)(input_phys & 0xFFFFFFFFu);
+    command.d1 = (uint32_t)(input_phys >> 32);
+    command.d3 = (XHCI_TRB_EVALUATE_CONTEXT << 10) |
+                 (device->slot << 24);
+
+    result = submit_command_wait(device->slot, command, 0, &code);
+    (void)pmm_free_frame(input_phys);
+    return result == 0 && code == 1 ? 0 : -1;
+}
+
+static void release_frame(uint64_t *phys)
+{
+    if (*phys != 0) {
+        (void)pmm_free_frame(*phys);
+        *phys = 0;
+    }
+}
+
+static void disable_slot(uint32_t slot)
+{
+    struct xhci_trb command;
+    uint32_t code = 0;
+
+    if (slot == 0) {
+        return;
+    }
+
+    memset(&command, 0, sizeof(command));
+    command.d3 = (XHCI_TRB_DISABLE_SLOT << 10) | (slot << 24);
+    (void)submit_command_wait(slot, command, 0, &code);
+    if (slot <= xhci.max_slots) {
+        xhci.dcbaa[slot] = 0;
+    }
+}
+
+static void teardown_device(struct usb_hid_device *device)
+{
+    if (device == 0) {
+        return;
+    }
+
+    disable_slot(device->slot);
+    release_frame(&device->report_phys);
+    release_frame(&device->intr.phys);
+    release_frame(&device->ep0.phys);
+    release_frame(&device->device_context_phys);
+    memset(device, 0, sizeof(*device));
 }
 
 static int configure_endpoint(struct usb_hid_device *device)
@@ -510,6 +594,7 @@ static int configure_endpoint(struct usb_hid_device *device)
     uint8_t *input;
     struct xhci_trb command;
     uint32_t code = 0;
+    int result;
 
     if (input_phys == 0) {
         return -1;
@@ -531,11 +616,9 @@ static int configure_endpoint(struct usb_hid_device *device)
     command.d3 = (XHCI_TRB_CONFIGURE_ENDPOINT << 10) |
                  (device->slot << 24);
 
-    if (submit_command_wait(device->slot, command, 0, &code) != 0) {
-        return -1;
-    }
-
-    return code == 1 ? 0 : -1;
+    result = submit_command_wait(device->slot, command, 0, &code);
+    (void)pmm_free_frame(input_phys);
+    return result == 0 && code == 1 ? 0 : -1;
 }
 
 static int control_transfer(struct usb_hid_device *device,
@@ -590,8 +673,17 @@ static int control_transfer(struct usb_hid_device *device,
     if (wait_transfer(device->slot, 1u, &code, &residual) != 0) {
         return -1;
     }
+    if (code != 1u && code != 13u) {
+        return -1;
+    }
+    if (data_in != 0 && length != 0) {
+        if (residual > (uint32_t)length) {
+            return -1;
+        }
+        return (int)((uint32_t)length - residual);
+    }
 
-    return (code == 1 || code == 13) ? 0 : -1;
+    return residual == 0 ? 0 : -1;
 }
 
 static uint32_t hid_item_u32(const uint8_t *data, uint32_t size)
@@ -640,7 +732,7 @@ static void hid_field_set(struct usb_hid_field *field, uint16_t page,
     field->valid = 1;
 }
 
-static void hid_parse_input(struct usb_hid_layout *layout, uint32_t flags,
+static int hid_parse_input(struct usb_hid_layout *layout, uint32_t flags,
                             uint32_t usage_page, int32_t logical_min,
                             int32_t logical_max, uint32_t report_size,
                             uint32_t report_count, uint8_t report_id,
@@ -650,20 +742,32 @@ static void hid_parse_input(struct usb_hid_layout *layout, uint32_t flags,
                             uint16_t range_page, uint16_t range_min,
                             uint16_t range_max)
 {
-    uint32_t *bits = &layout->report_bits[report_id & 7u];
-    uint32_t offset = *bits;
-    uint32_t count = report_count == 0 ? 1u : report_count;
+    uint64_t offset = layout->report_bits[report_id];
+    uint32_t count = report_count;
     int variable = (flags & 0x02u) != 0;
     int relative = (flags & 0x04u) != 0;
 
-    if (variable != 0) {
-        if (count > 256u) {
-            count = 256u;
-        }
+    if (report_size == 0u || report_size > 32u) {
+        return -1;
+    }
+    if (count == 0u) {
+        return 0;
+    }
+    if (count > USB_HID_MAX_FIELDS) {
+        return -1;
+    }
+    if (offset > USB_HID_MAX_BITS) {
+        return -1;
+    }
 
+    if (variable != 0) {
         for (uint32_t index = 0; index < count; ++index) {
             uint16_t page = usage_page;
             uint16_t usage = 0;
+
+            if (offset + (uint64_t)report_size > USB_HID_MAX_BITS) {
+                return -1;
+            }
 
             if (usage_count > 0) {
                 uint32_t pick = index < usage_count ? index : usage_count - 1u;
@@ -677,35 +781,43 @@ static void hid_parse_input(struct usb_hid_layout *layout, uint32_t flags,
                 usage = sum > range_max ? range_max : (uint16_t)sum;
             }
 
-            if (report_size != 0) {
-                if (page == 0x01u && usage == 0x30u) {
-                    hid_field_set(&layout->x, page, usage, offset, report_size,
-                                  logical_min, logical_max, report_id,
-                                  relative);
-                } else if (page == 0x01u && usage == 0x31u) {
-                    hid_field_set(&layout->y, page, usage, offset, report_size,
-                                  logical_min, logical_max, report_id,
-                                  relative);
-                } else if (page == 0x01u && usage == 0x38u) {
-                    hid_field_set(&layout->wheel, page, usage, offset,
-                                  report_size, logical_min, logical_max,
-                                  report_id, relative);
-                } else if (page == 0x09u && usage >= 1u &&
-                           layout->button_count < USB_HID_MAX_BUTTONS) {
-                    hid_field_set(&layout->buttons[layout->button_count],
-                                  page, usage, offset, report_size,
-                                  logical_min, logical_max, report_id, 0);
-                    layout->button_count++;
-                }
+            if (page == 0x01u && usage == 0x30u) {
+                hid_field_set(&layout->x, page, usage, (uint32_t)offset,
+                              report_size, logical_min, logical_max,
+                              report_id, relative);
+            } else if (page == 0x01u && usage == 0x31u) {
+                hid_field_set(&layout->y, page, usage, (uint32_t)offset,
+                              report_size, logical_min, logical_max,
+                              report_id, relative);
+            } else if (page == 0x01u && usage == 0x38u) {
+                hid_field_set(&layout->wheel, page, usage, (uint32_t)offset,
+                              report_size, logical_min, logical_max,
+                              report_id, relative);
+            } else if (page == 0x0Cu && usage == 0x0238u) {
+                hid_field_set(&layout->hwheel, page, usage, (uint32_t)offset,
+                              report_size, logical_min, logical_max,
+                              report_id, relative);
+            } else if (page == 0x09u && usage >= 1u &&
+                       layout->button_count < USB_HID_MAX_BUTTONS) {
+                hid_field_set(&layout->buttons[layout->button_count],
+                              page, usage, (uint32_t)offset, report_size,
+                              logical_min, logical_max, report_id, 0);
+                layout->button_count++;
             }
 
             offset += report_size;
         }
     } else {
-        offset += report_size * count;
+        uint64_t advance = (uint64_t)report_size * (uint64_t)count;
+
+        if (offset + advance > USB_HID_MAX_BITS) {
+            return -1;
+        }
+        offset += advance;
     }
 
-    *bits = offset;
+    layout->report_bits[report_id] = (uint32_t)offset;
+    return 0;
 }
 
 static int hid_parse_report(const uint8_t *descriptor, uint32_t length,
@@ -753,11 +865,13 @@ static int hid_parse_report(const uint8_t *descriptor, uint32_t length,
 
         if (type == 0u) {
             if (tag == 0x08u) {
-                hid_parse_input(layout, value, usage_page, logical_min,
-                                logical_max, report_size, report_count,
-                                report_id, usage_pages, usage_values,
-                                usage_count, has_range, range_page,
-                                range_min, range_max);
+                if (hid_parse_input(layout, value, usage_page, logical_min,
+                                    logical_max, report_size, report_count,
+                                    report_id, usage_pages, usage_values,
+                                    usage_count, has_range, range_page,
+                                    range_min, range_max) != 0) {
+                    return -1;
+                }
             }
 
             usage_count = 0;
@@ -774,6 +888,9 @@ static int hid_parse_report(const uint8_t *descriptor, uint32_t length,
             } else if (tag == 0x07u) {
                 report_size = value;
             } else if (tag == 0x08u) {
+                if (value == 0u || value > 0xFFu) {
+                    return -1;
+                }
                 report_id = (uint8_t)value;
                 layout->has_report_id = 1;
             } else if (tag == 0x09u) {
@@ -823,18 +940,21 @@ static int hid_parse_report(const uint8_t *descriptor, uint32_t length,
     }
 
     uint8_t chosen = layout->x.report_id;
-    uint32_t bits = layout->report_bits[chosen & 7u];
-    uint32_t bytes = (bits + 7u) / 8u;
+    uint64_t bits = layout->report_bits[chosen];
+    uint64_t bytes = (bits + 7u) / 8u;
 
+    if (bits == 0u || bits > USB_HID_MAX_BITS) {
+        return -1;
+    }
     if (layout->has_report_id != 0) {
         layout->report_id = chosen;
         bytes++;
     }
-    if (bytes == 0 || bytes > USB_HID_MAX_REPORT_BYTES) {
+    if (bytes == 0u || bytes > USB_HID_MAX_REPORT_BYTES) {
         return -1;
     }
 
-    layout->report_bytes = bytes;
+    layout->report_bytes = (uint32_t)bytes;
     return 0;
 }
 
@@ -935,10 +1055,10 @@ static uint32_t normalize_field(const struct usb_hid_field *field,
     return (uint32_t)((relative * 32767) / span);
 }
 
-static void queue_event(uint16_t type, uint16_t code, uint32_t value)
+static int queue_event(uint16_t type, uint16_t code, uint32_t value)
 {
     if (event_count >= USB_HID_EVENT_QUEUE) {
-        return;
+        return 0;
     }
 
     event_queue[event_tail].type = type;
@@ -946,6 +1066,71 @@ static void queue_event(uint16_t type, uint16_t code, uint32_t value)
     event_queue[event_tail].value = value;
     event_tail = (event_tail + 1u) % USB_HID_EVENT_QUEUE;
     event_count++;
+    return 1;
+}
+
+static void live_note(struct usb_hid_device *device, uint16_t type,
+                      uint16_t code, uint32_t value, uint32_t length)
+{
+    uint32_t *counter = 0;
+
+    if (type == VIRTIO_INPUT_EV_KEY) {
+        counter = &device->live_key;
+    } else if (type == VIRTIO_INPUT_EV_ABS) {
+        counter = &device->live_abs;
+    } else if (type == VIRTIO_INPUT_EV_REL) {
+        if (code == USB_HID_REL_WHEEL) {
+            counter = &device->live_wheel;
+        } else if (code == USB_HID_REL_HWHEEL) {
+            counter = &device->live_hwheel;
+        } else {
+            counter = &device->live_rel;
+        }
+    }
+
+    if (device->live_events == 0u) {
+        serial_puts("RBOS_L4_USB_HID_REPORT SLOT=");
+        serial_write_hex(device->slot);
+        serial_puts(" PORT=");
+        serial_write_hex(device->port);
+        serial_puts(" LEN=");
+        serial_write_hex(length);
+        serial_puts("\n");
+    }
+
+    if (counter != 0 && *counter == 0u) {
+        serial_puts("RBOS_L4_USB_HID_EVENT SLOT=");
+        serial_write_hex(device->slot);
+        serial_puts(" PORT=");
+        serial_write_hex(device->port);
+        serial_puts(" TYPE=");
+        serial_write_hex(type);
+        serial_puts(" CODE=");
+        serial_write_hex(code);
+        serial_puts(" VALUE=");
+        serial_write_hex(value);
+        serial_puts("\n");
+    }
+
+    device->live_events++;
+    if (counter != 0) {
+        (*counter)++;
+    }
+}
+
+static int emit_decoded(struct usb_hid_device *device, uint16_t type,
+                        uint16_t code, uint32_t value, int synthetic,
+                        uint32_t length)
+{
+    if (queue_event(type, code, value) == 0) {
+        return 0;
+    }
+
+    device->events++;
+    if (synthetic == 0) {
+        live_note(device, type, code, value, length);
+    }
+    return 1;
 }
 
 static int decode_report(struct usb_hid_device *device, const uint8_t *data,
@@ -955,9 +1140,6 @@ static int decode_report(struct usb_hid_device *device, const uint8_t *data,
     const uint8_t *payload = data;
     uint32_t payload_length = length;
     uint32_t emitted = 0;
-    uint16_t first_type = 0;
-    uint16_t first_code = 0;
-    uint32_t first_value = 0;
     int32_t x_value = 0;
     int32_t y_value = 0;
 
@@ -977,7 +1159,7 @@ static int decode_report(struct usb_hid_device *device, const uint8_t *data,
             continue;
         }
 
-        uint8_t mask = (uint8_t)(1u << index);
+        uint16_t mask = (uint16_t)(1u << index);
         int pressed = value != 0;
 
         if (((device->prev_buttons & mask) != 0) != pressed) {
@@ -987,17 +1169,13 @@ static int decode_report(struct usb_hid_device *device, const uint8_t *data,
             if (pressed != 0) {
                 device->prev_buttons |= mask;
             } else {
-                device->prev_buttons &= (uint8_t)~mask;
+                device->prev_buttons &= (uint16_t)~mask;
             }
 
-            queue_event(VIRTIO_INPUT_EV_KEY, code, pressed ? 1u : 0u);
-            if (emitted == 0) {
-                first_type = VIRTIO_INPUT_EV_KEY;
-                first_code = code;
-                first_value = pressed ? 1u : 0u;
+            if (emit_decoded(device, VIRTIO_INPUT_EV_KEY, code,
+                             pressed ? 1u : 0u, synthetic, length) != 0) {
+                emitted++;
             }
-            emitted++;
-            device->events++;
         }
     }
 
@@ -1006,45 +1184,29 @@ static int decode_report(struct usb_hid_device *device, const uint8_t *data,
         hid_extract(&layout->y, payload, payload_length, &y_value) == 0) {
         if (layout->x.relative != 0) {
             if (x_value != 0) {
-                queue_event(VIRTIO_INPUT_EV_REL, 0, (uint32_t)x_value);
-                if (emitted == 0) {
-                    first_type = VIRTIO_INPUT_EV_REL;
-                    first_code = 0;
-                    first_value = (uint32_t)x_value;
+                if (emit_decoded(device, VIRTIO_INPUT_EV_REL, 0,
+                                 (uint32_t)x_value, synthetic, length) != 0) {
+                    emitted++;
                 }
-                emitted++;
-                device->events++;
             }
             if (y_value != 0) {
-                queue_event(VIRTIO_INPUT_EV_REL, 1, (uint32_t)y_value);
-                if (emitted == 0) {
-                    first_type = VIRTIO_INPUT_EV_REL;
-                    first_code = 1;
-                    first_value = (uint32_t)y_value;
+                if (emit_decoded(device, VIRTIO_INPUT_EV_REL, 1,
+                                 (uint32_t)y_value, synthetic, length) != 0) {
+                    emitted++;
                 }
-                emitted++;
-                device->events++;
             }
         } else {
             uint32_t x_normalized = normalize_field(&layout->x, x_value);
             uint32_t y_normalized = normalize_field(&layout->y, y_value);
 
-            queue_event(VIRTIO_INPUT_EV_ABS, 0, x_normalized);
-            if (emitted == 0) {
-                first_type = VIRTIO_INPUT_EV_ABS;
-                first_code = 0;
-                first_value = x_normalized;
+            if (emit_decoded(device, VIRTIO_INPUT_EV_ABS, 0, x_normalized,
+                             synthetic, length) != 0) {
+                emitted++;
             }
-            emitted++;
-            device->events++;
-            queue_event(VIRTIO_INPUT_EV_ABS, 1, y_normalized);
-            if (emitted == 1) {
-                first_type = VIRTIO_INPUT_EV_ABS;
-                first_code = 1;
-                first_value = y_normalized;
+            if (emit_decoded(device, VIRTIO_INPUT_EV_ABS, 1, y_normalized,
+                             synthetic, length) != 0) {
+                emitted++;
             }
-            emitted++;
-            device->events++;
         }
     }
 
@@ -1053,36 +1215,23 @@ static int decode_report(struct usb_hid_device *device, const uint8_t *data,
 
         if (hid_extract(&layout->wheel, payload, payload_length, &wheel) == 0 &&
             wheel != 0) {
-            queue_event(VIRTIO_INPUT_EV_REL, USB_HID_REL_WHEEL,
-                        (uint32_t)wheel);
-            if (emitted == 0) {
-                first_type = VIRTIO_INPUT_EV_REL;
-                first_code = USB_HID_REL_WHEEL;
-                first_value = (uint32_t)wheel;
+            if (emit_decoded(device, VIRTIO_INPUT_EV_REL, USB_HID_REL_WHEEL,
+                             (uint32_t)wheel, synthetic, length) != 0) {
+                emitted++;
             }
-            emitted++;
-            device->events++;
         }
     }
 
-    if (synthetic == 0 && emitted != 0 && live_reported == 0) {
-        live_reported = 1;
-        serial_puts("RBOS_L4_USB_HID_REPORT SLOT=");
-        serial_write_hex(device->slot);
-        serial_puts(" PORT=");
-        serial_write_hex(device->port);
-        serial_puts(" LEN=");
-        serial_write_hex(length);
-        serial_puts(" EVENTS=");
-        serial_write_hex(emitted);
-        serial_puts("\n");
-        serial_puts("RBOS_L4_USB_HID_EVENT TYPE=");
-        serial_write_hex(first_type);
-        serial_puts(" CODE=");
-        serial_write_hex(first_code);
-        serial_puts(" VALUE=");
-        serial_write_hex(first_value);
-        serial_puts("\n");
+    if (layout->hwheel.valid != 0) {
+        int32_t hwheel = 0;
+
+        if (hid_extract(&layout->hwheel, payload, payload_length, &hwheel) == 0 &&
+            hwheel != 0) {
+            if (emit_decoded(device, VIRTIO_INPUT_EV_REL, USB_HID_REL_HWHEEL,
+                             (uint32_t)hwheel, synthetic, length) != 0) {
+                emitted++;
+            }
+        }
     }
 
     return (int)emitted;
@@ -1160,11 +1309,75 @@ static int poll_event(struct virtio_input_event *event)
     return 1;
 }
 
+static uint16_t ep0_mps_for_speed(uint32_t speed)
+{
+    if (speed == 4u) {
+        return 512u;
+    }
+    if (speed == 3u) {
+        return 64u;
+    }
+    return 8u;
+}
+
+static int ep0_mps_valid(uint32_t speed, uint32_t mps)
+{
+    if (speed == 1u) {
+        return mps == 8u || mps == 16u || mps == 32u || mps == 64u;
+    }
+    if (speed == 2u) {
+        return mps == 8u;
+    }
+    if (speed == 3u) {
+        return mps == 64u;
+    }
+    if (speed == 4u) {
+        return mps == 512u;
+    }
+    return 0;
+}
+
 static int read_device_descriptor(struct usb_hid_device *device,
                                   uint8_t *descriptor)
 {
-    return control_transfer(device, 0x80u, 0x06u, 0x0100u, 0, 18u,
-                            descriptor);
+    uint8_t header[8];
+    uint32_t mps;
+    int transferred;
+
+    memset(header, 0, sizeof(header));
+    transferred = control_transfer(device, 0x80u, 0x06u, 0x0100u, 0, 8u,
+                                   header);
+    if (transferred != 8) {
+        return -1;
+    }
+    if (header[0] < 8u || header[1] != 0x01u) {
+        return -1;
+    }
+
+    mps = header[7];
+    if (ep0_mps_valid(device->speed, mps) == 0) {
+        return -1;
+    }
+    if (mps != device->ep0_mps) {
+        if (evaluate_ep0_mps(device, mps) != 0) {
+            return -1;
+        }
+        device->ep0_mps = (uint16_t)mps;
+    }
+
+    memset(descriptor, 0, 18u);
+    transferred = control_transfer(device, 0x80u, 0x06u, 0x0100u, 0, 18u,
+                                   descriptor);
+    if (transferred != 18) {
+        return -1;
+    }
+    if (descriptor[0] < 18u || descriptor[1] != 0x01u) {
+        return -1;
+    }
+    if (descriptor[7] != mps) {
+        return -1;
+    }
+    return 0;
 }
 
 static int read_config_descriptor(struct usb_hid_device *device,
@@ -1172,8 +1385,12 @@ static int read_config_descriptor(struct usb_hid_device *device,
 {
     uint8_t header[9];
     uint32_t total_length;
+    int transferred;
 
-    if (control_transfer(device, 0x80u, 0x06u, 0x0200u, 0, 9u, header) != 0) {
+    memset(header, 0, sizeof(header));
+    transferred = control_transfer(device, 0x80u, 0x06u, 0x0200u, 0, 9u,
+                                   header);
+    if (transferred != 9) {
         return -1;
     }
     if (header[0] < 9u || header[1] != 0x02u) {
@@ -1185,8 +1402,17 @@ static int read_config_descriptor(struct usb_hid_device *device,
         return -1;
     }
 
-    if (control_transfer(device, 0x80u, 0x06u, 0x0200u, 0, (uint16_t)total_length,
-                         descriptor) != 0) {
+    memset(descriptor, 0, USB_HID_CTL_BUFFER);
+    transferred = control_transfer(device, 0x80u, 0x06u, 0x0200u, 0,
+                                   (uint16_t)total_length, descriptor);
+    if (transferred != (int)total_length) {
+        return -1;
+    }
+    if (descriptor[0] < 9u || descriptor[1] != 0x02u) {
+        return -1;
+    }
+    if (((uint32_t)descriptor[2] | ((uint32_t)descriptor[3] << 8)) !=
+        total_length) {
         return -1;
     }
 
@@ -1269,14 +1495,27 @@ static int parse_config(const uint8_t *descriptor, uint32_t length,
 
 static int read_report_descriptor(struct usb_hid_device *device,
                                   uint8_t interface_number,
-                                  uint16_t report_length)
+                                  uint16_t report_length,
+                                  uint32_t *received_out)
 {
+    int transferred;
+
     if (report_length == 0 || report_length > USB_HID_CTL_BUFFER) {
         return -1;
     }
 
-    return control_transfer(device, 0x81u, 0x06u, 0x2200u, interface_number,
-                            report_length, xhci.control_buffer);
+    memset(xhci.control_buffer, 0, USB_HID_CTL_BUFFER);
+    transferred = control_transfer(device, 0x81u, 0x06u, 0x2200u,
+                                   interface_number, report_length,
+                                   xhci.control_buffer);
+    if (transferred <= 0 || (uint32_t)transferred != report_length) {
+        return -1;
+    }
+
+    if (received_out != 0) {
+        *received_out = (uint32_t)transferred;
+    }
+    return 0;
 }
 
 static int configure_hid(struct usb_hid_device *device,
@@ -1287,6 +1526,7 @@ static int configure_hid(struct usb_hid_device *device,
                          uint16_t report_length)
 {
     uint32_t endpoint_number = endpoint_address & 0x0Fu;
+    uint32_t received = 0;
 
     device->dci = endpoint_number * 2u +
                   ((endpoint_address & 0x80u) != 0 ? 1u : 0u);
@@ -1297,11 +1537,12 @@ static int configure_hid(struct usb_hid_device *device,
     device->product = (uint16_t)((uint16_t)device_descriptor[10] |
                                  ((uint16_t)device_descriptor[11] << 8));
 
-    if (read_report_descriptor(device, interface_number, report_length) != 0) {
+    if (read_report_descriptor(device, interface_number, report_length,
+                               &received) != 0) {
         return -1;
     }
 
-    if (hid_parse_report(xhci.control_buffer, report_length,
+    if (hid_parse_report(xhci.control_buffer, received,
                          &device->layout) != 0) {
         if (interface_protocol == 2u && report_length >= 3u) {
             if (control_transfer(device, 0x21u, 0x0Bu, 0u, interface_number,
@@ -1357,15 +1598,16 @@ static int probe_device(uint32_t port)
     uint32_t slot = 0;
     uint16_t ep0_mps;
 
+    if (device_count >= USB_HID_MAX_DEVICES) {
+        return 1;
+    }
+
     speed = (reg32(xhci.op_offset + 0x400u + (port - 1u) * 0x10u) >> 10) & 0xFu;
     if (speed == 0) {
         return 1;
     }
 
     if (enable_slot(&slot) != 0) {
-        return 1;
-    }
-    if (device_count >= USB_HID_MAX_DEVICES) {
         return 1;
     }
 
@@ -1380,7 +1622,13 @@ static int probe_device(uint32_t port)
     uint64_t intr_phys = alloc_page_zero();
 
     if (ep0_phys == 0 || intr_phys == 0) {
-        return 1;
+        if (ep0_phys != 0) {
+            (void)pmm_free_frame(ep0_phys);
+        }
+        if (intr_phys != 0) {
+            (void)pmm_free_frame(intr_phys);
+        }
+        goto fail;
     }
 
     device->ep0.trbs = (struct xhci_trb *)(uintptr_t)ep0_phys;
@@ -1392,38 +1640,30 @@ static int probe_device(uint32_t port)
     device->intr.index = 0;
     device->intr.cycle = 1;
 
-    if (speed == 4u) {
-        ep0_mps = 512u;
-    } else if (speed == 3u) {
-        ep0_mps = 64u;
-    } else {
-        ep0_mps = 8u;
-    }
+    ep0_mps = ep0_mps_for_speed(speed);
+    device->ep0_mps = ep0_mps;
 
     if (address_device(device, ep0_mps) != 0) {
-        return 1;
+        goto fail;
     }
 
     if (read_device_descriptor(device, device_descriptor) != 0) {
-        return 1;
+        goto fail;
     }
     if (device_descriptor[4] == 0x09u) {
-        return 1;
-    }
-    if (device_descriptor[7] > ep0_mps && speed >= 3u) {
-        ep0_mps = device_descriptor[7];
+        goto fail;
     }
 
     if (read_config_descriptor(device, xhci.control_buffer,
                                &config_length) != 0) {
-        return 1;
+        goto fail;
     }
 
     if (parse_config(xhci.control_buffer, config_length, &config_value,
                      &interface_number, &interface_protocol, &endpoint_address,
                      &endpoint_mps, &endpoint_interval,
                      &report_length) != 0) {
-        return 1;
+        goto fail;
     }
     if (config_value == 0) {
         config_value = 1;
@@ -1432,11 +1672,15 @@ static int probe_device(uint32_t port)
     if (configure_hid(device, device_descriptor, config_value,
                       interface_number, interface_protocol, endpoint_address,
                       endpoint_mps, endpoint_interval, report_length) != 0) {
-        return 1;
+        goto fail;
     }
 
     device_count++;
     return 0;
+
+fail:
+    teardown_device(device);
+    return 1;
 }
 
 static int reset_port(uint32_t port, uint32_t *speed_out)
@@ -1659,7 +1903,6 @@ int usb_hid_probe(void)
     event_head = 0;
     event_tail = 0;
     event_count = 0;
-    live_reported = 0;
     memset(&xhci, 0, sizeof(xhci));
     memset(devices, 0, sizeof(devices));
 
@@ -1726,6 +1969,255 @@ static int hid_layout_probe(const uint8_t *descriptor, uint32_t length,
     if ((layout->wheel.valid != 0) != (wheel != 0)) {
         return -1;
     }
+    return 0;
+}
+
+static void clear_events(void)
+{
+    event_head = 0;
+    event_tail = 0;
+    event_count = 0;
+}
+
+static int pop_event_check(uint16_t type, uint16_t code, uint32_t value)
+{
+    if (event_count == 0) {
+        return -1;
+    }
+    if (event_queue[event_head].type != type ||
+        event_queue[event_head].code != code ||
+        event_queue[event_head].value != value) {
+        return -1;
+    }
+    event_head = (event_head + 1u) % USB_HID_EVENT_QUEUE;
+    event_count--;
+    return 0;
+}
+
+static int hid_hardening_selftest(const uint8_t *mouse, uint32_t mouse_length,
+                                  const uint8_t *tablet,
+                                  uint32_t tablet_length)
+{
+    static const uint8_t empty_descriptor[1] = { 0u };
+    static const uint8_t truncated[] = { 0x05u, 0x01u, 0x09u };
+    static const uint8_t zero_size[] = {
+        0x05u, 0x01u, 0x09u, 0x02u, 0xA1u, 0x01u, 0x09u, 0x01u,
+        0xA1u, 0x00u, 0x05u, 0x01u, 0x09u, 0x30u, 0x09u, 0x31u,
+        0x15u, 0x81u, 0x25u, 0x7Fu, 0x75u, 0x00u, 0x95u, 0x02u,
+        0x81u, 0x06u, 0xC0u, 0xC0u
+    };
+    static const uint8_t huge_count[] = {
+        0x05u, 0x01u, 0x09u, 0x02u, 0xA1u, 0x01u, 0x09u, 0x01u,
+        0xA1u, 0x00u, 0x05u, 0x01u, 0x09u, 0x30u, 0x09u, 0x31u,
+        0x15u, 0x81u, 0x25u, 0x7Fu, 0x75u, 0x08u, 0x96u, 0x01u,
+        0x02u, 0x81u, 0x06u, 0xC0u, 0xC0u
+    };
+    static const uint8_t report_id_zero[] = {
+        0x05u, 0x01u, 0x09u, 0x02u, 0xA1u, 0x01u, 0x85u, 0x00u
+    };
+    static const uint8_t report_id_split[] = {
+        0x05u, 0x01u, 0x09u, 0x02u, 0xA1u, 0x01u,
+        0x85u, 0x01u, 0x05u, 0x09u, 0x19u, 0x01u, 0x29u, 0x01u,
+        0x15u, 0x00u, 0x25u, 0x01u, 0x75u, 0x01u, 0x95u, 0x01u,
+        0x81u, 0x02u, 0x05u, 0x01u, 0x09u, 0x30u, 0x09u, 0x31u,
+        0x15u, 0x81u, 0x25u, 0x7Fu, 0x75u, 0x08u, 0x95u, 0x02u,
+        0x81u, 0x06u, 0xC0u,
+        0xA1u, 0x01u, 0x85u, 0x09u, 0x05u, 0x01u, 0x09u, 0x30u,
+        0x09u, 0x31u, 0x15u, 0x00u, 0x26u, 0xFFu, 0x7Fu, 0x75u,
+        0x10u, 0x95u, 0x02u, 0x81u, 0x02u, 0xC0u, 0xC0u
+    };
+    static const uint8_t hwheel_descriptor[] = {
+        0x05u, 0x01u, 0x09u, 0x02u, 0xA1u, 0x01u, 0x09u, 0x01u,
+        0xA1u, 0x00u, 0x05u, 0x01u, 0x09u, 0x30u, 0x09u, 0x31u,
+        0x15u, 0x81u, 0x25u, 0x7Fu, 0x75u, 0x08u, 0x95u, 0x02u,
+        0x81u, 0x06u, 0x05u, 0x0Cu, 0x0Au, 0x38u, 0x02u, 0x15u,
+        0x81u, 0x25u, 0x7Fu, 0x75u, 0x08u, 0x95u, 0x01u, 0x81u,
+        0x06u, 0xC0u, 0xC0u
+    };
+    static const uint8_t five_button[] = {
+        0x05u, 0x01u, 0x09u, 0x02u, 0xA1u, 0x01u, 0x09u, 0x01u,
+        0xA1u, 0x00u, 0x05u, 0x09u, 0x19u, 0x01u, 0x29u, 0x05u,
+        0x15u, 0x00u, 0x25u, 0x01u, 0x95u, 0x05u, 0x75u, 0x01u,
+        0x81u, 0x02u, 0x95u, 0x03u, 0x75u, 0x01u, 0x81u, 0x01u,
+        0x05u, 0x01u, 0x09u, 0x30u, 0x09u, 0x31u, 0x15u, 0x81u,
+        0x25u, 0x7Fu, 0x75u, 0x08u, 0x95u, 0x02u, 0x81u, 0x06u,
+        0xC0u, 0xC0u
+    };
+    static struct usb_hid_device device;
+    struct usb_hid_layout layout;
+    uint8_t report[USB_HID_MAX_REPORT_BYTES];
+    int32_t value;
+
+    if (ep0_mps_for_speed(1u) != 8u || ep0_mps_for_speed(3u) != 64u ||
+        ep0_mps_for_speed(4u) != 512u) {
+        return -1;
+    }
+    if (ep0_mps_valid(1u, 8u) == 0 || ep0_mps_valid(1u, 16u) == 0 ||
+        ep0_mps_valid(1u, 32u) == 0 || ep0_mps_valid(1u, 64u) == 0) {
+        return -1;
+    }
+    if (ep0_mps_valid(1u, 0u) != 0 || ep0_mps_valid(1u, 128u) != 0 ||
+        ep0_mps_valid(2u, 8u) == 0 || ep0_mps_valid(2u, 64u) != 0 ||
+        ep0_mps_valid(3u, 64u) == 0 || ep0_mps_valid(3u, 8u) != 0 ||
+        ep0_mps_valid(4u, 512u) == 0 || ep0_mps_valid(4u, 64u) != 0) {
+        return -1;
+    }
+
+    if (hid_parse_report(empty_descriptor, 0u, &layout) != -1) {
+        return -1;
+    }
+    if (hid_parse_report(truncated, (uint32_t)sizeof(truncated), &layout) != -1) {
+        return -1;
+    }
+    if (hid_parse_report(zero_size, (uint32_t)sizeof(zero_size), &layout) != -1) {
+        return -1;
+    }
+    if (hid_parse_report(huge_count, (uint32_t)sizeof(huge_count),
+                         &layout) != -1) {
+        return -1;
+    }
+    if (hid_parse_report(report_id_zero, (uint32_t)sizeof(report_id_zero),
+                         &layout) != -1) {
+        return -1;
+    }
+
+    if (hid_parse_report(report_id_split, (uint32_t)sizeof(report_id_split),
+                         &layout) != 0) {
+        return -1;
+    }
+    if (layout.has_report_id == 0 || layout.report_id != 9u ||
+        layout.report_bytes != 5u) {
+        return -1;
+    }
+    memset(report, 0, sizeof(report));
+    report[0] = 0x09u;
+    report[1] = 0x39u;
+    report[2] = 0x30u;
+    report[3] = 0xA0u;
+    report[4] = 0x5Bu;
+    if (hid_extract(&layout.x, report + 1, 4u, &value) != 0 ||
+        value != 12345) {
+        return -1;
+    }
+    if (hid_extract(&layout.y, report + 1, 4u, &value) != 0 ||
+        value != 23456) {
+        return -1;
+    }
+
+    if (hid_parse_report(hwheel_descriptor,
+                         (uint32_t)sizeof(hwheel_descriptor),
+                         &layout) != 0) {
+        return -1;
+    }
+    if (layout.hwheel.valid == 0 || layout.x.relative == 0) {
+        return -1;
+    }
+    memset(report, 0, sizeof(report));
+    report[0] = 0x01u;
+    report[1] = 0x02u;
+    report[2] = 0xFEu;
+    if (hid_extract(&layout.x, report, 3u, &value) != 0 || value != 1) {
+        return -1;
+    }
+    if (hid_extract(&layout.hwheel, report, 3u, &value) != 0 ||
+        value != -2) {
+        return -1;
+    }
+
+    if (hid_parse_report(five_button, (uint32_t)sizeof(five_button),
+                         &layout) != 0) {
+        return -1;
+    }
+    if (layout.button_count != 5u) {
+        return -1;
+    }
+    memset(report, 0, sizeof(report));
+    report[0] = 0x1Fu;
+    for (uint32_t index = 0; index < 5u; ++index) {
+        if (hid_extract(&layout.buttons[index], report, 3u, &value) != 0 ||
+            value != 1) {
+            return -1;
+        }
+    }
+
+    if (hid_parse_report(mouse, mouse_length, &layout) != 0) {
+        return -1;
+    }
+    memset(&device, 0, sizeof(device));
+    device.layout = layout;
+    clear_events();
+    memset(report, 0, sizeof(report));
+    report[0] = 0x00u;
+    report[1] = 0x7Fu;
+    report[2] = 0x81u;
+    report[3] = 0xFFu;
+    if (decode_report(&device, report, 4u, 1) != 3) {
+        return -1;
+    }
+    if (pop_event_check(VIRTIO_INPUT_EV_REL, 0u, 127u) != 0 ||
+        pop_event_check(VIRTIO_INPUT_EV_REL, 1u, (uint32_t)-127) != 0 ||
+        pop_event_check(VIRTIO_INPUT_EV_REL, USB_HID_REL_WHEEL,
+                        (uint32_t)-1) != 0) {
+        return -1;
+    }
+    if (event_count != 0 || device.events != 3u) {
+        return -1;
+    }
+    device.prev_buttons = 0;
+
+    if (hid_parse_report(tablet, tablet_length, &layout) != 0) {
+        return -1;
+    }
+    if (normalize_field(&layout.x, 0) != 0u ||
+        normalize_field(&layout.x, 32767) != 32767u ||
+        normalize_field(&layout.x, -1) != 0u ||
+        normalize_field(&layout.x, 40000) != 32767u) {
+        return -1;
+    }
+
+    boot_mouse_layout(&layout, 3u);
+    if (layout.report_bytes != 3u || layout.wheel.valid != 0 ||
+        layout.button_count != 3u) {
+        return -1;
+    }
+    boot_mouse_layout(&layout, 4u);
+    if (layout.report_bytes != 4u || layout.wheel.valid == 0) {
+        return -1;
+    }
+
+    clear_events();
+    for (uint32_t index = 0; index < USB_HID_EVENT_QUEUE + 8u; ++index) {
+        int queued = queue_event(VIRTIO_INPUT_EV_KEY, USB_HID_BTN_LEFT, index);
+
+        if ((index < USB_HID_EVENT_QUEUE) != (queued != 0)) {
+            return -1;
+        }
+    }
+    if (event_count != USB_HID_EVENT_QUEUE) {
+        return -1;
+    }
+    if (queue_event(VIRTIO_INPUT_EV_KEY, USB_HID_BTN_LEFT, 0u) != 0) {
+        return -1;
+    }
+    clear_events();
+
+    for (uint32_t index = 0; index < USB_HID_EVENT_QUEUE; ++index) {
+        if (queue_event(VIRTIO_INPUT_EV_KEY, USB_HID_BTN_LEFT, index) == 0) {
+            return -1;
+        }
+    }
+    memset(report, 0, sizeof(report));
+    report[0] = 0x01u;
+    report[1] = 0x01u;
+    report[2] = 0x01u;
+    uint32_t events_before = device.events;
+
+    if (decode_report(&device, report, 4u, 1) != 0 ||
+        device.events != events_before) {
+        return -1;
+    }
+    clear_events();
+
     return 0;
 }
 
@@ -1825,7 +2317,8 @@ static int hid_descriptor_selftest(void)
         return -1;
     }
 
-    return 0;
+    return hid_hardening_selftest(mouse, (uint32_t)sizeof(mouse), tablet,
+                                  (uint32_t)sizeof(tablet));
 }
 
 static int synthetic_report(struct usb_hid_device *device)
@@ -1911,20 +2404,86 @@ int usb_hid_selftest(void)
         serial_puts("RBOS_L4_USB_HID_DECODE_FAIL\n");
     }
 
+    uint32_t ready_devices = 0;
+    uint32_t absolute_devices = 0;
+    uint32_t button_devices = 0;
+    uint32_t wheel_devices = 0;
+
+    for (uint32_t index = 0; index < device_count; ++index) {
+        if (devices[index].ready == 0) {
+            continue;
+        }
+        ready_devices++;
+        if (devices[index].layout.x.relative == 0) {
+            absolute_devices++;
+        }
+        if (devices[index].layout.button_count != 0) {
+            button_devices++;
+        }
+        if (devices[index].layout.wheel.valid != 0) {
+            wheel_devices++;
+        }
+    }
+
     int live = 0;
 
-    for (uint64_t spin = 0; spin < XHCI_LIVE_SPIN_LIMIT && live == 0; ++spin) {
+    for (uint64_t spin = 0; spin < XHCI_LIVE_SPIN_LIMIT; ++spin) {
         struct virtio_input_event event;
 
         while (poll_event(&event) == 1) {
-            live = 1;
         }
-        if (live == 0) {
-            if ((spin & 0x3FFu) == 0) {
-                (void)reg32(xhci.op_offset + 0x04u);
+
+        uint32_t covered = 0;
+        uint32_t absolute_events = 0;
+        uint32_t key_events = 0;
+        uint32_t wheel_events = 0;
+
+        for (uint32_t index = 0; index < device_count; ++index) {
+            if (devices[index].ready == 0) {
+                continue;
             }
-            __asm__ volatile("pause");
+            if (devices[index].live_events != 0) {
+                covered++;
+            }
+            absolute_events += devices[index].live_abs;
+            key_events += devices[index].live_key;
+            wheel_events += devices[index].live_wheel;
         }
+
+        if (ready_devices != 0 && covered == ready_devices &&
+            (absolute_devices == 0 || absolute_events != 0) &&
+            (button_devices == 0 || key_events != 0) &&
+            (wheel_devices == 0 || wheel_events != 0)) {
+            live = 1;
+            break;
+        }
+
+        if ((spin & 0x3FFu) == 0) {
+            (void)reg32(xhci.op_offset + 0x04u);
+        }
+        __asm__ volatile("pause");
+    }
+
+    for (uint32_t index = 0; index < device_count; ++index) {
+        serial_puts("RBOS_L4_USB_HID_LIVE_DEV SLOT=");
+        serial_write_hex(devices[index].slot);
+        serial_puts(" PORT=");
+        serial_write_hex(devices[index].port);
+        serial_puts(" READY=");
+        serial_write_hex(devices[index].ready ? 1u : 0u);
+        serial_puts(" EVENTS=");
+        serial_write_hex(devices[index].live_events);
+        serial_puts(" REL=");
+        serial_write_hex(devices[index].live_rel);
+        serial_puts(" ABS=");
+        serial_write_hex(devices[index].live_abs);
+        serial_puts(" KEY=");
+        serial_write_hex(devices[index].live_key);
+        serial_puts(" WHEEL=");
+        serial_write_hex(devices[index].live_wheel);
+        serial_puts(" HWHEEL=");
+        serial_write_hex(devices[index].live_hwheel);
+        serial_puts("\n");
     }
 
     if (live != 0) {
@@ -1962,5 +2521,5 @@ int usb_hid_selftest(void)
     }
     serial_puts("\n");
 
-    return decode_ok != 0 ? 0 : -1;
+    return decode_ok != 0 && live != 0 ? 0 : -1;
 }

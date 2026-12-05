@@ -12,9 +12,6 @@ command -v qemu-system-x86_64 >/dev/null 2>&1 || {
 make iso
 
 TMPDIR="$(mktemp -d)"
-LOG="$TMPDIR/serial.log"
-QERR="$TMPDIR/qemu.err"
-QMP="$TMPDIR/qmp.sock"
 QPID=""
 
 cleanup() {
@@ -26,14 +23,38 @@ cleanup() {
 }
 trap cleanup EXIT
 
-qemu-system-x86_64 -cdrom rbos.iso -serial "file:$LOG" -display none -no-reboot \
-    -device qemu-xhci,id=xhci0 \
-    -device usb-mouse \
-    -device usb-tablet \
-    -qmp "unix:$QMP,server=on,wait=on" >"$QERR" 2>&1 </dev/null &
-QPID=$!
+fail_log() {
+    local message="$1"
+    local log="$2"
 
-python3 - "$QMP" "$LOG" <<'PY'
+    echo "[FAIL] $message" >&2
+    cat "$log" >&2
+    exit 1
+}
+
+check_marker() {
+    local marker="$1"
+    local message="$2"
+    local log="$3"
+
+    if ! grep -qF "$marker" "$log"; then
+        fail_log "$message" "$log"
+    fi
+}
+
+run_with_devices() {
+    local log="$TMPDIR/serial-live.log"
+    local qerr="$TMPDIR/qemu-live.err"
+    local qmp="$TMPDIR/qmp.sock"
+
+    qemu-system-x86_64 -cdrom rbos.iso -serial "file:$log" -display none -no-reboot \
+        -device qemu-xhci,id=xhci0 \
+        -device usb-mouse \
+        -device usb-tablet \
+        -qmp "unix:$qmp,server=on,wait=on" >"$qerr" 2>&1 </dev/null &
+    QPID=$!
+
+    python3 - "$qmp" "$log" <<'PY'
 import json
 import socket
 import sys
@@ -73,6 +94,19 @@ def read_reply():
             return message
 
 
+def send(name, events, required=True):
+    sock.sendall((json.dumps({"execute": "input-send-event",
+                              "arguments": {"events": events}}) +
+                  "\r\n").encode())
+    reply = read_reply()
+    if "error" in reply:
+        if required:
+            raise SystemExit("{} HID event injection failed: {}".format(
+                name, reply))
+        return False
+    return True
+
+
 read_message()
 sock.sendall((json.dumps({"execute": "qmp_capabilities"}) + "\r\n").encode())
 reply = read_reply()
@@ -87,97 +121,140 @@ for _ in range(1200):
 else:
     raise SystemExit("USB xHCI HID driver did not initialize")
 
-relative = {
-    "execute": "input-send-event",
-    "arguments": {
-        "events": [
-            {"type": "rel", "data": {"axis": "x", "value": 37}},
-            {"type": "rel", "data": {"axis": "y", "value": -23}},
-            {"type": "btn", "data": {"down": True, "button": "left"}},
-            {"type": "btn", "data": {"down": False, "button": "left"}},
-        ]
-    },
-}
-sock.sendall((json.dumps(relative) + "\r\n").encode())
-if "error" in read_reply():
-    raise SystemExit("relative HID event injection failed")
-
-time.sleep(0.3)
-
-absolute = {
-    "execute": "input-send-event",
-    "arguments": {
-        "events": [
-            {"type": "abs", "data": {"axis": "x", "value": 12345}},
-            {"type": "abs", "data": {"axis": "y", "value": 23456}},
-        ]
-    },
-}
-sock.sendall((json.dumps(absolute) + "\r\n").encode())
-if "error" in read_reply():
-    raise SystemExit("absolute HID event injection failed")
+send("relative", [
+    {"type": "rel", "data": {"axis": "x", "value": 37}},
+    {"type": "rel", "data": {"axis": "y", "value": -23}},
+])
+time.sleep(0.05)
+for button in ("left", "right", "middle", "side", "extra"):
+    send("button-{}-down".format(button), [
+        {"type": "btn", "data": {"down": True, "button": button}},
+    ])
+    time.sleep(0.04)
+    send("button-{}-up".format(button), [
+        {"type": "btn", "data": {"down": False, "button": button}},
+    ])
+    time.sleep(0.04)
+time.sleep(0.05)
+send("absolute", [
+    {"type": "abs", "data": {"axis": "x", "value": 0}},
+    {"type": "abs", "data": {"axis": "y", "value": 0}},
+    {"type": "abs", "data": {"axis": "x", "value": 12345}},
+    {"type": "abs", "data": {"axis": "y", "value": 23456}},
+    {"type": "abs", "data": {"axis": "x", "value": 32767}},
+    {"type": "abs", "data": {"axis": "y", "value": 32767}},
+])
+send("absolute-out-of-range", [
+    {"type": "abs", "data": {"axis": "x", "value": 40000}},
+    {"type": "abs", "data": {"axis": "y", "value": 40000}},
+], required=False)
+time.sleep(0.05)
+for button in ("wheel-up", "wheel-down"):
+    send("button-{}-down".format(button), [
+        {"type": "btn", "data": {"down": True, "button": button}},
+    ])
+    time.sleep(0.25)
+    send("button-{}-up".format(button), [
+        {"type": "btn", "data": {"down": False, "button": button}},
+    ])
+    time.sleep(0.05)
+time.sleep(0.05)
 sock.close()
 PY
 
-for _ in $(seq 1 600); do
-    if grep -q 'RBOS_L4_USB_HID_LIVE_OK' "$LOG" 2>/dev/null; then
-        break
-    fi
-    if ! kill -0 "$QPID" 2>/dev/null; then
-        break
-    fi
-    sleep 0.05
-done
+    for _ in $(seq 1 1200); do
+        if grep -q 'RBOS_L4_USB_HID_LIVE_OK' "$log" 2>/dev/null; then
+            break
+        fi
+        if ! kill -0 "$QPID" 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
 
-set +e
-for _ in $(seq 1 900); do
-    if ! kill -0 "$QPID" 2>/dev/null; then
-        break
+    set +e
+    for _ in $(seq 1 900); do
+        if ! kill -0 "$QPID" 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    if kill -0 "$QPID" 2>/dev/null; then
+        fail_log "QEMU did not power off after the USB HID live test" "$log"
     fi
-    sleep 0.05
-done
-if kill -0 "$QPID" 2>/dev/null; then
-    echo "[FAIL] QEMU did not power off after the USB HID test" >&2
-    cat "$LOG" >&2
-    exit 1
-fi
-wait "$QPID"
-QEMU_RC=$?
-set -e
-QPID=""
+    wait "$QPID"
+    local qemu_rc=$?
+    set -e
+    QPID=""
 
-check_marker() {
-    if ! grep -qF "$1" "$LOG"; then
-        echo "[FAIL] $2" >&2
-        cat "$LOG" >&2
-        exit 1
+    if [ "$qemu_rc" -ne 0 ]; then
+        fail_log "QEMU live test exited with status $qemu_rc (expected clean ACPI poweroff)" "$log"
+    fi
+
+    check_marker 'RBOS_L4_USB_HID_DRIVER_OK' 'USB xHCI HID driver did not initialize' "$log"
+    check_marker 'RBOS_L4_USB_HID_FIELDS_OK' 'USB HID report descriptor field self-test failed' "$log"
+    check_marker 'RBOS_L4_USB_HID_DECODE_OK' 'USB HID report descriptor decoder self-test failed' "$log"
+    check_marker 'RBOS_L4_USB_HID_LIVE_OK' 'no live USB HID event coverage reached the driver' "$log"
+    check_marker 'RBOS_L4_USB_HID_REPORT' 'USB HID interrupt transfer did not deliver a report' "$log"
+    check_marker 'RBOS_L4_USB_HID_EVENT' 'USB HID report did not decode into an input event' "$log"
+    check_marker 'RBOS_L4_BOOT_OK' 'Layer 4 boot marker missing' "$log"
+
+    if grep -Eq 'RBOS_L4_USB_HID_(FAIL|FIELDS_FAIL|DECODE_FAIL|LIVE_ABSENT)' "$log"; then
+        fail_log "USB HID driver reported a failure" "$log"
+    fi
+
+    if ! grep -Eq 'RBOS_L4_USB_HID_OK .*DEVICES=2 .*MICE=1 .*TABLETS=1' "$log"; then
+        fail_log "USB HID driver did not enumerate both the mouse and tablet" "$log"
+    fi
+
+    local live_devices
+    live_devices="$(grep -c 'RBOS_L4_USB_HID_LIVE_DEV' "$log" || true)"
+    if [ "$live_devices" -ne 2 ]; then
+        fail_log "USB HID live coverage was not reported for every ready device" "$log"
+    fi
+
+    if grep -q 'RBOS_L4_USB_HID_LIVE_DEV .*EVENTS=0' "$log"; then
+        fail_log "a ready USB HID device never produced a live event" "$log"
+    fi
+
+    if ! grep -Eq 'RBOS_L4_USB_HID_LIVE_DEV .* REL=[1-9a-f][0-9a-f]*' "$log"; then
+        fail_log "live relative mouse motion was not delivered" "$log"
+    fi
+    if ! grep -Eq 'RBOS_L4_USB_HID_LIVE_DEV .* ABS=[1-9a-f][0-9a-f]*' "$log"; then
+        fail_log "live absolute tablet motion was not delivered" "$log"
+    fi
+    if ! grep -Eq 'RBOS_L4_USB_HID_LIVE_DEV .* KEY=[1-9a-f][0-9a-f]*' "$log"; then
+        fail_log "live mouse/tablet button events were not delivered" "$log"
+    fi
+    if ! grep -Eq 'RBOS_L4_USB_HID_LIVE_DEV .* WHEEL=[1-9a-f][0-9a-f]*' "$log"; then
+        fail_log "live vertical wheel events were not delivered" "$log"
     fi
 }
 
-check_marker 'RBOS_L4_USB_HID_DRIVER_OK' 'USB xHCI HID driver did not initialize'
-check_marker 'RBOS_L4_USB_HID_FIELDS_OK' 'USB HID report descriptor field self-test failed'
-check_marker 'RBOS_L4_USB_HID_DECODE_OK' 'USB HID report descriptor decoder self-test failed'
-check_marker 'RBOS_L4_USB_HID_LIVE_OK' 'no live USB HID event reached the driver'
-check_marker 'RBOS_L4_USB_HID_REPORT' 'USB HID interrupt transfer did not deliver a report'
-check_marker 'RBOS_L4_USB_HID_EVENT' 'USB HID report did not decode into an input event'
-check_marker 'RBOS_L4_BOOT_OK' 'Layer 4 boot marker missing'
+run_without_devices() {
+    local log="$TMPDIR/serial-absent.log"
+    local qerr="$TMPDIR/qemu-absent.err"
+    local qemu_rc
 
-if grep -Eq 'RBOS_L4_USB_HID_(FAIL|FIELDS_FAIL|DECODE_FAIL|LIVE_ABSENT)' "$LOG"; then
-    echo "[FAIL] USB HID driver reported a failure" >&2
-    cat "$LOG" >&2
-    exit 1
-fi
+    set +e
+    timeout 40 qemu-system-x86_64 -cdrom rbos.iso -serial "file:$log" \
+        -display none -no-reboot -device qemu-xhci,id=xhci0 >"$qerr" 2>&1
+    qemu_rc=$?
+    set -e
 
-if ! grep -Eq 'RBOS_L4_USB_HID_OK .*DEVICES=2 .*MICE=1 .*TABLETS=1' "$LOG"; then
-    echo "[FAIL] USB HID driver did not enumerate both the mouse and tablet" >&2
-    cat "$LOG" >&2
-    exit 1
-fi
+    check_marker 'RBOS_L4_USB_HID_ABSENT' 'USB HID did not report ABSENT without attached HID devices' "$log"
+    check_marker 'RBOS_L4_BOOT_OK' 'Layer 4 boot marker missing without attached HID devices' "$log"
 
-if [ "$QEMU_RC" -ne 0 ]; then
-    echo "[FAIL] QEMU exited with status $QEMU_RC (expected clean ACPI poweroff)" >&2
-    cat "$LOG" >&2
-    exit 1
-fi
+    if grep -Eq 'RBOS_L4_USB_HID_(FAIL|FIELDS_FAIL|DECODE_FAIL|LIVE_ABSENT)' "$log"; then
+        fail_log "USB HID driver reported a failure on the no-device path" "$log"
+    fi
 
-echo "[PASS] usb-hid-mouse: xHCI enumeration, HID report decoding and live mouse/tablet events verified in headless QEMU"
+    if [ "$qemu_rc" -ne 0 ]; then
+        fail_log "QEMU no-device test exited with status $qemu_rc (expected clean ACPI poweroff)" "$log"
+    fi
+}
+
+run_with_devices
+run_without_devices
+
+echo "[PASS] usb-hid-mouse: xHCI enumeration, HID report decoding, per-device live mouse/tablet/wheel/button events and no-device ABSENT path verified in headless QEMU"
