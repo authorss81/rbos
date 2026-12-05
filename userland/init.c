@@ -2,6 +2,7 @@
 
 #include "coreutils.h"
 #include "desktop.h"
+#include "dynlink_selftest.h"
 #include "elf_selftest.h"
 #include "sh.h"
 #include "ulib.h"
@@ -47,6 +48,7 @@ void userland_boot(void)
     }
 
     (void)elf_selftest();
+    (void)dynlink_selftest();
 
     init = ul_process_register("init", 0);
     if (init == 0) {
