@@ -1696,6 +1696,138 @@ int usb_hid_poll_event(struct virtio_input_event *event)
     return poll_event(event);
 }
 
+static int hid_layout_probe(const uint8_t *descriptor, uint32_t length,
+                            struct usb_hid_layout *layout, int relative,
+                            int has_report_id, uint8_t report_id,
+                            uint32_t report_bytes, uint32_t button_count,
+                            int wheel)
+{
+    if (hid_parse_report(descriptor, length, layout) != 0) {
+        return -1;
+    }
+    if (layout->x.valid == 0 || layout->y.valid == 0) {
+        return -1;
+    }
+    if (layout->x.relative != relative || layout->y.relative != relative) {
+        return -1;
+    }
+    if (layout->has_report_id != has_report_id) {
+        return -1;
+    }
+    if (has_report_id != 0 && layout->report_id != report_id) {
+        return -1;
+    }
+    if (layout->report_bytes != report_bytes) {
+        return -1;
+    }
+    if (layout->button_count != button_count) {
+        return -1;
+    }
+    if ((layout->wheel.valid != 0) != (wheel != 0)) {
+        return -1;
+    }
+    return 0;
+}
+
+static int hid_descriptor_selftest(void)
+{
+    static const uint8_t mouse[] = {
+        0x05u, 0x01u, 0x09u, 0x02u, 0xA1u, 0x01u, 0x09u, 0x01u,
+        0xA1u, 0x00u, 0x05u, 0x09u, 0x19u, 0x01u, 0x29u, 0x03u,
+        0x15u, 0x00u, 0x25u, 0x01u, 0x95u, 0x03u, 0x75u, 0x01u,
+        0x81u, 0x02u, 0x95u, 0x01u, 0x75u, 0x05u, 0x81u, 0x01u,
+        0x05u, 0x01u, 0x09u, 0x30u, 0x09u, 0x31u, 0x09u, 0x38u,
+        0x15u, 0x81u, 0x25u, 0x7Fu, 0x75u, 0x08u, 0x95u, 0x03u,
+        0x81u, 0x06u, 0xC0u, 0xC0u
+    };
+    static const uint8_t tablet[] = {
+        0x05u, 0x01u, 0x09u, 0x02u, 0xA1u, 0x01u, 0x09u, 0x01u,
+        0xA1u, 0x00u, 0x05u, 0x09u, 0x19u, 0x01u, 0x29u, 0x03u,
+        0x15u, 0x00u, 0x25u, 0x01u, 0x95u, 0x03u, 0x75u, 0x01u,
+        0x81u, 0x02u, 0x95u, 0x01u, 0x75u, 0x05u, 0x81u, 0x01u,
+        0x05u, 0x01u, 0x09u, 0x30u, 0x09u, 0x31u, 0x15u, 0x00u,
+        0x26u, 0xFFu, 0x7Fu, 0x75u, 0x10u, 0x95u, 0x02u, 0x81u,
+        0x02u, 0xC0u, 0xC0u
+    };
+    static const uint8_t tablet_id[] = {
+        0x05u, 0x01u, 0x09u, 0x02u, 0xA1u, 0x01u, 0x85u, 0x02u,
+        0x09u, 0x01u, 0xA1u, 0x00u, 0x05u, 0x09u, 0x19u, 0x01u,
+        0x29u, 0x02u, 0x15u, 0x00u, 0x25u, 0x01u, 0x95u, 0x02u,
+        0x75u, 0x01u, 0x81u, 0x02u, 0x95u, 0x01u, 0x75u, 0x06u,
+        0x81u, 0x01u, 0x05u, 0x01u, 0x09u, 0x30u, 0x09u, 0x31u,
+        0x15u, 0x00u, 0x26u, 0xFFu, 0x7Fu, 0x75u, 0x10u, 0x95u,
+        0x02u, 0x81u, 0x02u, 0xC0u, 0xC0u
+    };
+    static const uint8_t mouse_report[4] = { 0x02u, 0x25u, 0xE9u, 0x01u };
+    static const uint8_t tablet_report[5] = { 0x01u, 0x39u, 0x30u, 0xA0u,
+                                              0x5Bu };
+    static const uint8_t tablet_id_report[6] = { 0x02u, 0x01u, 0x39u, 0x30u,
+                                                 0xA0u, 0x5Bu };
+    struct usb_hid_layout layout;
+    int32_t x_value;
+    int32_t y_value;
+    int32_t value;
+
+    if (hid_layout_probe(mouse, (uint32_t)sizeof(mouse), &layout, 1, 0, 0,
+                         4u, 3u, 1) != 0) {
+        return -1;
+    }
+    if (hid_extract(&layout.x, mouse_report, sizeof(mouse_report),
+                    &x_value) != 0 || x_value != 37) {
+        return -1;
+    }
+    if (hid_extract(&layout.y, mouse_report, sizeof(mouse_report),
+                    &y_value) != 0 || y_value != -23) {
+        return -1;
+    }
+    if (hid_extract(&layout.wheel, mouse_report, sizeof(mouse_report),
+                    &value) != 0 || value != 1) {
+        return -1;
+    }
+    if (hid_extract(&layout.buttons[1], mouse_report, sizeof(mouse_report),
+                    &value) != 0 || value != 1) {
+        return -1;
+    }
+    if (hid_extract(&layout.buttons[0], mouse_report, sizeof(mouse_report),
+                    &value) != 0 || value != 0) {
+        return -1;
+    }
+
+    if (hid_layout_probe(tablet, (uint32_t)sizeof(tablet), &layout, 0, 0, 0,
+                         5u, 3u, 0) != 0) {
+        return -1;
+    }
+    if (hid_extract(&layout.x, tablet_report, sizeof(tablet_report),
+                    &x_value) != 0 || x_value != 12345) {
+        return -1;
+    }
+    if (hid_extract(&layout.y, tablet_report, sizeof(tablet_report),
+                    &y_value) != 0 || y_value != 23456) {
+        return -1;
+    }
+    if (normalize_field(&layout.x, x_value) != 12345u ||
+        normalize_field(&layout.y, y_value) != 23456u) {
+        return -1;
+    }
+
+    if (hid_layout_probe(tablet_id, (uint32_t)sizeof(tablet_id), &layout, 0,
+                         1, 2u, 6u, 2u, 0) != 0) {
+        return -1;
+    }
+    if (hid_extract(&layout.x, tablet_id_report + 1,
+                    sizeof(tablet_id_report) - 1u, &x_value) != 0 ||
+        x_value != 12345) {
+        return -1;
+    }
+    if (hid_extract(&layout.y, tablet_id_report + 1,
+                    sizeof(tablet_id_report) - 1u, &y_value) != 0 ||
+        y_value != 23456) {
+        return -1;
+    }
+
+    return 0;
+}
+
 static int synthetic_report(struct usb_hid_device *device)
 {
     const struct usb_hid_layout *layout = &device->layout;
@@ -1741,6 +1873,12 @@ int usb_hid_selftest(void)
     uint32_t mice = 0;
     uint32_t tablets = 0;
     int decode_ok = 1;
+
+    if (hid_descriptor_selftest() != 0) {
+        serial_puts("RBOS_L4_USB_HID_FIELDS_FAIL\n");
+        return -1;
+    }
+    serial_puts("RBOS_L4_USB_HID_FIELDS_OK\n");
 
     if (device_count == 0) {
         serial_puts("RBOS_L4_USB_HID_FAIL not_ready\n");

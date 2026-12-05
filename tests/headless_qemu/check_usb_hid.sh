@@ -155,13 +155,14 @@ check_marker() {
 }
 
 check_marker 'RBOS_L4_USB_HID_DRIVER_OK' 'USB xHCI HID driver did not initialize'
+check_marker 'RBOS_L4_USB_HID_FIELDS_OK' 'USB HID report descriptor field self-test failed'
 check_marker 'RBOS_L4_USB_HID_DECODE_OK' 'USB HID report descriptor decoder self-test failed'
 check_marker 'RBOS_L4_USB_HID_LIVE_OK' 'no live USB HID event reached the driver'
 check_marker 'RBOS_L4_USB_HID_REPORT' 'USB HID interrupt transfer did not deliver a report'
 check_marker 'RBOS_L4_USB_HID_EVENT' 'USB HID report did not decode into an input event'
 check_marker 'RBOS_L4_BOOT_OK' 'Layer 4 boot marker missing'
 
-if grep -Eq 'RBOS_L4_USB_HID_(FAIL|DECODE_FAIL|LIVE_ABSENT)' "$LOG"; then
+if grep -Eq 'RBOS_L4_USB_HID_(FAIL|FIELDS_FAIL|DECODE_FAIL|LIVE_ABSENT)' "$LOG"; then
     echo "[FAIL] USB HID driver reported a failure" >&2
     cat "$LOG" >&2
     exit 1
