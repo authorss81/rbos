@@ -39,6 +39,7 @@ test "net: IPv4 destination filtering and fragment rejection mirror the kernel"
     expect SimNet.ip_destination_ok_broadcast(local, loopback, broadcast, 4294967295) to be yes
     expect SimNet.ip_destination_ok_broadcast(local, loopback, broadcast, SimNet.ipv4(10, 0, 3, 255)) to be no
     expect SimNet.ip_fragment_reject(0) to be no
+    expect SimNet.ip_fragment_reject(16384) to be no
     expect SimNet.ip_fragment_reject(8192) to be yes
     expect SimNet.ip_fragment_reject(16383) to be yes
 end
@@ -395,7 +396,13 @@ test "net: TCP RST is validated against connection sequence space"
     expect far.sock.state to be "established"
     expect far.sock.reset to be no
 
-    set valid to SimNet.tcp_input(far.sock, loopback, loopback, 8092, 0, far.sock.rcv_nxt, far.sock.snd_nxt, tcp_rst, "")
+    set send_seq to SimNet.tcp_input(far.sock, loopback, loopback, 8092, 0, far.sock.snd_nxt, far.sock.snd_nxt, tcp_rst, "")
+    expect send_seq.ok to be no
+    expect send_seq.reason to be "bad_rst"
+    expect send_seq.sock.state to be "established"
+    expect send_seq.sock.reset to be no
+
+    set valid to SimNet.tcp_input(send_seq.sock, loopback, loopback, 8092, 0, send_seq.sock.rcv_nxt, send_seq.sock.snd_nxt, tcp_rst, "")
     expect valid.ok to be yes
     expect valid.sock.state to be "closed"
     expect valid.sock.reset to be yes
@@ -412,6 +419,59 @@ test "net: TCP RST is validated against connection sequence space"
     expect syn_good_rst.ok to be yes
     expect syn_good_rst.sock.state to be "closed"
     expect syn_good_rst.sock.reset to be yes
+end
+
+test "net: peer FIN keeps unacknowledged retransmission state until it is ACKed"
+    import SimNet
+    set tcp_syn to 2
+    set tcp_ack to 16
+    set tcp_fin to 1
+    set loopback to SimNet.ipv4(127, 0, 0, 1)
+
+    set client to SimNet.tcp_new(7300)
+    set connected to SimNet.tcp_connect(client, loopback, 8095)
+    set client to connected.sock
+    set established to SimNet.tcp_input(client, loopback, loopback, 8095, 0, 7400, 7301, tcp_syn + tcp_ack, "")
+    set client to established.sock
+    expect client.state to be "established"
+
+    set sent to SimNet.tcp_send(client, "DATA")
+    expect sent.ok to be yes
+    expect sent.sock.retx_pending to be yes
+    set client to sent.sock
+
+    set close_wait to SimNet.tcp_input(client, loopback, loopback, 8095, 0, client.rcv_nxt, client.snd_una, tcp_fin + tcp_ack, "")
+    expect close_wait.sock.state to be "close_wait"
+    expect close_wait.sock.retx_pending to be yes
+
+    set now to close_wait.sock.retx_deadline
+    set retransmitted to SimNet.tcp_tick(close_wait.sock, now)
+    expect retransmitted.fired to be "retransmit"
+    expect retransmitted.sock.retx_pending to be yes
+    expect retransmitted.sock.retransmits to be 1
+
+    set waiting to SimNet.tcp_new(7500)
+    set wait_connected to SimNet.tcp_connect(waiting, loopback, 8096)
+    set waiting to wait_connected.sock
+    set wait_established to SimNet.tcp_input(waiting, loopback, loopback, 8096, 0, 7600, 7501, tcp_syn + tcp_ack, "")
+    set waiting to wait_established.sock
+    set wait_sent to SimNet.tcp_send(waiting, "WXYZ")
+    expect wait_sent.sock.retx_pending to be yes
+    set wait_closing to SimNet.tcp_close(wait_sent.sock)
+    expect wait_closing.sock.state to be "fin_wait_1"
+    expect wait_closing.sock.retx_pending to be yes
+
+    set closing to SimNet.tcp_input(wait_closing.sock, loopback, loopback, 8096, 0, wait_closing.sock.rcv_nxt, wait_closing.sock.snd_una, tcp_fin + tcp_ack, "")
+    expect closing.sock.state to be "closing"
+    expect closing.sock.retx_pending to be yes
+
+    set closing_tick to SimNet.tcp_tick(closing.sock, closing.sock.retx_deadline)
+    expect closing_tick.fired to be "retransmit"
+    expect closing_tick.sock.retx_pending to be yes
+
+    set acked to SimNet.tcp_input(closing_tick.sock, loopback, loopback, 8096, 0, closing_tick.sock.rcv_nxt, closing_tick.sock.snd_nxt, tcp_ack, "")
+    expect acked.sock.state to be "time_wait"
+    expect acked.sock.retx_pending to be no
 end
 
 test "net: TCP receive window tracks buffer occupancy and rejects overflow"
@@ -449,4 +509,233 @@ test "net: TCP receive window tracks buffer occupancy and rejects overflow"
     expect drained.length to be 1024
     expect length(drained.sock.rx) to be 0
     expect drained.sock.rcv_wnd to be 1024
+end
+
+test "net: TCP sequence math wraps around with signed 32-bit deltas"
+    import SimNet
+    set loopback to SimNet.ipv4(127, 0, 0, 1)
+    expect SimNet.seq_lt(5, 10) to be yes
+    expect SimNet.seq_lt(10, 5) to be no
+    expect SimNet.seq_lt(4294967290, 5) to be yes
+    expect SimNet.seq_gt(5, 4294967290) to be yes
+    expect SimNet.seq_delta(5, 4294967290) to be 11
+
+    set client to SimNet.tcp_new(4294967290)
+    set connected to SimNet.tcp_connect(client, loopback, 8080)
+    set client to connected.sock
+    set established to SimNet.tcp_input(client, loopback, loopback, 8080, 0, 5000, 4294967291, 18, "")
+    expect established.sock.state to be "established"
+    set client to established.sock
+    set client.snd_una to 4294967295
+    set client.snd_nxt to 5
+
+    set wrapped to SimNet.tcp_input(client, loopback, loopback, 8080, 0, 5000, 3, 16, "")
+    expect wrapped.ok to be yes
+    expect wrapped.sock.snd_una to be 3
+    set client to wrapped.sock
+
+    set beyond to SimNet.tcp_input(client, loopback, loopback, 8080, 0, 5000, 10, 16, "")
+    expect beyond.ok to be no
+    expect beyond.reason to be "ack_beyond"
+    expect beyond.sock.snd_una to be 3
+    set client to beyond.sock
+
+    set client.rcv_nxt to 4294967295
+    set stale_rst to SimNet.tcp_input(client, loopback, loopback, 8080, 0, 4294967294, client.snd_nxt, 4, "")
+    expect stale_rst.ok to be no
+    expect stale_rst.reason to be "bad_rst"
+    expect stale_rst.sock.state to be "established"
+    set wrapped_rst to SimNet.tcp_input(stale_rst.sock, loopback, loopback, 8080, 0, 2, stale_rst.sock.snd_nxt, 4, "")
+    expect wrapped_rst.ok to be yes
+    expect wrapped_rst.sock.state to be "closed"
+    expect wrapped_rst.sock.reset to be yes
+end
+
+test "net: TCP endpoint lookup ignores CLOSED sockets that would mask a listener"
+    import SimNet
+    set loopback to SimNet.ipv4(127, 0, 0, 1)
+    set listener to SimNet.tcp_new(5000)
+    set listening to SimNet.tcp_listen(listener, 9099, [])
+    set listener to listening.sock
+
+    set stale to SimNet.tcp_new(6000)
+    set stale.state to "syn_received"
+    set stale.local_ip to loopback
+    set stale.remote_ip to loopback
+    set stale.local_port to 9099
+    set stale.remote_port to 41000
+    set stale.rcv_nxt to 7001
+    set stale.snd_nxt to 6000
+    set stale.snd_una to 6000
+
+    set live_lookup to SimNet.tcp_find([listener, stale], loopback, loopback, 41000, 9099)
+    expect live_lookup.match to be stale
+    expect live_lookup.listener to be listener
+
+    set stale.state to "closed"
+    set closed_lookup to SimNet.tcp_find([listener, stale], loopback, loopback, 41000, 9099)
+    expect closed_lookup.match to be nothing
+    expect closed_lookup.listener to be listener
+
+    set syn to SimNet.tcp_dispatch([listener, stale], loopback, loopback, 41000, 9099, 7100, 0, 2, "")
+    expect syn.ok to be yes
+    expect syn.reason to be "syn_received"
+    expect syn.child.state to be "syn_received"
+    expect syn.child.iss to be 5001
+end
+
+test "net: UDP ephemeral allocation skips bound ports and reports exhaustion"
+    import SimNet
+    set sock to SimNet.udp_new(0)
+    set first to SimNet.udp_ephemeral(sock, [], 40000)
+    expect first.ok to be yes
+    expect first.port to be 40000
+    expect first.next to be 40001
+
+    set second to SimNet.udp_ephemeral(SimNet.udp_new(0), [40000, 40001], 40000)
+    expect second.ok to be yes
+    expect second.port to be 40002
+    expect second.next to be 40003
+
+    set bound to SimNet.udp_ephemeral(SimNet.udp_new(0), [], 40000)
+    set again to SimNet.udp_ephemeral(bound.sock, [], 40001)
+    expect again.ok to be yes
+    expect again.port to be 40000
+    expect again.reason to be "bound"
+
+    set exhausted to SimNet.udp_ephemeral_limit(SimNet.udp_new(0), [40000, 40001], 40000, 2)
+    expect exhausted.ok to be no
+    expect exhausted.reason to be "exhausted"
+    expect exhausted.port to be 0
+
+    set wrapped to SimNet.udp_ephemeral_limit(SimNet.udp_new(0), [], 60999, 5)
+    expect wrapped.ok to be yes
+    expect wrapped.port to be 60999
+    expect wrapped.next to be 40000
+end
+
+test "net: TCP send enforces state, size and send-window bounds"
+    import SimNet
+    set loopback to SimNet.ipv4(127, 0, 0, 1)
+    set client to SimNet.tcp_new(1000)
+    set connected to SimNet.tcp_connect(client, loopback, 8080)
+    set client to connected.sock
+    set established to SimNet.tcp_input(client, loopback, loopback, 8080, 0, 5000, 1001, 18, "")
+    set client to established.sock
+    expect client.state to be "established"
+
+    set client.snd_wnd to 0
+    set zero to SimNet.tcp_send(client, "A")
+    expect zero.ok to be no
+    expect zero.reason to be "zero_window"
+
+    set client.snd_wnd to 4
+    set too_much to SimNet.tcp_send(client, "ABCDE")
+    expect too_much.ok to be no
+    expect too_much.reason to be "window_exceeded"
+    set fits to SimNet.tcp_send(too_much.sock, "ABCD")
+    expect fits.ok to be yes
+    expect fits.sent to be 4
+    set full to SimNet.tcp_send(fits.sock, "A")
+    expect full.ok to be no
+    expect full.reason to be "window_full"
+
+    set sock to full.sock
+    set sock.snd_nxt to sock.snd_una
+    set sock.snd_wnd to 1024
+    set big to ""
+    repeat 1025 times
+        set big to big + "x"
+    end
+    set oversized to SimNet.tcp_send(sock, big)
+    expect oversized.ok to be no
+    expect oversized.reason to be "too_large"
+    set sock to SimNet.tcp_clear_retx(oversized.sock)
+    set before_tx_count to sock.tx_count
+    set before_snd_nxt to sock.snd_nxt
+    set null to SimNet.tcp_send(sock, "")
+    expect null.ok to be yes
+    expect null.sent to be 0
+    expect null.sock.retx_pending to be no
+    expect null.sock.tx_count to be before_tx_count
+    expect null.sock.snd_nxt to be before_snd_nxt
+
+    set sock to null.sock
+    set sock.state to "closed"
+    set closed to SimNet.tcp_send(sock, "A")
+    expect closed.ok to be no
+    expect closed.reason to be "bad_state"
+end
+
+test "net: TCP send honors peer-advertised window updates"
+    import SimNet
+    set loopback to SimNet.ipv4(127, 0, 0, 1)
+    set client to SimNet.tcp_new(8100)
+    set connected to SimNet.tcp_connect(client, loopback, 8081)
+    set client to connected.sock
+    set established to SimNet.tcp_input(client, loopback, loopback, 8081, 0, 9000, 8101, 18, "", 0)
+    expect established.ok to be yes
+    expect established.sock.state to be "established"
+    expect established.sock.snd_wnd to be 0
+    set client to established.sock
+    set before_snd_nxt to client.snd_nxt
+    set before_tx_count to client.tx_count
+    set blocked to SimNet.tcp_send(client, "A")
+    expect blocked.ok to be no
+    expect blocked.reason to be "zero_window"
+    expect blocked.sock.snd_wnd to be 0
+    expect blocked.sock.snd_nxt to be before_snd_nxt
+    expect blocked.sock.tx_count to be before_tx_count
+
+    set reopened_input to SimNet.tcp_input(blocked.sock, loopback, loopback, 8081, 0, blocked.sock.rcv_nxt, blocked.sock.snd_nxt, 16, "", 4)
+    expect reopened_input.ok to be yes
+    expect reopened_input.sock.snd_wnd to be 4
+    set reopened to SimNet.tcp_send(reopened_input.sock, "ABCD")
+    expect reopened.ok to be yes
+    expect reopened.sent to be 4
+    expect reopened.sock.snd_wnd to be 4
+end
+
+test "net: TCP retransmission backoff, exhaustion and close timers"
+    import SimNet
+    set loopback to SimNet.ipv4(127, 0, 0, 1)
+    set client to SimNet.tcp_new(7000)
+    set connected to SimNet.tcp_connect(client, loopback, 8080)
+    set client to connected.sock
+    expect client.retx_pending to be yes
+    expect client.retx_rto to be 10
+
+    set max_rto to 0
+    repeat 9 times
+        set now to client.retx_deadline
+        set ticked to SimNet.tcp_tick(client, now)
+        set client to ticked.sock
+        if client.retx_rto > max_rto then
+            set max_rto to client.retx_rto
+        end
+    end
+    expect client.state to be "closed"
+    expect client.reset to be yes
+    expect client.retransmits to be 8
+    expect client.retx_pending to be no
+    expect max_rto to be 100
+
+    set waiting to SimNet.tcp_new(1)
+    set waiting.state to "time_wait"
+    set waiting.time_wait_deadline to 200
+    set at_199 to SimNet.tcp_tick(waiting, 199)
+    expect at_199.sock.state to be "time_wait"
+    set at_200 to SimNet.tcp_tick(at_199.sock, 200)
+    expect at_200.sock.state to be "closed"
+
+    set closing to ["fin_wait_2", "closing", "last_ack"]
+    for each state in closing
+        set sock to SimNet.tcp_new(2)
+        set sock.state to state
+        set sock.close_deadline to 50
+        set early to SimNet.tcp_tick(sock, 49)
+        expect early.sock.state to be state
+        set expired to SimNet.tcp_tick(early.sock, 50)
+        expect expired.sock.state to be "closed"
+    end
 end

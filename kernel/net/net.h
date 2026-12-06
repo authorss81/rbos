@@ -8,6 +8,7 @@
 #define NET_IPV4_LEN 4
 #define NET_MTU 1500
 #define NET_FRAME_MAX 1514
+#define NET_ARP_ENTRIES 8
 
 #define NET_IPPROTO_ICMP 1u
 #define NET_IPPROTO_TCP 6u
@@ -125,6 +126,9 @@ struct net_stats {
     uint64_t arp_evictions;
     uint64_t loopback_tx;
     uint64_t loopback_rx;
+    uint64_t ip_arp_deferred;
+    uint64_t ip_arp_flushed;
+    uint64_t ip_arp_dropped;
 };
 
 int net_init(void);
@@ -141,6 +145,8 @@ void net_ipv4_format(uint32_t ip, char out[16]);
 int net_arp_add(uint32_t ip, const uint8_t mac[NET_MAC_LEN]);
 int net_arp_lookup(uint32_t ip, uint8_t mac[NET_MAC_LEN]);
 int net_arp_request(uint32_t ip);
+uint32_t net_arp_pending_count(void);
+void net_arp_pending_expire(uint64_t now);
 
 int net_input_frame(const uint8_t *frame, uint32_t length);
 

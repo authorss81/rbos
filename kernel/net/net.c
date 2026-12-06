@@ -5,7 +5,8 @@
 #include "serial.h"
 #include "virtio_net.h"
 
-#define NET_ARP_ENTRIES 8
+#define NET_ARP_PENDING 4
+#define NET_ARP_PENDING_TICKS 200u
 #define NET_LOOPBACK_QUEUE 8
 #define NET_EPHEMERAL_BASE 40000u
 #define NET_EPHEMERAL_MAX 60999u
@@ -131,6 +132,14 @@ struct net_arp_entry {
     uint8_t mac[NET_MAC_LEN];
 };
 
+struct net_arp_pending {
+    int used;
+    uint32_t dst;
+    uint16_t length;
+    uint64_t deadline;
+    uint8_t packet[NET_MTU];
+};
+
 struct net_state {
     uint8_t mac[NET_MAC_LEN];
     uint32_t local_ip;
@@ -141,6 +150,7 @@ struct net_state {
     int link_up;
     struct net_arp_entry arp[NET_ARP_ENTRIES];
     uint32_t arp_next;
+    struct net_arp_pending arp_pending[NET_ARP_PENDING];
     struct net_udp_socket udp[NET_UDP_MAX_SOCKETS];
     struct net_tcp_socket tcp[NET_TCP_MAX_SOCKETS];
     uint16_t ephemeral;
@@ -178,6 +188,9 @@ static void net_tcp_enter_time_wait(struct net_tcp_socket *socket);
 static void net_tcp_poll_timers(void);
 static void net_tcp_unlink_pending(struct net_tcp_socket *socket);
 static void net_loopback_enqueue(const uint8_t *packet, uint32_t length);
+static int net_arp_pending_enqueue(uint32_t dst, const uint8_t *packet,
+                                   uint32_t length);
+static void net_arp_flush_pending(uint32_t ip);
 
 static uint32_t net_sum(const uint8_t *data, uint32_t length, uint32_t sum)
 {
@@ -294,6 +307,122 @@ const struct net_stats *net_get_stats(void)
     return &net.stats;
 }
 
+static int net_ipv4_transmit(uint32_t dst, const uint8_t *packet,
+                             uint32_t total, const uint8_t mac[NET_MAC_LEN])
+{
+    uint8_t frame[NET_FRAME_MAX];
+    struct net_eth_hdr *eth = (struct net_eth_hdr *)frame;
+
+    (void)dst;
+    if (total + sizeof(struct net_eth_hdr) > sizeof(frame)) {
+        return -1;
+    }
+    memcpy(eth->dst, mac, NET_MAC_LEN);
+    memcpy(eth->src, net.mac, NET_MAC_LEN);
+    eth->type = net_htons(NET_ETHERTYPE_IPV4);
+    memcpy(frame + sizeof(struct net_eth_hdr), packet, total);
+
+    if (virtio_net_send(frame, total + sizeof(struct net_eth_hdr)) !=
+        (int)(total + sizeof(struct net_eth_hdr))) {
+        return -1;
+    }
+
+    return 0;
+}
+
+static int net_arp_pending_enqueue(uint32_t dst, const uint8_t *packet,
+                                   uint32_t length)
+{
+    struct net_arp_pending *slot = 0;
+
+    if (length > NET_MTU) {
+        return -1;
+    }
+
+    for (uint32_t index = 0; index < NET_ARP_PENDING; ++index) {
+        struct net_arp_pending *candidate = &net.arp_pending[index];
+
+        if (candidate->used == 0 || candidate->dst != dst ||
+            candidate->length != length) {
+            continue;
+        }
+        if (memcmp(candidate->packet, packet, length) == 0) {
+            candidate->deadline = irq_timer_ticks() + NET_ARP_PENDING_TICKS;
+            return 0;
+        }
+    }
+    for (uint32_t index = 0; index < NET_ARP_PENDING; ++index) {
+        if (net.arp_pending[index].used == 0) {
+            slot = &net.arp_pending[index];
+            break;
+        }
+    }
+    if (slot == 0) {
+        net.stats.ip_arp_dropped++;
+        return -1;
+    }
+
+    slot->used = 1;
+    slot->dst = dst;
+    slot->length = (uint16_t)length;
+    slot->deadline = irq_timer_ticks() + NET_ARP_PENDING_TICKS;
+    memcpy(slot->packet, packet, length);
+    net.stats.ip_arp_deferred++;
+
+    return 0;
+}
+
+uint32_t net_arp_pending_count(void)
+{
+    uint32_t count = 0;
+
+    for (uint32_t index = 0; index < NET_ARP_PENDING; ++index) {
+        if (net.arp_pending[index].used != 0) {
+            count++;
+        }
+    }
+
+    return count;
+}
+
+void net_arp_pending_expire(uint64_t now)
+{
+    for (uint32_t index = 0; index < NET_ARP_PENDING; ++index) {
+        struct net_arp_pending *slot = &net.arp_pending[index];
+
+        if (slot->used == 0 || now < slot->deadline) {
+            continue;
+        }
+        slot->used = 0;
+        slot->length = 0;
+        slot->deadline = 0;
+        net.stats.ip_arp_dropped++;
+    }
+}
+
+static void net_arp_flush_pending(uint32_t ip)
+{
+    uint8_t mac[NET_MAC_LEN];
+
+    if (net_arp_lookup(ip, mac) != 0) {
+        return;
+    }
+
+    for (uint32_t index = 0; index < NET_ARP_PENDING; ++index) {
+        struct net_arp_pending *slot = &net.arp_pending[index];
+
+        if (slot->used == 0 || slot->dst != ip) {
+            continue;
+        }
+        if (net_ipv4_transmit(slot->dst, slot->packet, slot->length, mac) ==
+            0) {
+            net.stats.ip_arp_flushed++;
+            slot->used = 0;
+            slot->deadline = 0;
+        }
+    }
+}
+
 int net_arp_add(uint32_t ip, const uint8_t mac[NET_MAC_LEN])
 {
     uint32_t slot = NET_ARP_ENTRIES;
@@ -327,6 +456,7 @@ int net_arp_add(uint32_t ip, const uint8_t mac[NET_MAC_LEN])
     net.arp[slot].valid = 1;
     net.arp[slot].ip = ip;
     memcpy(net.arp[slot].mac, mac, NET_MAC_LEN);
+    net_arp_flush_pending(ip);
 
     return 0;
 }
@@ -557,30 +687,23 @@ static int net_ipv4_send(uint32_t dst, uint8_t proto, const uint8_t *payload,
         return -1;
     }
 
-    if (net_arp_lookup(dst, mac) != 0) {
-        net_arp_request(dst);
-        return -2;
-    }
-
     {
-        uint8_t frame[NET_FRAME_MAX];
-        struct net_eth_hdr *eth = (struct net_eth_hdr *)frame;
+        uint32_t next_hop = dst;
 
-        if (total + sizeof(struct net_eth_hdr) > sizeof(frame)) {
-            return -1;
+        if ((dst & net.netmask) != (net.local_ip & net.netmask)) {
+            next_hop = net.gateway_ip;
         }
-        memcpy(eth->dst, mac, NET_MAC_LEN);
-        memcpy(eth->src, net.mac, NET_MAC_LEN);
-        eth->type = net_htons(NET_ETHERTYPE_IPV4);
-        memcpy(frame + sizeof(struct net_eth_hdr), packet, total);
 
-        if (virtio_net_send(frame, total + sizeof(struct net_eth_hdr)) !=
-            (int)(total + sizeof(struct net_eth_hdr))) {
+        if (net_arp_lookup(next_hop, mac) != 0) {
+            net_arp_request(next_hop);
+            if (net_arp_pending_enqueue(next_hop, packet, total) == 0) {
+                return 0;
+            }
             return -1;
         }
     }
 
-    return 0;
+    return net_ipv4_transmit(dst, packet, total, mac);
 }
 
 static int net_ipv4_input(const uint8_t *packet, uint32_t length)
@@ -722,6 +845,7 @@ void net_poll(void)
     }
 
     net_tcp_poll_timers();
+    net_arp_pending_expire(irq_timer_ticks());
 }
 
 struct net_udp_socket *net_udp_socket_alloc(void)
@@ -776,8 +900,20 @@ static uint16_t net_udp_ephemeral(struct net_udp_socket *socket)
         net.ephemeral > NET_EPHEMERAL_MAX) {
         net.ephemeral = NET_EPHEMERAL_BASE;
     }
-    socket->local_port = net.ephemeral++;
-    return socket->local_port;
+
+    for (uint32_t attempt = 0; attempt < 20000u; ++attempt) {
+        uint16_t candidate = net.ephemeral++;
+
+        if (net.ephemeral > NET_EPHEMERAL_MAX) {
+            net.ephemeral = NET_EPHEMERAL_BASE;
+        }
+        if (net_udp_port_in_use_except(candidate, socket) == 0) {
+            socket->local_port = candidate;
+            return candidate;
+        }
+    }
+
+    return 0;
 }
 
 int net_udp_sendto(struct net_udp_socket *socket, uint32_t ip, uint16_t port,
@@ -794,7 +930,9 @@ int net_udp_sendto(struct net_udp_socket *socket, uint32_t ip, uint16_t port,
         return -1;
     }
 
-    net_udp_ephemeral(socket);
+    if (net_udp_ephemeral(socket) == 0) {
+        return -1;
+    }
     total = (uint32_t)sizeof(struct net_udp_hdr) + length;
     memset(segment, 0, sizeof(struct net_udp_hdr));
     header->src_port = net_htons(socket->local_port);
@@ -1317,6 +1455,9 @@ static struct net_tcp_socket *net_tcp_find(uint32_t src_ip, uint32_t dst_ip,
             }
             continue;
         }
+        if (socket->state == NET_TCP_CLOSED) {
+            continue;
+        }
         if (socket->local_port == dst_port &&
             socket->remote_port == src_port &&
             socket->remote_ip == src_ip &&
@@ -1365,20 +1506,12 @@ static int net_tcp_rst_acceptable(const struct net_tcp_socket *socket,
         return ((flags & NET_TCP_ACK) != 0u) && ack == socket->iss + 1u;
     }
 
-    {
-        int32_t rcv_offset = (int32_t)(seq - socket->rcv_nxt);
-
-        if (rcv_offset >= 0 && (uint32_t)rcv_offset < NET_TCP_RX_MAX) {
-            return 1;
-        }
+    if (socket->rcv_wnd == 0u) {
+        return seq == socket->rcv_nxt;
     }
 
-    if ((int32_t)(seq - socket->snd_una) >= 0 &&
-        (int32_t)(seq - socket->snd_nxt) <= 0) {
-        return 1;
-    }
-
-    return 0;
+    return (int32_t)(seq - socket->rcv_nxt) >= 0 &&
+           (uint32_t)(seq - socket->rcv_nxt) < socket->rcv_wnd;
 }
 
 static int net_tcp_input(uint32_t src_ip, uint32_t dst_ip,
@@ -1611,15 +1744,16 @@ int net_tcp_send(struct net_tcp_socket *socket, const void *data,
     if (length > NET_TCP_TX_MAX) {
         return -1;
     }
+    if (length == 0u) {
+        return 0;
+    }
 
     {
         uint32_t in_flight = socket->snd_nxt - socket->snd_una;
 
-        if (length != 0u) {
-            if (socket->snd_wnd == 0u || in_flight >= socket->snd_wnd ||
-                length > (uint32_t)socket->snd_wnd - in_flight) {
-                return -1;
-            }
+        if (socket->snd_wnd == 0u || in_flight >= socket->snd_wnd ||
+            length > (uint32_t)socket->snd_wnd - in_flight) {
+            return -1;
         }
     }
 
@@ -1639,6 +1773,7 @@ int net_tcp_send(struct net_tcp_socket *socket, const void *data,
 int net_tcp_recv(struct net_tcp_socket *socket, void *buffer, uint32_t capacity)
 {
     uint32_t copied;
+    uint16_t previous_wnd;
 
     if (socket == 0 || socket->used == 0 || buffer == 0 || capacity == 0) {
         return -1;
@@ -1659,7 +1794,17 @@ int net_tcp_recv(struct net_tcp_socket *socket, void *buffer, uint32_t capacity)
         memmove(socket->rx, socket->rx + copied, socket->rx_len - copied);
     }
     socket->rx_len -= copied;
+    previous_wnd = socket->rcv_wnd;
     socket->rcv_wnd = (uint16_t)(NET_TCP_RX_MAX - socket->rx_len);
+
+    if (socket->rcv_wnd > previous_wnd &&
+        (socket->state == NET_TCP_ESTABLISHED ||
+         socket->state == NET_TCP_CLOSE_WAIT ||
+         socket->state == NET_TCP_FIN_WAIT_1 ||
+         socket->state == NET_TCP_FIN_WAIT_2)) {
+        net_tcp_emit(socket, NET_TCP_ACK, socket->snd_nxt, socket->rcv_nxt,
+                     0, 0);
+    }
 
     return (int)copied;
 }

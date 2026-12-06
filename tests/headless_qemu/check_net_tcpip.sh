@@ -41,6 +41,7 @@ require_marker 'RBOS_L5_NET_UDP_LOOPBACK_OK' 'UDP loopback send/receive failed'
 require_marker 'RBOS_L5_NET_TCP_LOOPBACK_OK' 'TCP loopback handshake/data/close failed'
 require_marker 'RBOS_L5_NET_POSITIVE_OK' 'positive-path network counters were not clean'
 require_marker 'RBOS_L5_NET_EDGE_OK' 'negative-path network hardening checks failed'
+require_marker 'RBOS_L5_NET_TIMERS_OK' 'TCP retransmission/timer hardening checks failed'
 require_marker 'RBOS_L5_NET_SELFTEST_ONLY' 'network stack scope marker missing'
 require_marker 'RBOS_L5_NET_SELFTEST_OK' 'TCP/IP self-test summary marker missing'
 require_marker 'RBOS_L5_NET_BOOT_OK' 'Layer 5 network boot marker missing'
@@ -58,6 +59,20 @@ if ! grep -qF 'RBOS_L5_NET_POSITIVE_OK IPERR=0 IPFRAG=0 IPFOREIGN=0 UDPDROP=0 TC
     cat "$LOG" >&2
     exit 1
 fi
+
+TIMERS="$(grep -F 'RBOS_L5_NET_TIMERS_OK' "$LOG" | tail -n 1)"
+for FIELD in RETX TIMEOUT RTO; do
+    if [[ ! "$TIMERS" =~ $FIELD=([0-9a-fA-F]+) ]]; then
+        echo "[FAIL] network timer marker is missing the $FIELD field" >&2
+        cat "$LOG" >&2
+        exit 1
+    fi
+    if [ "${BASH_REMATCH[1]}" = "0" ]; then
+        echo "[FAIL] network timer marker reports $FIELD=0" >&2
+        cat "$LOG" >&2
+        exit 1
+    fi
+done
 
 SUMMARY="$(grep -F 'RBOS_L5_NET_SELFTEST_OK' "$LOG" | tail -n 1)"
 for FIELD in ARP IP ICMP UDP TCP; do

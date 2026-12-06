@@ -275,6 +275,24 @@ static uint32_t st_build_tcp(uint8_t *frame, uint32_t src, uint32_t dst,
     return ST_L4_OFFSET + total;
 }
 
+static uint32_t st_tcp_with_window(uint8_t *frame, uint32_t src, uint32_t dst,
+                                   uint32_t length, uint16_t window)
+{
+    struct st_tcp_hdr *tcp = (struct st_tcp_hdr *)(frame + ST_L4_OFFSET);
+    uint16_t checksum;
+
+    tcp->window = st_htons(window);
+    tcp->checksum = 0;
+    checksum = st_l4_checksum(src, dst, ST_IP_TCP, frame + ST_L4_OFFSET,
+                              length - ST_L4_OFFSET);
+    if (checksum == 0u) {
+        checksum = 0xFFFFu;
+    }
+    tcp->checksum = st_htons(checksum);
+
+    return length;
+}
+
 static uint32_t st_build_icmp(uint8_t *frame, uint32_t src, uint32_t dst,
                               uint8_t type, const void *data, uint32_t length,
                               int good)
@@ -1001,6 +1019,16 @@ static int net_test_edge_arp(void)
         return -1;
     }
 
+    before = stats->arp_errors;
+    if (st_expect(net_input_frame(frame, total - 1u) != 0,
+                  "edge_arp_short") != 0) {
+        return -1;
+    }
+    if (st_expect(stats->arp_errors == before + 1u,
+                  "edge_arp_short_counter") != 0) {
+        return -1;
+    }
+
     return 0;
 }
 
@@ -1375,6 +1403,7 @@ static int net_test_edge_tcp_reset(void)
     uint32_t loopback = net_ipv4_addr(127, 0, 0, 1);
     uint32_t iss;
     uint32_t closed_rcv;
+    uint32_t saved_rcv;
     uint16_t client_port;
     uint32_t length;
 
@@ -1415,6 +1444,19 @@ static int net_test_edge_tcp_reset(void)
         st_expect(client->reset == 0, "edge_tcp_rst_far_flag") != 0) {
         return -1;
     }
+
+    saved_rcv = client->rcv_nxt;
+    client->rcv_nxt = client->snd_nxt + 5000u;
+    length = st_build_tcp(frame, loopback, loopback, 9303, client_port,
+                          client->snd_nxt, client->snd_nxt, ST_TCP_RST,
+                          0, 0, 1);
+    net_input_frame(frame, length);
+    if (st_expect(client->state == NET_TCP_ESTABLISHED,
+                  "edge_tcp_rst_snd_nxt_state") != 0 ||
+        st_expect(client->reset == 0, "edge_tcp_rst_snd_nxt_flag") != 0) {
+        return -1;
+    }
+    client->rcv_nxt = saved_rcv;
 
     length = st_build_tcp(frame, loopback, loopback, 9303, client_port,
                           client->rcv_nxt, client->snd_nxt, ST_TCP_RST,
@@ -1640,6 +1682,7 @@ static int net_test_edge_tcp_window(void)
 {
     static uint8_t payload[NET_TCP_RX_MAX];
     static uint8_t extra[64];
+    const struct net_stats *stats = net_get_stats();
     struct net_tcp_socket *client = net_tcp_socket_alloc();
     uint8_t frame[NET_FRAME_MAX];
     uint8_t buffer[NET_TCP_RX_MAX];
@@ -1648,6 +1691,7 @@ static int net_test_edge_tcp_window(void)
     uint32_t before_rcv;
     uint16_t client_port;
     uint32_t length;
+    uint64_t before_tx;
     int received;
 
     if (client == 0) {
@@ -1697,11 +1741,52 @@ static int net_test_edge_tcp_window(void)
         return -1;
     }
 
+    before_tx = stats->tcp_tx;
     received = net_tcp_recv(client, buffer, sizeof(buffer));
     if (st_expect(received == NET_TCP_RX_MAX, "edge_window_drain") != 0 ||
         st_expect(client->rx_len == 0, "edge_window_drained") != 0 ||
         st_expect(client->rcv_wnd == NET_TCP_RX_MAX,
-                  "edge_window_reopen") != 0) {
+                  "edge_window_reopen") != 0 ||
+        st_expect(stats->tcp_tx == before_tx + 1u,
+                  "edge_window_update_ack") != 0) {
+        return -1;
+    }
+
+    length = st_build_tcp(frame, loopback, loopback, 9305, client_port,
+                          client->rcv_nxt, client->snd_nxt, ST_TCP_ACK,
+                          extra, sizeof(extra), 1);
+    net_input_frame(frame, length);
+    if (st_expect(client->rx_len == sizeof(extra),
+                  "edge_window_after_drain_rx") != 0 ||
+        st_expect(client->rcv_nxt == before_rcv + sizeof(extra),
+                  "edge_window_after_drain_seq") != 0 ||
+        st_expect(client->rcv_wnd == NET_TCP_RX_MAX - sizeof(extra),
+                  "edge_window_after_drain_wnd") != 0) {
+        return -1;
+    }
+
+    length = st_build_tcp(frame, loopback, loopback, 9305, client_port,
+                          client->rcv_nxt, client->snd_nxt, ST_TCP_ACK,
+                          0, 0, 1);
+    st_tcp_with_window(frame, loopback, loopback, length, 0);
+    net_input_frame(frame, length);
+    before_rcv = client->snd_nxt;
+    if (st_expect(client->snd_wnd == 0, "edge_window_peer_zero") != 0 ||
+        st_expect(net_tcp_send(client, extra, 1u) == -1,
+                  "edge_window_peer_zero_send") != 0 ||
+        st_expect(client->snd_nxt == before_rcv,
+                  "edge_window_peer_zero_seq") != 0) {
+        return -1;
+    }
+
+    length = st_build_tcp(frame, loopback, loopback, 9305, client_port,
+                          client->rcv_nxt, client->snd_nxt, ST_TCP_ACK,
+                          0, 0, 1);
+    st_tcp_with_window(frame, loopback, loopback, length, 4);
+    net_input_frame(frame, length);
+    if (st_expect(client->snd_wnd == 4, "edge_window_peer_reopen") != 0 ||
+        st_expect(net_tcp_send(client, extra, 4u) == 4,
+                  "edge_window_peer_send") != 0) {
         return -1;
     }
 
@@ -1772,6 +1857,834 @@ static int net_test_edge_tcp_time_wait(void)
     return 0;
 }
 
+static int net_test_edge_udp_ephemeral(void)
+{
+    struct net_udp_socket *first = net_udp_socket_alloc();
+    struct net_udp_socket *second = net_udp_socket_alloc();
+    struct net_udp_socket *reserved = net_udp_socket_alloc();
+    static const char payload[] = "rbos-ephemeral";
+    uint32_t loopback = net_ipv4_addr(127, 0, 0, 1);
+    uint16_t first_port;
+    uint16_t reserved_port;
+    uint16_t second_port;
+
+    if (first == 0 || second == 0 || reserved == 0) {
+        return net_selftest_fail("edge_udp_eph_alloc");
+    }
+
+    if (st_expect(net_udp_sendto(first, loopback, 9550, payload,
+                                 sizeof(payload) - 1u) ==
+                  (int)(sizeof(payload) - 1u),
+                  "edge_udp_eph_first") != 0) {
+        return -1;
+    }
+    first_port = first->local_port;
+    if (st_expect(first_port >= 40000u && first_port <= 60999u,
+                  "edge_udp_eph_range") != 0) {
+        return -1;
+    }
+
+    reserved_port = (uint16_t)(first_port + 1u);
+    if (reserved_port > 60999u) {
+        reserved_port = 40000u;
+    }
+    if (st_expect(net_udp_bind(reserved, reserved_port) == 0,
+                  "edge_udp_eph_reserve") != 0) {
+        return -1;
+    }
+
+    if (st_expect(net_udp_sendto(second, loopback, 9551, payload,
+                                 sizeof(payload) - 1u) ==
+                  (int)(sizeof(payload) - 1u),
+                  "edge_udp_eph_second") != 0) {
+        return -1;
+    }
+    second_port = second->local_port;
+    if (st_expect(second_port != 0 && second_port != first_port &&
+                  second_port != reserved_port,
+                  "edge_udp_eph_unique") != 0 ||
+        st_expect(second->local_port != reserved->local_port,
+                  "edge_udp_eph_no_collision") != 0) {
+        return -1;
+    }
+
+    if (st_expect(net_udp_sendto(first, loopback, 0, payload,
+                                 sizeof(payload) - 1u) == -1,
+                  "edge_udp_eph_bad_dst") != 0 ||
+        st_expect(net_udp_sendto(first, loopback, 9552, 0,
+                                 sizeof(payload) - 1u) == -1,
+                  "edge_udp_eph_null_data") != 0) {
+        return -1;
+    }
+
+    net_udp_socket_free(reserved);
+    net_udp_socket_free(second);
+    net_udp_socket_free(first);
+
+    return 0;
+}
+
+static int net_test_edge_tcp_closed_reuse(void)
+{
+    struct net_tcp_socket *listener = net_tcp_socket_alloc();
+    struct net_tcp_socket *stale;
+    struct net_tcp_socket *fresh;
+    struct net_tcp_socket *accepted;
+    uint8_t frame[NET_FRAME_MAX];
+    uint32_t loopback = net_ipv4_addr(127, 0, 0, 1);
+    uint32_t length;
+
+    if (listener == 0) {
+        return net_selftest_fail("edge_tcp_reuse_alloc");
+    }
+    if (net_tcp_listen(listener, 9350) != 0) {
+        return net_selftest_fail("edge_tcp_reuse_listen");
+    }
+
+    length = st_build_tcp(frame, loopback, loopback, 41100, 9350,
+                          7100, 0, ST_TCP_SYN, 0, 0, 1);
+    net_input_frame(frame, length);
+    stale = listener->pending_head;
+    if (st_expect(stale != 0 && stale->state == NET_TCP_SYN_RECEIVED,
+                  "edge_tcp_reuse_stale_child") != 0) {
+        return -1;
+    }
+
+    length = st_build_tcp(frame, loopback, loopback, 41100, 9350,
+                          stale->rcv_nxt, stale->snd_nxt, ST_TCP_RST,
+                          0, 0, 1);
+    net_input_frame(frame, length);
+    if (st_expect(stale->state == NET_TCP_CLOSED,
+                  "edge_tcp_reuse_reset") != 0) {
+        return -1;
+    }
+
+    length = st_build_tcp(frame, loopback, loopback, 41100, 9350,
+                          7200, 0, ST_TCP_SYN, 0, 0, 1);
+    net_input_frame(frame, length);
+    fresh = listener->pending_head;
+    if (st_expect(fresh != 0 && fresh != stale,
+                  "edge_tcp_reuse_new_child") != 0 ||
+        st_expect(fresh->state == NET_TCP_SYN_RECEIVED,
+                  "edge_tcp_reuse_new_state") != 0) {
+        return -1;
+    }
+
+    length = st_build_tcp(frame, loopback, loopback, 41100, 9350,
+                          7201, fresh->iss + 1u, ST_TCP_ACK, 0, 0, 1);
+    net_input_frame(frame, length);
+    if (st_expect(fresh->state == NET_TCP_ESTABLISHED,
+                  "edge_tcp_reuse_established") != 0) {
+        return -1;
+    }
+
+    accepted = net_tcp_accept(listener);
+    if (st_expect(accepted == fresh, "edge_tcp_reuse_accept") != 0) {
+        return -1;
+    }
+
+    net_poll();
+    net_tcp_socket_free(accepted);
+    net_tcp_socket_free(listener);
+
+    return 0;
+}
+
+static int net_test_edge_tcp_send(void)
+{
+    struct net_tcp_socket *socket = net_tcp_socket_alloc();
+    uint8_t data[NET_TCP_TX_MAX + 1u];
+    uint32_t loopback = net_ipv4_addr(127, 0, 0, 1);
+
+    if (socket == 0) {
+        return net_selftest_fail("edge_tcp_send_alloc");
+    }
+    memset(data, 0x5A, sizeof(data));
+
+    socket->state = NET_TCP_ESTABLISHED;
+    socket->local_ip = loopback;
+    socket->remote_ip = loopback;
+    socket->local_port = 9450;
+    socket->remote_port = 9451;
+    socket->iss = 1000u;
+    socket->snd_nxt = 1000u;
+    socket->snd_una = 1000u;
+    socket->rcv_nxt = 2000u;
+    socket->snd_wnd = 0;
+
+    if (st_expect(net_tcp_send(socket, 0, 0u) == 0,
+                  "edge_tcp_send_zero_length") != 0 ||
+        st_expect(socket->retx_count == 0u,
+                  "edge_tcp_send_zero_length_retx") != 0 ||
+        st_expect(socket->retx_deadline == 0u,
+                  "edge_tcp_send_zero_length_deadline") != 0 ||
+        st_expect(socket->snd_nxt == 1000u,
+                  "edge_tcp_send_zero_length_seq") != 0) {
+        return -1;
+    }
+
+    if (st_expect(net_tcp_send(socket, data, 1u) == -1,
+                  "edge_tcp_send_zero_window") != 0) {
+        return -1;
+    }
+
+    socket->snd_wnd = 4u;
+    if (st_expect(net_tcp_send(socket, data, 5u) == -1,
+                  "edge_tcp_send_partial_window") != 0 ||
+        st_expect(net_tcp_send(socket, data, 4u) == 4,
+                  "edge_tcp_send_window_fit") != 0) {
+        return -1;
+    }
+    if (st_expect(net_tcp_send(socket, data, 1u) == -1,
+                  "edge_tcp_send_window_full") != 0) {
+        return -1;
+    }
+
+    socket->snd_nxt = 1000u;
+    socket->snd_una = 1000u;
+    socket->snd_wnd = NET_TCP_RX_MAX;
+    if (st_expect(net_tcp_send(socket, data, NET_TCP_TX_MAX + 1u) == -1,
+                  "edge_tcp_send_oversize") != 0 ||
+        st_expect(net_tcp_send(socket, 0, 1u) == -1,
+                  "edge_tcp_send_null_data") != 0) {
+        return -1;
+    }
+
+    socket->state = NET_TCP_LISTEN;
+    if (st_expect(net_tcp_send(socket, data, 1u) == -1,
+                  "edge_tcp_send_listen") != 0) {
+        return -1;
+    }
+    socket->state = NET_TCP_CLOSED;
+    if (st_expect(net_tcp_send(socket, data, 1u) == -1,
+                  "edge_tcp_send_closed") != 0) {
+        return -1;
+    }
+
+    socket->state = NET_TCP_ESTABLISHED;
+    if (st_expect(net_tcp_send(socket, data, 4u) == 4,
+                  "edge_tcp_send_ok") != 0) {
+        return -1;
+    }
+
+    net_tcp_socket_free(socket);
+
+    return 0;
+}
+
+static int net_test_edge_tcp_recv(void)
+{
+    struct net_tcp_socket *socket = net_tcp_socket_alloc();
+    static uint8_t buffer[NET_TCP_RX_MAX];
+    static uint8_t expected[NET_TCP_RX_MAX];
+    int received;
+
+    if (socket == 0) {
+        return net_selftest_fail("edge_tcp_recv_alloc");
+    }
+
+    for (uint32_t index = 0; index < NET_TCP_RX_MAX; ++index) {
+        expected[index] = (uint8_t)(index & 0xFFu);
+        socket->rx[index] = expected[index];
+    }
+    socket->rx_len = NET_TCP_RX_MAX;
+    socket->rcv_wnd = 0;
+
+    received = net_tcp_recv(socket, buffer, 100u);
+    if (st_expect(received == 100, "edge_tcp_recv_partial") != 0 ||
+        st_expect(memcmp(buffer, expected, 100u) == 0,
+                  "edge_tcp_recv_data") != 0 ||
+        st_expect(socket->rx_len == NET_TCP_RX_MAX - 100u,
+                  "edge_tcp_recv_remaining") != 0 ||
+        st_expect(socket->rx[0] == expected[100],
+                  "edge_tcp_recv_memmove") != 0 ||
+        st_expect(socket->rcv_wnd == 100u,
+                  "edge_tcp_recv_reopen") != 0) {
+        return -1;
+    }
+
+    received = net_tcp_recv(socket, buffer, sizeof(buffer));
+    if (st_expect(received == NET_TCP_RX_MAX - 100,
+                  "edge_tcp_recv_drain") != 0 ||
+        st_expect(socket->rx_len == 0, "edge_tcp_recv_drained") != 0 ||
+        st_expect(socket->rcv_wnd == NET_TCP_RX_MAX,
+                  "edge_tcp_recv_full_window") != 0) {
+        return -1;
+    }
+
+    if (st_expect(net_tcp_recv(socket, buffer, sizeof(buffer)) == 0,
+                  "edge_tcp_recv_empty") != 0 ||
+        st_expect(net_tcp_recv(socket, 0, sizeof(buffer)) == -1,
+                  "edge_tcp_recv_null") != 0 ||
+        st_expect(net_tcp_recv(socket, buffer, 0) == -1,
+                  "edge_tcp_recv_zero_capacity") != 0) {
+        return -1;
+    }
+
+    socket->rx_len = 1u;
+    socket->reset = 1;
+    if (st_expect(net_tcp_recv(socket, buffer, sizeof(buffer)) == -1,
+                  "edge_tcp_recv_reset") != 0) {
+        return -1;
+    }
+
+    socket->reset = 0;
+    net_tcp_socket_free(socket);
+
+    return 0;
+}
+
+static int net_test_edge_malformed(void)
+{
+    static const uint8_t payload[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    const struct net_stats *stats = net_get_stats();
+    struct net_udp_socket *receiver = net_udp_socket_alloc();
+    uint8_t frame[NET_FRAME_MAX];
+    uint8_t buffer[NET_UDP_DGRAM_MAX];
+    uint32_t loopback = net_ipv4_addr(127, 0, 0, 1);
+    uint32_t length;
+    uint64_t before;
+    int received;
+
+    if (receiver == 0) {
+        return net_selftest_fail("edge_malformed_alloc");
+    }
+    if (net_udp_bind(receiver, 9451) != 0) {
+        return net_selftest_fail("edge_malformed_bind");
+    }
+
+    length = st_build_udp(frame, loopback, loopback, 9460, 9451,
+                          payload, sizeof(payload), 1);
+    ((struct st_ip_hdr *)(frame + ST_IP_OFFSET))->version_ihl = 0x4Fu;
+    before = stats->ip_malformed;
+    if (st_expect(net_input_frame(frame, length) != 0,
+                  "edge_ip_ihl_over_length") != 0 ||
+        st_expect(stats->ip_malformed == before + 1u,
+                  "edge_ip_ihl_over_length_counter") != 0) {
+        return -1;
+    }
+
+    length = st_build_udp(frame, loopback, loopback, 9460, 9451,
+                          payload, sizeof(payload), 1);
+    ((struct st_ip_hdr *)(frame + ST_IP_OFFSET))->total_len =
+        st_htons((uint16_t)(length - ST_IP_OFFSET + 1u));
+    before = stats->ip_malformed;
+    if (st_expect(net_input_frame(frame, length) != 0,
+                  "edge_ip_total_over_length") != 0 ||
+        st_expect(stats->ip_malformed == before + 1u,
+                  "edge_ip_total_over_length_counter") != 0) {
+        return -1;
+    }
+
+    length = st_build_tcp(frame, loopback, loopback, 9460, 9451,
+                          1, 0, ST_TCP_ACK, 0, 0, 1);
+    ((struct st_tcp_hdr *)(frame + ST_L4_OFFSET))->data_offset = 0x60u;
+    before = stats->tcp_errors;
+    if (st_expect(net_input_frame(frame, length) != 0,
+                  "edge_tcp_offset_over_length") != 0 ||
+        st_expect(stats->tcp_errors == before + 1u,
+                  "edge_tcp_offset_over_length_counter") != 0) {
+        return -1;
+    }
+
+    length = st_build_udp(frame, loopback, loopback, 9460, 9452,
+                          payload, sizeof(payload), 1);
+    before = stats->udp_dropped;
+    if (st_expect(net_input_frame(frame, length) != 0,
+                  "edge_udp_unbound") != 0 ||
+        st_expect(stats->udp_dropped == before + 1u,
+                  "edge_udp_unbound_counter") != 0) {
+        return -1;
+    }
+
+    length = st_build_tcp(frame, loopback, loopback, 9460, 9452,
+                          1, 0, ST_TCP_ACK, 0, 0, 1);
+    before = stats->tcp_rx;
+    if (st_expect(net_input_frame(frame, length) != 0,
+                  "edge_tcp_unbound") != 0 ||
+        st_expect(stats->tcp_rx == before + 1u,
+                  "edge_tcp_unbound_counter") != 0) {
+        return -1;
+    }
+
+    length = st_build_udp(frame, loopback, loopback, 9460, 9451,
+                          payload, sizeof(payload), 1);
+    st_finish_ipv4(frame, ST_IP_UDP, loopback, loopback,
+                   length - ST_L4_OFFSET, 0x4000u);
+    if (st_expect(net_input_frame(frame, length) == 0,
+                  "edge_ip_df_accept") != 0) {
+        return -1;
+    }
+    received = net_udp_recvfrom(receiver, buffer, sizeof(buffer), 0, 0);
+    if (st_expect(received == (int)sizeof(payload),
+                  "edge_ip_df_recv") != 0 ||
+        st_expect(memcmp(buffer, payload, sizeof(payload)) == 0,
+                  "edge_ip_df_data") != 0) {
+        return -1;
+    }
+
+    net_udp_socket_free(receiver);
+
+    return 0;
+}
+
+static int net_test_edge_arp_pending(void)
+{
+    static const uint8_t reply_mac[NET_MAC_LEN] = {
+        0x02, 0x52, 0x42, 0x4F, 0x11, 0x22
+    };
+    static const uint8_t tcp_reply_mac[NET_MAC_LEN] = {
+        0x02, 0x52, 0x42, 0x4F, 0x33, 0x44
+    };
+    static const char payload[] = "rbos-arp-pending";
+    const struct net_stats *stats = net_get_stats();
+    struct net_udp_socket *udp = net_udp_socket_alloc();
+    struct net_tcp_socket *tcp = net_tcp_socket_alloc();
+    uint32_t udp_dst = net_ipv4_addr(10, 0, 2, 77);
+    uint32_t tcp_dst = net_ipv4_addr(10, 0, 2, 88);
+    uint8_t frame[NET_FRAME_MAX];
+    uint8_t found[NET_MAC_LEN];
+    struct st_eth_hdr *eth = (struct st_eth_hdr *)frame;
+    struct st_arp_hdr *arp =
+        (struct st_arp_hdr *)(frame + sizeof(struct st_eth_hdr));
+    uint32_t total = (uint32_t)(sizeof(struct st_eth_hdr) +
+                                sizeof(struct st_arp_hdr));
+    uint64_t before_deferred;
+    uint64_t before_flushed;
+    uint64_t before_tx;
+    uint64_t before_retx;
+    int result;
+
+    if (udp == 0 || tcp == 0) {
+        return net_selftest_fail("edge_arp_pending_alloc");
+    }
+
+    net_arp_pending_expire(~(uint64_t)0);
+    before_deferred = stats->ip_arp_deferred;
+    result = net_udp_sendto(udp, udp_dst, 9, payload, sizeof(payload) - 1u);
+    if (st_expect(result == (int)(sizeof(payload) - 1u),
+                  "edge_arp_pending_queue_accept") != 0 ||
+        st_expect(stats->ip_arp_deferred == before_deferred + 1u,
+                  "edge_arp_pending_queue_count") != 0 ||
+        st_expect(net_arp_lookup(udp_dst, found) != 0,
+                  "edge_arp_pending_uncached") != 0) {
+        return -1;
+    }
+
+    before_flushed = stats->ip_arp_flushed;
+    memset(frame, 0, sizeof(frame));
+    memcpy(eth->dst, net_mac(), NET_MAC_LEN);
+    memcpy(eth->src, reply_mac, NET_MAC_LEN);
+    eth->type = st_htons(0x0806u);
+    arp->htype = st_htons(1u);
+    arp->ptype = st_htons(ST_ETH_IPV4);
+    arp->hlen = NET_MAC_LEN;
+    arp->plen = NET_IPV4_LEN;
+    arp->op = st_htons(2u);
+    memcpy(arp->sha, reply_mac, NET_MAC_LEN);
+    arp->spa = udp_dst;
+    memcpy(arp->tha, net_mac(), NET_MAC_LEN);
+    arp->tpa = net_local_ip();
+    if (st_expect(net_input_frame(frame, total) == 0,
+                  "edge_arp_pending_reply") != 0 ||
+        st_expect(net_arp_lookup(udp_dst, found) == 0 &&
+                  memcmp(found, reply_mac, NET_MAC_LEN) == 0,
+                  "edge_arp_pending_cache") != 0 ||
+        st_expect(stats->ip_arp_flushed == before_flushed + 1u,
+                  "edge_arp_pending_flush") != 0) {
+        return -1;
+    }
+
+    net_poll();
+    before_tx = stats->ip_tx;
+    result = net_udp_sendto(udp, udp_dst, 9, payload, sizeof(payload) - 1u);
+    if (st_expect(result == (int)(sizeof(payload) - 1u),
+                  "edge_arp_pending_resend") != 0 ||
+        st_expect(stats->ip_tx == before_tx + 1u,
+                  "edge_arp_pending_direct") != 0) {
+        return -1;
+    }
+
+    before_deferred = stats->ip_arp_deferred;
+    if (st_expect(net_tcp_connect(tcp, tcp_dst, 9) == 0,
+                  "edge_arp_pending_tcp_connect") != 0 ||
+        st_expect(tcp->state == NET_TCP_SYN_SENT,
+                  "edge_arp_pending_tcp_state") != 0 ||
+        st_expect(tcp->retx_count != 0u,
+                  "edge_arp_pending_tcp_retx") != 0 ||
+        st_expect(stats->ip_arp_deferred == before_deferred + 1u,
+                  "edge_arp_pending_tcp_deferred") != 0) {
+        return -1;
+    }
+
+    before_flushed = stats->ip_arp_flushed;
+    memset(frame, 0, sizeof(frame));
+    memcpy(eth->dst, net_mac(), NET_MAC_LEN);
+    memcpy(eth->src, tcp_reply_mac, NET_MAC_LEN);
+    eth->type = st_htons(0x0806u);
+    arp->htype = st_htons(1u);
+    arp->ptype = st_htons(ST_ETH_IPV4);
+    arp->hlen = NET_MAC_LEN;
+    arp->plen = NET_IPV4_LEN;
+    arp->op = st_htons(2u);
+    memcpy(arp->sha, tcp_reply_mac, NET_MAC_LEN);
+    arp->spa = tcp_dst;
+    memcpy(arp->tha, net_mac(), NET_MAC_LEN);
+    arp->tpa = net_local_ip();
+    if (st_expect(net_input_frame(frame, total) == 0,
+                  "edge_arp_pending_tcp_reply") != 0 ||
+        st_expect(net_arp_lookup(tcp_dst, found) == 0 &&
+                  memcmp(found, tcp_reply_mac, NET_MAC_LEN) == 0,
+                  "edge_arp_pending_tcp_cache") != 0 ||
+        st_expect(stats->ip_arp_flushed == before_flushed + 1u,
+                  "edge_arp_pending_tcp_flush") != 0) {
+        return -1;
+    }
+
+    before_retx = stats->tcp_retransmits;
+    tcp->retx_deadline = 0;
+    net_poll();
+    if (st_expect(stats->tcp_retransmits == before_retx + 1u,
+                  "edge_arp_pending_tcp_retx_after_arp") != 0 ||
+        st_expect(tcp->state == NET_TCP_SYN_SENT,
+                  "edge_arp_pending_tcp_alive") != 0) {
+        return -1;
+    }
+
+    net_tcp_socket_free(tcp);
+    net_udp_socket_free(udp);
+
+    return 0;
+}
+
+static int net_test_edge_arp_pending_lifecycle(void)
+{
+    static const char payload[] = "rbos-arp-life";
+    static const char payload2[] = "rbos-arp-life-2";
+    static const uint8_t reply_mac[NET_MAC_LEN] = {
+        0x02, 0x52, 0x42, 0x4F, 0x66, 0x77
+    };
+    const struct net_stats *stats = net_get_stats();
+    struct net_udp_socket *socket = net_udp_socket_alloc();
+    uint32_t base_dst = net_ipv4_addr(10, 0, 2, 60);
+    uint32_t overflow_dst = net_ipv4_addr(10, 0, 2, 64);
+    uint32_t distinct_dst = net_ipv4_addr(10, 0, 2, 65);
+    uint8_t frame[NET_FRAME_MAX];
+    uint8_t found[NET_MAC_LEN];
+    struct st_eth_hdr *eth = (struct st_eth_hdr *)frame;
+    struct st_arp_hdr *arp =
+        (struct st_arp_hdr *)(frame + sizeof(struct st_eth_hdr));
+    uint32_t total = (uint32_t)(sizeof(struct st_eth_hdr) +
+                                sizeof(struct st_arp_hdr));
+    uint64_t before_dropped;
+    uint64_t before_deferred;
+    uint64_t before_flushed;
+    uint32_t index;
+
+    if (socket == 0) {
+        return net_selftest_fail("edge_arp_life_alloc");
+    }
+
+    net_arp_pending_expire(~(uint64_t)0);
+    before_dropped = stats->ip_arp_dropped;
+    before_deferred = stats->ip_arp_deferred;
+
+    if (st_expect(net_udp_sendto(socket, base_dst, 9, payload,
+                                 sizeof(payload) - 1u) ==
+                  (int)(sizeof(payload) - 1u),
+                  "edge_arp_life_same_dst_first") != 0 ||
+        st_expect(net_udp_sendto(socket, base_dst, 9, payload2,
+                                 sizeof(payload2) - 1u) ==
+                  (int)(sizeof(payload2) - 1u),
+                  "edge_arp_life_same_dst_second") != 0 ||
+        st_expect(net_arp_pending_count() == 2u,
+                  "edge_arp_life_same_dst_count") != 0 ||
+        st_expect(stats->ip_arp_deferred == before_deferred + 2u,
+                  "edge_arp_life_same_dst_deferred") != 0 ||
+        st_expect(stats->ip_arp_dropped == before_dropped,
+                  "edge_arp_life_same_dst_drop") != 0) {
+        return -1;
+    }
+
+    for (index = 1; index <= 2u; ++index) {
+        uint32_t dst = net_ipv4_addr(10, 0, 2, (uint8_t)(60u + index));
+
+        if (net_udp_sendto(socket, dst, 9, payload,
+                           sizeof(payload) - 1u) !=
+            (int)(sizeof(payload) - 1u)) {
+            return net_selftest_fail("edge_arp_life_fill_send");
+        }
+    }
+    if (st_expect(net_arp_pending_count() == 4u,
+                  "edge_arp_life_queue_full") != 0 ||
+        st_expect(stats->ip_arp_dropped == before_dropped,
+                  "edge_arp_life_fill_drop") != 0) {
+        return -1;
+    }
+
+    if (st_expect(net_udp_sendto(socket, overflow_dst, 9, payload,
+                                 sizeof(payload) - 1u) == -1,
+                  "edge_arp_life_overflow") != 0 ||
+        st_expect(net_arp_pending_count() == 4u,
+                  "edge_arp_life_overflow_count") != 0 ||
+        st_expect(stats->ip_arp_dropped == before_dropped + 1u,
+                  "edge_arp_life_overflow_drop") != 0) {
+        return -1;
+    }
+
+    net_arp_pending_expire(~(uint64_t)0);
+    if (st_expect(net_arp_pending_count() == 0u,
+                  "edge_arp_life_expire_count") != 0 ||
+        st_expect(stats->ip_arp_dropped == before_dropped + 5u,
+                  "edge_arp_life_expire_drop") != 0) {
+        return -1;
+    }
+
+    if (st_expect(net_udp_sendto(socket, overflow_dst, 9, payload,
+                                 sizeof(payload) - 1u) ==
+                  (int)(sizeof(payload) - 1u),
+                  "edge_arp_life_recover_send") != 0 ||
+        st_expect(net_arp_pending_count() == 1u,
+                  "edge_arp_life_recover_count") != 0 ||
+        st_expect(stats->ip_arp_dropped == before_dropped + 5u,
+                  "edge_arp_life_recover_drop") != 0) {
+        return -1;
+    }
+
+    net_arp_pending_expire(~(uint64_t)0);
+    before_flushed = stats->ip_arp_flushed;
+    if (st_expect(net_udp_sendto(socket, distinct_dst, 9, payload,
+                                 sizeof(payload) - 1u) ==
+                  (int)(sizeof(payload) - 1u),
+                  "edge_arp_life_distinct_first") != 0 ||
+        st_expect(net_udp_sendto(socket, distinct_dst, 9, payload2,
+                                 sizeof(payload2) - 1u) ==
+                  (int)(sizeof(payload2) - 1u),
+                  "edge_arp_life_distinct_second") != 0 ||
+        st_expect(net_arp_pending_count() == 2u,
+                  "edge_arp_life_distinct_count") != 0 ||
+        st_expect(stats->ip_arp_dropped == before_dropped + 6u,
+                  "edge_arp_life_distinct_drop") != 0) {
+        return -1;
+    }
+
+    memset(frame, 0, sizeof(frame));
+    memcpy(eth->dst, net_mac(), NET_MAC_LEN);
+    memcpy(eth->src, reply_mac, NET_MAC_LEN);
+    eth->type = st_htons(0x0806u);
+    arp->htype = st_htons(1u);
+    arp->ptype = st_htons(ST_ETH_IPV4);
+    arp->hlen = NET_MAC_LEN;
+    arp->plen = NET_IPV4_LEN;
+    arp->op = st_htons(2u);
+    memcpy(arp->sha, reply_mac, NET_MAC_LEN);
+    arp->spa = distinct_dst;
+    memcpy(arp->tha, net_mac(), NET_MAC_LEN);
+    arp->tpa = net_local_ip();
+    if (st_expect(net_input_frame(frame, total) == 0,
+                  "edge_arp_life_distinct_reply") != 0 ||
+        st_expect(net_arp_lookup(distinct_dst, found) == 0 &&
+                  memcmp(found, reply_mac, NET_MAC_LEN) == 0,
+                  "edge_arp_life_distinct_cache") != 0 ||
+        st_expect(stats->ip_arp_flushed == before_flushed + 2u,
+                  "edge_arp_life_distinct_flush") != 0 ||
+        st_expect(net_arp_pending_count() == 0u,
+                  "edge_arp_life_distinct_drained") != 0) {
+        return -1;
+    }
+
+    net_udp_socket_free(socket);
+
+    return 0;
+}
+
+static int net_test_edge_gateway_route(void)
+{
+    static const uint8_t gateway_mac[NET_MAC_LEN] = {
+        0x02, 0x52, 0x42, 0x4F, 0x55, 0x66
+    };
+    static const char payload[] = "rbos-gw-route";
+    const struct net_stats *stats = net_get_stats();
+    struct net_udp_socket *socket = net_udp_socket_alloc();
+    uint32_t gateway = net_gateway_ip();
+    uint32_t offlink = net_ipv4_addr(203, 0, 113, 9);
+    uint8_t frame[NET_FRAME_MAX];
+    uint8_t found[NET_MAC_LEN];
+    uint8_t filling_mac[NET_MAC_LEN] = {
+        0x02, 0x00, 0x00, 0x77, 0x00, 0x00
+    };
+    struct st_eth_hdr *eth = (struct st_eth_hdr *)frame;
+    struct st_arp_hdr *arp =
+        (struct st_arp_hdr *)(frame + sizeof(struct st_eth_hdr));
+    uint32_t total = (uint32_t)(sizeof(struct st_eth_hdr) +
+                                sizeof(struct st_arp_hdr));
+    uint64_t before_deferred;
+    uint64_t before_flushed;
+    uint64_t before_tx;
+
+    if (socket == 0) {
+        return net_selftest_fail("edge_gw_alloc");
+    }
+
+    for (uint32_t index = 0; index < NET_ARP_ENTRIES * 2u; ++index) {
+        filling_mac[NET_MAC_LEN - 1u] = (uint8_t)index;
+        if (net_arp_add(net_ipv4_addr(172, 16, 0, (uint8_t)(index + 1u)),
+                        filling_mac) != 0) {
+            return net_selftest_fail("edge_gw_fill");
+        }
+    }
+    if (st_expect(net_arp_lookup(gateway, found) != 0,
+                  "edge_gw_evicted") != 0) {
+        return -1;
+    }
+
+    net_arp_pending_expire(~(uint64_t)0);
+    before_deferred = stats->ip_arp_deferred;
+    if (st_expect(net_udp_sendto(socket, offlink, 9, payload,
+                                 sizeof(payload) - 1u) ==
+                  (int)(sizeof(payload) - 1u),
+                  "edge_gw_send") != 0 ||
+        st_expect(net_arp_pending_count() == 1u,
+                  "edge_gw_pending") != 0 ||
+        st_expect(stats->ip_arp_deferred == before_deferred + 1u,
+                  "edge_gw_deferred") != 0 ||
+        st_expect(net_arp_lookup(gateway, found) != 0,
+                  "edge_gw_unresolved") != 0 ||
+        st_expect(net_arp_lookup(offlink, found) != 0,
+                  "edge_gw_not_direct") != 0) {
+        return -1;
+    }
+
+    before_flushed = stats->ip_arp_flushed;
+    memset(frame, 0, sizeof(frame));
+    memcpy(eth->dst, net_mac(), NET_MAC_LEN);
+    memcpy(eth->src, gateway_mac, NET_MAC_LEN);
+    eth->type = st_htons(0x0806u);
+    arp->htype = st_htons(1u);
+    arp->ptype = st_htons(ST_ETH_IPV4);
+    arp->hlen = NET_MAC_LEN;
+    arp->plen = NET_IPV4_LEN;
+    arp->op = st_htons(2u);
+    memcpy(arp->sha, gateway_mac, NET_MAC_LEN);
+    arp->spa = gateway;
+    memcpy(arp->tha, net_mac(), NET_MAC_LEN);
+    arp->tpa = net_local_ip();
+    if (st_expect(net_input_frame(frame, total) == 0,
+                  "edge_gw_reply") != 0 ||
+        st_expect(net_arp_lookup(gateway, found) == 0 &&
+                  memcmp(found, gateway_mac, NET_MAC_LEN) == 0,
+                  "edge_gw_cache") != 0 ||
+        st_expect(stats->ip_arp_flushed == before_flushed + 1u,
+                  "edge_gw_flush") != 0 ||
+        st_expect(net_arp_pending_count() == 0u,
+                  "edge_gw_flushed_count") != 0) {
+        return -1;
+    }
+
+    net_poll();
+    before_tx = stats->ip_tx;
+    if (st_expect(net_udp_sendto(socket, offlink, 9, payload,
+                                 sizeof(payload) - 1u) ==
+                  (int)(sizeof(payload) - 1u),
+                  "edge_gw_direct_send") != 0 ||
+        st_expect(stats->ip_tx == before_tx + 1u,
+                  "edge_gw_direct_tx") != 0) {
+        return -1;
+    }
+
+    net_udp_socket_free(socket);
+
+    return 0;
+}
+
+static int net_test_edge_tcp_timers(void)
+{
+    const struct net_stats *stats = net_get_stats();
+    struct net_tcp_socket *socket = net_tcp_socket_alloc();
+    uint32_t loopback = net_ipv4_addr(127, 0, 0, 1);
+    uint64_t retx_before;
+    uint32_t max_rto = 0;
+    uint32_t timeouts = 0;
+
+    if (socket == 0) {
+        return net_selftest_fail("edge_tcp_timers_alloc");
+    }
+
+    retx_before = stats->tcp_retransmits;
+    if (net_tcp_connect(socket, loopback, 9351) != 0) {
+        return net_selftest_fail("edge_tcp_timers_connect");
+    }
+    for (uint32_t attempt = 0; attempt < 9u; ++attempt) {
+        socket->retx_deadline = 0;
+        net_poll();
+        if (socket->retx_rto > max_rto) {
+            max_rto = socket->retx_rto;
+        }
+    }
+    if (st_expect(socket->state == NET_TCP_CLOSED,
+                  "edge_tcp_timers_retx_closed") != 0 ||
+        st_expect(socket->reset != 0,
+                  "edge_tcp_timers_retx_reset") != 0 ||
+        st_expect(stats->tcp_retransmits == retx_before + 8u,
+                  "edge_tcp_timers_retx_count") != 0 ||
+        st_expect(max_rto == 100u, "edge_tcp_timers_rto_max") != 0) {
+        return -1;
+    }
+    net_tcp_socket_free(socket);
+
+    socket = net_tcp_socket_alloc();
+    if (socket == 0) {
+        return net_selftest_fail("edge_tcp_timers_time_wait_alloc");
+    }
+    socket->state = NET_TCP_TIME_WAIT;
+    socket->time_wait_deadline = 0;
+    net_poll();
+    if (st_expect(socket->used == 0, "edge_tcp_timers_time_wait_free") != 0) {
+        return -1;
+    }
+    timeouts++;
+
+    socket = net_tcp_socket_alloc();
+    if (socket == 0) {
+        return net_selftest_fail("edge_tcp_timers_close_alloc");
+    }
+    {
+        static const enum net_tcp_state closing[] = {
+            NET_TCP_FIN_WAIT_2, NET_TCP_CLOSING, NET_TCP_LAST_ACK
+        };
+        uint64_t now = irq_timer_ticks();
+
+        for (uint32_t index = 0;
+             index < (uint32_t)(sizeof(closing) / sizeof(closing[0]));
+             ++index) {
+            socket->used = 1;
+            socket->state = closing[index];
+            socket->close_deadline = (now == 0u) ? 1u : now;
+            socket->retx_count = 0;
+            socket->retx_deadline = 0;
+            net_poll();
+            if (st_expect(socket->state == NET_TCP_CLOSED,
+                          "edge_tcp_timers_close_state") != 0 ||
+                st_expect(socket->close_deadline == 0,
+                          "edge_tcp_timers_close_deadline") != 0) {
+                return -1;
+            }
+            timeouts++;
+        }
+    }
+    net_tcp_socket_free(socket);
+
+    serial_puts("RBOS_L5_NET_TIMERS_OK RETX=");
+    serial_write_hex(stats->tcp_retransmits);
+    serial_puts(" TIMEOUT=");
+    serial_write_hex(timeouts);
+    serial_puts(" RTO=");
+    serial_write_hex(max_rto);
+    serial_puts("\n");
+
+    return 0;
+}
+
 static int net_test_edge(void)
 {
     const struct net_stats *stats = net_get_stats();
@@ -1780,6 +2693,7 @@ static int net_test_edge(void)
         net_test_edge_arp() != 0 ||
         net_test_edge_sockets() != 0 ||
         net_test_edge_udp() != 0 ||
+        net_test_edge_udp_ephemeral() != 0 ||
         net_test_edge_ports() != 0 ||
         net_test_edge_tcp_rebind() != 0 ||
         net_test_edge_tcp_handshake() != 0 ||
@@ -1788,7 +2702,15 @@ static int net_test_edge(void)
         net_test_edge_tcp_reset() != 0 ||
         net_test_edge_tcp_window() != 0 ||
         net_test_edge_tcp_time_wait() != 0 ||
-        net_test_edge_tcp_accept() != 0) {
+        net_test_edge_tcp_accept() != 0 ||
+        net_test_edge_tcp_closed_reuse() != 0 ||
+        net_test_edge_tcp_send() != 0 ||
+        net_test_edge_tcp_recv() != 0 ||
+        net_test_edge_malformed() != 0 ||
+        net_test_edge_arp_pending() != 0 ||
+        net_test_edge_arp_pending_lifecycle() != 0 ||
+        net_test_edge_gateway_route() != 0 ||
+        net_test_edge_tcp_timers() != 0) {
         return -1;
     }
 
