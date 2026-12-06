@@ -1,6 +1,7 @@
 #include "dynlink_selftest.h"
 
 #include "dlinker.h"
+#include "uaccess.h"
 #include "ulib.h"
 
 #define DYNLINK_MAIN_PATH "/initrd/bin/dl_app.elf"
@@ -14,7 +15,7 @@ static int dynlink_fail(const char *stage)
     return -1;
 }
 
-int dynlink_selftest(void)
+static int dynlink_selftest_impl(void)
 {
     static struct dl_context context;
     struct dl_object *main_object;
@@ -136,4 +137,13 @@ int dynlink_selftest(void)
 
     ul_out_line("RBOS_L6_DYN_LINKER_OK");
     return 0;
+}
+
+int dynlink_selftest(void)
+{
+    uint64_t flags = uaccess_user_enter();
+    int result = dynlink_selftest_impl();
+
+    uaccess_user_leave(flags);
+    return result;
 }

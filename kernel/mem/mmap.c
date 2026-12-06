@@ -13,6 +13,7 @@
 
 #define MMAP_SWAP_INVALID 0xFFFFFFFFu
 #define MMAP_COW_SLOTS (MMAP_MAX_SPACES * MMAP_MAX_AREAS * MMAP_MAX_PAGES)
+#define MMAP_MPROTECT_MAX_PAGES (MMAP_MAX_AREAS * MMAP_MAX_PAGES)
 #define MMAP_VIRTUAL_BASE 0x000000C000000000ULL
 #define MMAP_VIRTUAL_LIMIT 0x0000010000000000ULL
 
@@ -55,6 +56,11 @@ static volatile int mmap_lock_word;
 static volatile uint32_t inject_frame_at = MMAP_INJECT_DISABLED;
 static volatile uint32_t inject_map_at = MMAP_INJECT_DISABLED;
 static volatile uint32_t inject_protect_at = MMAP_INJECT_DISABLED;
+
+/* Rollback journal for mmap_mprotect(); protected by the global mmap lock. */
+static uint64_t mprotect_saved_virt[MMAP_MPROTECT_MAX_PAGES];
+static uint32_t mprotect_saved_prot[MMAP_MPROTECT_MAX_PAGES];
+static uint8_t mprotect_saved_writable[MMAP_MPROTECT_MAX_PAGES];
 
 static uint64_t align_up_page(uint64_t value)
 {
@@ -398,23 +404,23 @@ static void release_space_areas_locked(struct mmap_space *space)
     space->next_base = 0;
 }
 
-static uint64_t page_protection(uint32_t area_flags)
+static uint64_t page_protection(uint32_t prot)
 {
     uint64_t flags = VMM_FLAG_USER;
 
-    if ((area_flags & MMAP_PROT_WRITE) != 0) {
+    if ((prot & MMAP_PROT_WRITE) != 0) {
         flags |= VMM_FLAG_WRITABLE;
     }
-    if ((area_flags & MMAP_PROT_EXEC) == 0 && vmm_nx_supported() != 0) {
+    if ((prot & MMAP_PROT_EXEC) == 0 && vmm_nx_supported() != 0) {
         flags |= VMM_FLAG_NX;
     }
 
     return flags;
 }
 
-static uint64_t cow_shared_protection(uint32_t area_flags)
+static uint64_t cow_shared_protection(uint32_t prot)
 {
-    return page_protection(area_flags) & ~VMM_FLAG_WRITABLE;
+    return page_protection(prot) & ~VMM_FLAG_WRITABLE;
 }
 
 static int map_demand_page(struct mmap_space *space, struct mmap_area *area,
@@ -422,7 +428,7 @@ static int map_demand_page(struct mmap_space *space, struct mmap_area *area,
 {
     struct mmap_page *page = &area->pages[index];
     uint64_t phys;
-    uint64_t flags = page_protection(area->flags);
+    uint64_t flags = page_protection(page->prot);
 
     if (inject_should_fail(&inject_frame_at)) {
         return -1;
@@ -455,7 +461,7 @@ static int map_demand_page(struct mmap_space *space, struct mmap_area *area,
     page->state = MMAP_PAGE_PRESENT;
     page->phys = phys;
     page->swap_slot = MMAP_SWAP_INVALID;
-    page->writable = (uint8_t)((area->flags & MMAP_PROT_WRITE) != 0);
+    page->writable = (uint8_t)((page->prot & MMAP_PROT_WRITE) != 0);
     stats.demand_faults++;
     return 0;
 }
@@ -466,7 +472,7 @@ static int swap_in_page(struct mmap_space *space, struct mmap_area *area,
     struct mmap_page *page = &area->pages[index];
     struct swap_slot *slot = swap_slot_lookup(page->swap_slot);
     uint64_t phys;
-    uint64_t flags = page_protection(area->flags);
+    uint64_t flags = page_protection(page->prot);
 
     if (slot == 0 || slot->used == 0) {
         return -1;
@@ -504,7 +510,7 @@ static int swap_in_page(struct mmap_space *space, struct mmap_area *area,
     page->state = MMAP_PAGE_PRESENT;
     page->phys = phys;
     page->swap_slot = MMAP_SWAP_INVALID;
-    page->writable = (uint8_t)((area->flags & MMAP_PROT_WRITE) != 0);
+    page->writable = (uint8_t)((page->prot & MMAP_PROT_WRITE) != 0);
     stats.swapins++;
     return 0;
 }
@@ -514,7 +520,7 @@ static int cow_fault_page(struct mmap_space *space, struct mmap_area *area,
 {
     struct mmap_page *page = &area->pages[index];
     uint64_t old_phys = page->phys;
-    uint64_t flags = page_protection(area->flags);
+    uint64_t flags = page_protection(page->prot);
 
     if (cow_refs(old_phys) > 1) {
         uint64_t new_phys;
@@ -717,7 +723,7 @@ static int reuse_retired_hole(struct mmap_space *space, uint64_t pages,
     for (uint32_t area_index = 0; area_index < MMAP_MAX_AREAS; ++area_index) {
         struct mmap_area *area = &space->areas[area_index];
 
-        if (area->used == 0 || area->flags != flags) {
+        if (area->used == 0 || area->is_stack != 0 || area->flags != flags) {
             continue;
         }
 
@@ -738,6 +744,7 @@ static int reuse_retired_hole(struct mmap_space *space, uint64_t pages,
 
                 page->state = MMAP_PAGE_UNMAPPED;
                 page->writable = 0;
+                page->prot = flags & MMAP_PROT_MASK;
                 page->phys = 0;
                 page->swap_slot = MMAP_SWAP_INVALID;
             }
@@ -813,6 +820,7 @@ void *mmap_anon(struct mmap_space *space, size_t length, uint32_t flags)
 
     for (uint32_t index = 0; index < area->page_count; ++index) {
         area->pages[index].state = MMAP_PAGE_UNMAPPED;
+        area->pages[index].prot = flags & MMAP_PROT_MASK;
         area->pages[index].swap_slot = MMAP_SWAP_INVALID;
     }
 
@@ -825,6 +833,76 @@ void *mmap_anon(struct mmap_space *space, size_t length, uint32_t flags)
     return result;
 }
 
+void *mmap_stack(struct mmap_space *space, size_t max_size)
+{
+    uint64_t pages;
+    uint64_t span;
+    uint64_t base = 0;
+    struct mmap_area *area = 0;
+    void *result = 0;
+    uint64_t lock_flags;
+    uint32_t flags = MMAP_PROT_READ | MMAP_PROT_WRITE |
+                     MMAP_MAP_ANONYMOUS | MMAP_MAP_PRIVATE;
+
+    if (space == 0 || max_size == 0 ||
+        (uint64_t)max_size > (uint64_t)MMAP_MAX_PAGES * MMAP_PAGE_SIZE) {
+        return 0;
+    }
+
+    pages = ((uint64_t)max_size + MMAP_PAGE_SIZE - 1ULL) / MMAP_PAGE_SIZE;
+    if (pages < (uint64_t)MMAP_STACK_GUARD_PAGES + 1ULL ||
+        pages > MMAP_MAX_PAGES) {
+        return 0;
+    }
+    span = pages * MMAP_PAGE_SIZE;
+
+    lock_flags = mmap_lock_acquire();
+    if (mmap_ready == 0 || space->used == 0) {
+        mmap_lock_release(lock_flags);
+        return 0;
+    }
+
+    for (uint32_t index = 0; index < MMAP_MAX_AREAS; ++index) {
+        if (space->areas[index].used == 0) {
+            area = &space->areas[index];
+            break;
+        }
+    }
+    if (area == 0 || alloc_virtual_span(span, &base) != 0) {
+        mmap_lock_release(lock_flags);
+        return 0;
+    }
+
+    memset(area, 0, sizeof(*area));
+    area->used = 1;
+    area->is_stack = 1;
+    area->base = base;
+    area->page_count = (uint32_t)pages;
+    area->flags = flags;
+
+    for (uint32_t index = 0; index < area->page_count; ++index) {
+        area->pages[index].state = MMAP_PAGE_UNMAPPED;
+        area->pages[index].prot = flags & MMAP_PROT_MASK;
+        area->pages[index].swap_slot = MMAP_SWAP_INVALID;
+    }
+    for (uint32_t index = 0; index < MMAP_STACK_GUARD_PAGES; ++index) {
+        area->pages[index].prot = MMAP_PROT_NONE;
+    }
+
+    next_virtual = base + span;
+    space->next_base = next_virtual;
+    stats.areas++;
+    result = (void *)(uintptr_t)(base + span);
+
+    mmap_lock_release(lock_flags);
+    return result;
+}
+
+struct mmap_space *mmap_current_space_get(void)
+{
+    return current_space;
+}
+
 void *mmap_area_base(const struct mmap_space *space, uint32_t index)
 {
     if (space == 0 || space->used == 0 || index >= MMAP_MAX_AREAS) {
@@ -835,6 +913,260 @@ void *mmap_area_base(const struct mmap_space *space, uint32_t index)
     }
 
     return (void *)(uintptr_t)space->areas[index].base;
+}
+
+static int apply_page_protection(struct mmap_page *page, uint64_t virt,
+                                 uint32_t prot, uint8_t writable)
+{
+    uint64_t flags = writable != 0 ? page_protection(prot)
+                                   : cow_shared_protection(prot);
+
+    if (prot == MMAP_PROT_NONE) {
+        if (page->state == MMAP_PAGE_PRESENT) {
+            (void)vmm_unmap_page(virt);
+        }
+        page->writable = 0;
+        return 0;
+    }
+
+    if (page->state == MMAP_PAGE_PRESENT) {
+        uint64_t phys = 0;
+        uint64_t existing = 0;
+        int rc;
+
+        if (vmm_query_page(virt, &phys, &existing) != 0) {
+            rc = vmm_protect_page(virt, flags);
+        } else {
+            rc = vmm_map_page(virt, page->phys, flags);
+        }
+        if (rc != 0) {
+            return -1;
+        }
+        page->writable = writable != 0 ? 1 : 0;
+    } else {
+        page->writable = 0;
+    }
+
+    return 0;
+}
+
+int mmap_mprotect(struct mmap_space *space, void *addr, size_t length,
+                  uint32_t prot)
+{
+    uint64_t raw;
+    uint64_t start;
+    uint64_t end;
+    uint64_t lock_flags;
+    uint32_t new_prot = prot & MMAP_PROT_MASK;
+    uint32_t saved_count = 0;
+
+    if (space == 0 || addr == 0 || length == 0 ||
+        (prot & ~MMAP_PROT_MASK) != 0) {
+        return -1;
+    }
+
+    raw = (uint64_t)(uintptr_t)addr;
+    if (raw < MMAP_VIRTUAL_BASE || raw > MMAP_VIRTUAL_LIMIT ||
+        (uint64_t)length > MMAP_VIRTUAL_LIMIT - raw) {
+        return -1;
+    }
+
+    start = raw & ~(MMAP_PAGE_SIZE - 1ULL);
+    end = align_up_page(raw + (uint64_t)length);
+    if (end <= start) {
+        return -1;
+    }
+
+    lock_flags = mmap_lock_acquire();
+    if (space->used == 0) {
+        mmap_lock_release(lock_flags);
+        return -1;
+    }
+
+    for (uint64_t virt = start; virt < end; virt += MMAP_PAGE_SIZE) {
+        struct mmap_area *area = 0;
+        uint32_t page_index = 0;
+
+        if (resolve_in_space(space, virt, &area, &page_index) == 0 ||
+            area->pages[page_index].state == MMAP_PAGE_RETIRED) {
+            mmap_lock_release(lock_flags);
+            return -1;
+        }
+    }
+
+    for (uint64_t virt = start; virt < end; virt += MMAP_PAGE_SIZE) {
+        struct mmap_area *area = 0;
+        struct mmap_page *page;
+        uint32_t page_index = 0;
+        uint32_t old_prot;
+        uint8_t old_writable;
+        uint8_t writable = 0;
+
+        (void)resolve_in_space(space, virt, &area, &page_index);
+        page = &area->pages[page_index];
+        old_prot = page->prot;
+        old_writable = page->writable;
+
+        /*
+         * Granting write access to a COW-shared frame must not bypass fork
+         * isolation.  Keep the PTE read-only and let the next write take a
+         * genuine copy-on-write fault.
+         */
+        if ((new_prot & MMAP_PROT_WRITE) != 0 &&
+            (page->state != MMAP_PAGE_PRESENT ||
+             cow_refs(page->phys) <= 1U)) {
+            writable = 1;
+        }
+
+        page->prot = new_prot;
+        if (apply_page_protection(page, virt, new_prot, writable) != 0) {
+            page->prot = old_prot;
+            page->writable = old_writable;
+
+            for (uint32_t index = 0; index < saved_count; ++index) {
+                struct mmap_area *saved_area = 0;
+                uint32_t saved_index = 0;
+
+                if (resolve_in_space(space, mprotect_saved_virt[index],
+                                     &saved_area, &saved_index) == 0) {
+                    continue;
+                }
+                saved_area->pages[saved_index].prot =
+                    mprotect_saved_prot[index];
+                (void)apply_page_protection(
+                    &saved_area->pages[saved_index],
+                    mprotect_saved_virt[index], mprotect_saved_prot[index],
+                    mprotect_saved_writable[index]);
+            }
+
+            mmap_lock_release(lock_flags);
+            return -1;
+        }
+
+        if (saved_count < MMAP_MPROTECT_MAX_PAGES) {
+            mprotect_saved_virt[saved_count] = virt;
+            mprotect_saved_prot[saved_count] = old_prot;
+            mprotect_saved_writable[saved_count] = old_writable;
+        }
+        saved_count++;
+    }
+
+    stats.mprotects++;
+    mmap_lock_release(lock_flags);
+    return 0;
+}
+
+int mmap_user_range_lock(struct mmap_space *space, void *addr, size_t length,
+                         int write, int fault_in, uint64_t *lock_out)
+{
+    uint64_t raw;
+    uint64_t start;
+    uint64_t end;
+    uint64_t lock_flags;
+    uint32_t required = write != 0 ? MMAP_PROT_WRITE : MMAP_PROT_READ;
+
+    if (lock_out == 0) {
+        return -1;
+    }
+    if (space == 0) {
+        space = current_space;
+    }
+    if (space == 0 || addr == 0 || length == 0) {
+        return -1;
+    }
+
+    raw = (uint64_t)(uintptr_t)addr;
+    if (raw < MMAP_VIRTUAL_BASE || raw > MMAP_VIRTUAL_LIMIT ||
+        (uint64_t)length > MMAP_VIRTUAL_LIMIT - raw) {
+        return -1;
+    }
+
+    start = raw & ~(MMAP_PAGE_SIZE - 1ULL);
+    end = align_up_page(raw + (uint64_t)length);
+    if (end <= start) {
+        return -1;
+    }
+
+    lock_flags = mmap_lock_acquire();
+    if (space->used == 0) {
+        mmap_lock_release(lock_flags);
+        return -1;
+    }
+
+    for (uint64_t virt = start; virt < end; virt += MMAP_PAGE_SIZE) {
+        struct mmap_area *area = 0;
+        struct mmap_page *page;
+        uint32_t page_index = 0;
+        uint32_t prot;
+
+        if (resolve_in_space(space, virt, &area, &page_index) == 0) {
+            mmap_lock_release(lock_flags);
+            return -1;
+        }
+
+        page = &area->pages[page_index];
+        prot = page->prot;
+        if ((prot & required) == 0) {
+            mmap_lock_release(lock_flags);
+            return -1;
+        }
+
+        if (page->state == MMAP_PAGE_UNMAPPED) {
+            if (fault_in == 0 ||
+                map_demand_page(space, area, page_index, virt) != 0) {
+                mmap_lock_release(lock_flags);
+                return -1;
+            }
+            if (area->is_stack != 0) {
+                stats.stack_grows++;
+            }
+        } else if (page->state == MMAP_PAGE_SWAPPED) {
+            if (fault_in == 0 ||
+                swap_in_page(space, area, page_index, virt) != 0) {
+                mmap_lock_release(lock_flags);
+                return -1;
+            }
+        } else if (page->state == MMAP_PAGE_PRESENT) {
+            uint64_t phys = 0;
+            uint64_t flags = 0;
+
+            if (write != 0 && (prot & MMAP_PROT_WRITE) != 0 &&
+                page->writable == 0 &&
+                cow_fault_page(space, area, page_index, virt) != 0) {
+                mmap_lock_release(lock_flags);
+                return -1;
+            }
+            if (vmm_query_page(virt, &phys, &flags) == 0) {
+                mmap_lock_release(lock_flags);
+                return -1;
+            }
+        } else {
+            mmap_lock_release(lock_flags);
+            return -1;
+        }
+    }
+
+    *lock_out = lock_flags;
+    return 0;
+}
+
+void mmap_user_range_unlock(uint64_t lock_flags)
+{
+    mmap_lock_release(lock_flags);
+}
+
+int mmap_user_range(struct mmap_space *space, void *addr, size_t length,
+                    int write, int fault_in)
+{
+    uint64_t lock_flags;
+
+    if (mmap_user_range_lock(space, addr, length, write, fault_in,
+                             &lock_flags) != 0) {
+        return -1;
+    }
+
+    mmap_user_range_unlock(lock_flags);
+    return 0;
 }
 
 int mmap_unmap(struct mmap_space *space, void *addr, size_t length)
@@ -912,7 +1244,9 @@ static uint64_t space_present_pages(const struct mmap_space *space)
 
         for (uint32_t page_index = 0; page_index < area->page_count;
              ++page_index) {
-            if (area->pages[page_index].state == MMAP_PAGE_PRESENT) {
+            const struct mmap_page *page = &area->pages[page_index];
+
+            if (page->state == MMAP_PAGE_PRESENT) {
                 count++;
             }
         }
@@ -926,7 +1260,7 @@ static void restore_writable_pages(struct mmap_space *space)
     for (uint32_t area_index = 0; area_index < MMAP_MAX_AREAS; ++area_index) {
         struct mmap_area *area = &space->areas[area_index];
 
-        if (area->used == 0 || (area->flags & MMAP_PROT_WRITE) == 0) {
+        if (area->used == 0) {
             continue;
         }
 
@@ -935,13 +1269,14 @@ static void restore_writable_pages(struct mmap_space *space)
             struct mmap_page *page = &area->pages[page_index];
             uint64_t virt;
 
-            if (page->state != MMAP_PAGE_PRESENT || page->writable != 0 ||
+            if ((page->prot & MMAP_PROT_WRITE) == 0 ||
+                page->state != MMAP_PAGE_PRESENT || page->writable != 0 ||
                 cow_refs(page->phys) != 1) {
                 continue;
             }
 
             virt = area->base + (uint64_t)page_index * MMAP_PAGE_SIZE;
-            if (vmm_protect_page(virt, page_protection(area->flags)) == 0) {
+            if (vmm_protect_page(virt, page_protection(page->prot)) == 0) {
                 page->writable = 1;
             }
         }
@@ -990,6 +1325,7 @@ int mmap_fork(struct mmap_space *parent, struct mmap_space *child)
         target->base = base;
         target->page_count = source->page_count;
         target->flags = source->flags;
+        target->is_stack = source->is_stack;
         stats.areas++;
 
         for (uint32_t page_index = 0; page_index < source->page_count;
@@ -1000,6 +1336,7 @@ int mmap_fork(struct mmap_space *parent, struct mmap_space *child)
                                    (uint64_t)page_index * MMAP_PAGE_SIZE;
 
             target_page->swap_slot = MMAP_SWAP_INVALID;
+            target_page->prot = source_page->prot;
 
             if (source_page->state == MMAP_PAGE_UNMAPPED) {
                 target_page->state = MMAP_PAGE_UNMAPPED;
@@ -1028,11 +1365,22 @@ int mmap_fork(struct mmap_space *parent, struct mmap_space *child)
                 continue;
             }
 
+            if (source_page->prot == MMAP_PROT_NONE) {
+                if (cow_acquire(source_page->phys) != 0) {
+                    goto fork_fail;
+                }
+                target_page->state = MMAP_PAGE_PRESENT;
+                target_page->phys = source_page->phys;
+                target_page->writable = 0;
+                stats.frames_shared++;
+                continue;
+            }
+
             if (inject_should_fail(&inject_map_at)) {
                 goto fork_fail;
             }
             if (vmm_map_page(target_virt, source_page->phys,
-                             cow_shared_protection(source->flags)) != 0) {
+                             cow_shared_protection(source_page->prot)) != 0) {
                 goto fork_fail;
             }
             if (cow_acquire(source_page->phys) != 0) {
@@ -1050,7 +1398,7 @@ int mmap_fork(struct mmap_space *parent, struct mmap_space *child)
     for (uint32_t area_index = 0; area_index < MMAP_MAX_AREAS; ++area_index) {
         struct mmap_area *source = &parent->areas[area_index];
 
-        if (source->used == 0 || (source->flags & MMAP_PROT_WRITE) == 0) {
+        if (source->used == 0) {
             continue;
         }
 
@@ -1059,7 +1407,8 @@ int mmap_fork(struct mmap_space *parent, struct mmap_space *child)
             struct mmap_page *source_page = &source->pages[page_index];
             uint64_t source_virt;
 
-            if (source_page->state != MMAP_PAGE_PRESENT ||
+            if ((source_page->prot & MMAP_PROT_WRITE) == 0 ||
+                source_page->state != MMAP_PAGE_PRESENT ||
                 source_page->writable == 0) {
                 continue;
             }
@@ -1071,7 +1420,7 @@ int mmap_fork(struct mmap_space *parent, struct mmap_space *child)
             source_virt = source->base +
                           (uint64_t)page_index * MMAP_PAGE_SIZE;
             if (vmm_protect_page(source_virt,
-                                 cow_shared_protection(source->flags)) != 0) {
+                                 cow_shared_protection(source_page->prot)) != 0) {
                 goto fork_fail;
             }
             source_page->writable = 0;
@@ -1156,6 +1505,7 @@ int mmap_handle_page_fault(uint64_t addr, uint64_t error_code)
     uint64_t lock_flags;
     int writable;
     int executable;
+    int readable;
     int result = -1;
 
     if ((error_code & ~MMAP_FAULT_VALID_MASK) != 0 ||
@@ -1176,14 +1526,21 @@ int mmap_handle_page_fault(uint64_t addr, uint64_t error_code)
     }
 
     page = &area->pages[page_index];
-    writable = (area->flags & MMAP_PROT_WRITE) != 0;
-    executable = (area->flags & MMAP_PROT_EXEC) != 0;
+    readable = (page->prot & MMAP_PROT_READ) != 0;
+    writable = (page->prot & MMAP_PROT_WRITE) != 0;
+    executable = (page->prot & MMAP_PROT_EXEC) != 0;
 
-    if ((error_code & MMAP_FAULT_INSTRUCTION) != 0 && executable == 0) {
-        mmap_lock_release(lock_flags);
-        return -1;
-    }
-    if ((error_code & MMAP_FAULT_WRITE) != 0 && writable == 0) {
+    if ((error_code & MMAP_FAULT_INSTRUCTION) != 0) {
+        if (executable == 0) {
+            mmap_lock_release(lock_flags);
+            return -1;
+        }
+    } else if ((error_code & MMAP_FAULT_WRITE) != 0) {
+        if (writable == 0) {
+            mmap_lock_release(lock_flags);
+            return -1;
+        }
+    } else if (readable == 0) {
         mmap_lock_release(lock_flags);
         return -1;
     }
@@ -1193,6 +1550,9 @@ int mmap_handle_page_fault(uint64_t addr, uint64_t error_code)
     if ((error_code & MMAP_FAULT_PRESENT) == 0) {
         if (page->state == MMAP_PAGE_UNMAPPED) {
             result = map_demand_page(space, area, page_index, virt);
+            if (result == 0 && area->is_stack != 0) {
+                stats.stack_grows++;
+            }
         } else if (page->state == MMAP_PAGE_SWAPPED) {
             result = swap_in_page(space, area, page_index, virt);
         }

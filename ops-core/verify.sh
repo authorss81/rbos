@@ -25,6 +25,9 @@ case "$cmd" in
   elf-loader)
     make test-elf-loader-headless
     ;;
+  vm-guard-pages)
+    make test-vm-guard-pages-headless
+    ;;
   sim-*)
     name="${cmd#sim-}"
     test_file="sim/tests/sim-${name}_test.rb"

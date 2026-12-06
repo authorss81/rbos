@@ -4,6 +4,7 @@
 #include "memutil.h"
 #include "pmm.h"
 #include "serial.h"
+#include "uaccess.h"
 #include "ulib.h"
 #include "vfs.h"
 #include "vmm.h"
@@ -1375,7 +1376,7 @@ static int elf_execve_error_test(void)
     return 0;
 }
 
-int elf_selftest(void)
+static int elf_selftest_impl(void)
 {
     struct elf64_image parsed;
     struct elf64_process process;
@@ -1535,4 +1536,13 @@ int elf_selftest(void)
     serial_puts("RBOS_L4_ELF_OK\n");
     serial_flush();
     return 0;
+}
+
+int elf_selftest(void)
+{
+    uint64_t flags = uaccess_user_enter();
+    int result = elf_selftest_impl();
+
+    uaccess_user_leave(flags);
+    return result;
 }

@@ -2,6 +2,7 @@
 #include "memutil.h"
 #include "pmm.h"
 #include "serial.h"
+#include "uaccess.h"
 #include "vmm.h"
 
 #define GDT_ENTRY_COUNT 7
@@ -227,18 +228,23 @@ static int gdt_ring3_selftest(void)
     }
 
     code = (uint8_t *)(uintptr_t)GDT_RING3_CODE_VIRT;
-    memset(code, 0x90, VMM_PAGE_SIZE);
-    code[0] = 0xCD;
-    code[1] = 0x80;
-    code[2] = 0xEB;
-    code[3] = 0xFE;
+    {
+        uint64_t user_flags = uaccess_user_enter();
 
-    ring3_user_va = GDT_RING3_CODE_VIRT;
-    ring3_user_sp = GDT_RING3_CODE_VIRT + VMM_PAGE_SIZE - 16U;
-    ring3_expected_rip = GDT_RING3_CODE_VIRT + 2U;
-    ring3_stack_low = GDT_RING3_CODE_VIRT;
-    ring3_stack_high = GDT_RING3_CODE_VIRT + VMM_PAGE_SIZE;
-    ring3_ok = 0;
+        memset(code, 0x90, VMM_PAGE_SIZE);
+        code[0] = 0xCD;
+        code[1] = 0x80;
+        code[2] = 0xEB;
+        code[3] = 0xFE;
+
+        ring3_user_va = GDT_RING3_CODE_VIRT;
+        ring3_user_sp = GDT_RING3_CODE_VIRT + VMM_PAGE_SIZE - 16U;
+        ring3_expected_rip = GDT_RING3_CODE_VIRT + 2U;
+        ring3_stack_low = GDT_RING3_CODE_VIRT;
+        ring3_stack_high = GDT_RING3_CODE_VIRT + VMM_PAGE_SIZE;
+        ring3_ok = 0;
+        uaccess_user_leave(user_flags);
+    }
 
     gdt_ring3_enter(GDT_RING3_CODE_VIRT, ring3_user_sp);
 
@@ -309,49 +315,56 @@ int gdt_ring3_fault_probe(uint64_t target, int kind, uint64_t *fault_addr,
     }
 
     code = (uint8_t *)(uintptr_t)code_virt;
-    memset(code, 0x90, VMM_PAGE_SIZE);
+    {
+        uint64_t user_flags = uaccess_user_enter();
 
-    if (kind == GDT_RING3_FAULT_WRITE) {
-        emit_store_imm32(code, &offset, target, 0xFA017E5AU);
-    } else if (kind == GDT_RING3_FAULT_READ) {
-        emit_load_imm64(code, &offset, target);
-        code[offset++] = 0x48;
-        code[offset++] = 0x8B;
-        code[offset++] = 0x00;
-    } else if (kind == GDT_RING3_FAULT_FETCH) {
-        if (vmm_nx_supported() == 0) {
+        memset(code, 0x90, VMM_PAGE_SIZE);
+
+        if (kind == GDT_RING3_FAULT_WRITE) {
+            emit_store_imm32(code, &offset, target, 0xFA017E5AU);
+        } else if (kind == GDT_RING3_FAULT_READ) {
+            emit_load_imm64(code, &offset, target);
+            code[offset++] = 0x48;
+            code[offset++] = 0x8B;
+            code[offset++] = 0x00;
+        } else if (kind == GDT_RING3_FAULT_FETCH) {
+            if (vmm_nx_supported() == 0) {
+                uaccess_user_leave(user_flags);
+                vmm_unmap_page(code_virt);
+                pmm_free_frame(frame);
+                return -1;
+            }
+            emit_load_imm64(code, &offset, target);
+            code[offset++] = 0xFF;
+            code[offset++] = 0xE0;
+        } else {
+            uaccess_user_leave(user_flags);
             vmm_unmap_page(code_virt);
             pmm_free_frame(frame);
             return -1;
         }
-        emit_load_imm64(code, &offset, target);
-        code[offset++] = 0xFF;
-        code[offset++] = 0xE0;
-    } else {
-        vmm_unmap_page(code_virt);
-        pmm_free_frame(frame);
-        return -1;
+
+        int_offset = offset;
+        code[offset++] = 0xCD;
+        code[offset++] = 0x80;
+        code[offset++] = 0xEB;
+        code[offset++] = 0xFE;
+
+        ring3_user_va = code_virt;
+        ring3_user_sp = code_virt + VMM_PAGE_SIZE - 16U;
+        ring3_expected_rip = code_virt + int_offset + 2U;
+        ring3_stack_low = code_virt;
+        ring3_stack_high = code_virt + VMM_PAGE_SIZE;
+        ring3_ok = 0;
+
+        ring3_fault_recover_rip = code_virt + int_offset;
+        ring3_fault_recover_rsp = ring3_user_sp;
+        ring3_fault_addr = 0;
+        ring3_fault_error = 0;
+        ring3_fault_hits = 0;
+        ring3_fault_armed = 1;
+        uaccess_user_leave(user_flags);
     }
-
-    int_offset = offset;
-    code[offset++] = 0xCD;
-    code[offset++] = 0x80;
-    code[offset++] = 0xEB;
-    code[offset++] = 0xFE;
-
-    ring3_user_va = code_virt;
-    ring3_user_sp = code_virt + VMM_PAGE_SIZE - 16U;
-    ring3_expected_rip = code_virt + int_offset + 2U;
-    ring3_stack_low = code_virt;
-    ring3_stack_high = code_virt + VMM_PAGE_SIZE;
-    ring3_ok = 0;
-
-    ring3_fault_recover_rip = code_virt + int_offset;
-    ring3_fault_recover_rsp = ring3_user_sp;
-    ring3_fault_addr = 0;
-    ring3_fault_error = 0;
-    ring3_fault_hits = 0;
-    ring3_fault_armed = 1;
 
     gdt_ring3_enter(code_virt, ring3_user_sp);
 
@@ -392,24 +405,29 @@ int gdt_ring3_demand_test(uint64_t data_virt)
     }
 
     code = (uint8_t *)(uintptr_t)code_virt;
-    memset(code, 0x90, VMM_PAGE_SIZE);
+    {
+        uint64_t user_flags = uaccess_user_enter();
 
-    emit_store_imm32(code, &offset, data_virt, 0x5A5A5A5AU);
-    emit_store_imm32(code, &offset, data_virt + VMM_PAGE_SIZE,
-                     0x0A5A5A5AU);
+        memset(code, 0x90, VMM_PAGE_SIZE);
 
-    int_offset = offset;
-    code[offset++] = 0xCD;
-    code[offset++] = 0x80;
-    code[offset++] = 0xEB;
-    code[offset++] = 0xFE;
+        emit_store_imm32(code, &offset, data_virt, 0x5A5A5A5AU);
+        emit_store_imm32(code, &offset, data_virt + VMM_PAGE_SIZE,
+                         0x0A5A5A5AU);
 
-    ring3_user_va = code_virt;
-    ring3_user_sp = code_virt + VMM_PAGE_SIZE - 16U;
-    ring3_expected_rip = code_virt + int_offset + 2U;
-    ring3_stack_low = code_virt;
-    ring3_stack_high = code_virt + VMM_PAGE_SIZE;
-    ring3_ok = 0;
+        int_offset = offset;
+        code[offset++] = 0xCD;
+        code[offset++] = 0x80;
+        code[offset++] = 0xEB;
+        code[offset++] = 0xFE;
+
+        ring3_user_va = code_virt;
+        ring3_user_sp = code_virt + VMM_PAGE_SIZE - 16U;
+        ring3_expected_rip = code_virt + int_offset + 2U;
+        ring3_stack_low = code_virt;
+        ring3_stack_high = code_virt + VMM_PAGE_SIZE;
+        ring3_ok = 0;
+        uaccess_user_leave(user_flags);
+    }
 
     gdt_ring3_enter(code_virt, ring3_user_sp);
 

@@ -16,6 +16,7 @@
 #include "signal.h"
 #include "signal_selftest.h"
 #include "smp.h"
+#include "vm_guard.h"
 
 extern void boot_halt(void);
 
@@ -81,6 +82,14 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info)
         boot_halt();
     }
     serial_puts("RBOS_L2_MMAP_BOOT_OK\n");
+
+    if (vm_guard_selftest() != 0) {
+        serial_puts("RBOS_L2_VMGUARD_SELFTEST_FAIL\n");
+        serial_flush();
+        kernel_poweroff();
+        boot_halt();
+    }
+    serial_puts("RBOS_L2_VMGUARD_BOOT_OK\n");
 
     serial_puts("RBOS_L2_BOOT_OK\n");
     serial_flush();

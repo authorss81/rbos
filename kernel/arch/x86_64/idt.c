@@ -6,6 +6,7 @@
 #include "sched.h"
 #include "serial.h"
 #include "smp.h"
+#include "uaccess.h"
 
 #define IDT_VECTOR_COUNT 256
 #define IDT_EXCEPTION_COUNT 32
@@ -50,6 +51,9 @@ void isr_dispatch(uint64_t vector, uint64_t error_code, uint64_t *frame)
         uint64_t fault_addr;
 
         __asm__ volatile("mov %%cr2, %0" : "=r"(fault_addr) : : "memory");
+        if (uaccess_probe_recover(frame, fault_addr, error_code) == 0) {
+            return;
+        }
         if (mmap_handle_page_fault(fault_addr, error_code) == 0) {
             return;
         }
@@ -87,6 +91,16 @@ void isr_dispatch(uint64_t vector, uint64_t error_code, uint64_t *frame)
     serial_write_hex(vector);
     serial_puts(" error=");
     serial_write_hex(error_code);
+    if (vector == 14 && frame != 0) {
+        uint64_t cr2;
+        __asm__ volatile("mov %%cr2, %0" : "=r"(cr2) : : "memory");
+        serial_puts(" addr=");
+        serial_write_hex(cr2);
+        serial_puts(" rip=");
+        serial_write_hex(frame[2]);
+        serial_puts(" cs=");
+        serial_write_hex(frame[3]);
+    }
     serial_puts("\n");
 
     for (;;) {

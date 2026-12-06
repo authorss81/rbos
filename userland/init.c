@@ -5,6 +5,7 @@
 #include "dynlink_selftest.h"
 #include "elf_selftest.h"
 #include "sh.h"
+#include "uaccess.h"
 #include "ulib.h"
 
 #define USERLAND_RC_CAPACITY 2048
@@ -49,6 +50,16 @@ void userland_boot(void)
 
     (void)elf_selftest();
     (void)dynlink_selftest();
+
+    if (uaccess_smap_supported() != 0) {
+        if (uaccess_smap_verify() == 0) {
+            ul_out_line("RBOS_L6_VMGUARD_SMAP_LIFETIME_FAIL");
+        } else {
+            ul_out_line("RBOS_L6_VMGUARD_SMAP_LIFETIME_OK CR4_SMAP=1");
+        }
+    } else {
+        ul_out_line("RBOS_L6_VMGUARD_SMAP_LIFETIME_SKIP");
+    }
 
     init = ul_process_register("init", 0);
     if (init == 0) {
