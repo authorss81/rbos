@@ -62,6 +62,12 @@ int sched_spawn_on(const char *name, int priority, uint64_t quantum,
 void sched_start(void) __attribute__((noreturn));
 void sched_yield(void);
 void sched_exit(void) __attribute__((noreturn));
+int sched_block_begin(void);
+void sched_block_commit(void);
+int sched_wake_tid(uint32_t tid);
+int sched_tid_is_blocked(uint32_t tid);
+int sched_set_priority(uint32_t tid, int priority);
+int sched_get_priority(uint32_t tid);
 void sched_irq_dispatch(uint64_t vector);
 void sched_fiber_entry(void) __attribute__((noreturn));
 uint64_t sched_ticks(void);

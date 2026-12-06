@@ -28,6 +28,9 @@ case "$cmd" in
   vm-guard-pages)
     make test-vm-guard-pages-headless
     ;;
+  futex-wait-queues)
+    make test-futex-wait-queues-headless
+    ;;
   sim-*)
     name="${cmd#sim-}"
     test_file="sim/tests/sim-${name}_test.rb"

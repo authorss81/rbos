@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-mmap-demand-headless test-posix-signals-headless test-sched-headless test-irq-timer-headless test-smp-apic-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-acpi-power-headless test-virtio-snd-headless test-net-tcpip-headless test-procfs-sysfs-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless test-dyn-linker-headless test-vm-guard-pages-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-mmap-demand-headless test-posix-signals-headless test-futex-wait-queues-headless test-sched-headless test-irq-timer-headless test-smp-apic-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-acpi-power-headless test-virtio-snd-headless test-net-tcpip-headless test-procfs-sysfs-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless test-dyn-linker-headless test-vm-guard-pages-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -9,7 +9,7 @@ MFORMAT ?= $(shell command -v mformat 2>/dev/null)
 
 CFLAGS := -m64 -march=x86-64 -mtune=generic -std=gnu11 -O2 -ffreestanding -fno-pie -fno-pic \
           -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
-          -fno-unwind-tables -mno-red-zone -mgeneral-regs-only \
+          -fno-unwind-tables -mno-red-zone -mgeneral-regs-only -MMD -MP \
           -Wall -Wextra -Werror -Ikernel/arch/x86_64 -Ikernel/mem -Ikernel/sched -Ikernel/drivers -Ikernel/net -Ifs -Iuserland -Idesktop
 PAYLOAD_CFLAGS := -m64 -march=x86-64 -mtune=generic -std=gnu11 -O2 -ffreestanding \
           -fno-pie -fno-pic -fno-stack-protector -fno-builtin \
@@ -51,6 +51,8 @@ KERNEL_OBJS := \
 	build/kernel/sched/sched_selftest.o \
 	build/kernel/sched/signal.o \
 	build/kernel/sched/signal_selftest.o \
+	build/kernel/sched/futex.o \
+	build/kernel/sched/futex_selftest.o \
 	build/kernel/drivers/pci.o \
 	build/kernel/drivers/virtio.o \
 	build/kernel/drivers/virtio_blk.o \
@@ -89,6 +91,8 @@ KERNEL_OBJS := \
 	build/desktop/terminal.o \
 	build/desktop/input.o \
 	build/desktop/desktop.o
+
+KERNEL_DEPS := $(KERNEL_OBJS:.o=.d)
 
 all: iso
 
@@ -226,6 +230,7 @@ test-headless: iso
 	bash tests/headless_qemu/check_mmap_demand.sh
 	bash tests/headless_qemu/check_vm_guard_pages.sh
 	bash tests/headless_qemu/check_posix_signals.sh
+	bash tests/headless_qemu/check_futex_wait_queues.sh
 	bash tests/headless_qemu/check_sched.sh
 	bash tests/headless_qemu/check_irq_timer.sh
 	bash tests/headless_qemu/check_smp_apic.sh
@@ -310,6 +315,9 @@ test-mmap-demand-headless: iso
 test-posix-signals-headless: iso
 	bash tests/headless_qemu/check_posix_signals.sh
 
+test-futex-wait-queues-headless: iso
+	bash tests/headless_qemu/check_futex_wait_queues.sh
+
 run-headless: iso
 	qemu-system-x86_64 -cdrom rbos.iso -serial stdio -display none -no-reboot \
 		-device virtio-gpu-pci,id=gpu0 \
@@ -321,6 +329,8 @@ run: iso
 		-device virtio-gpu-pci,id=gpu0 \
 		-device virtio-keyboard-pci,id=kbd0 \
 		-device virtio-mouse-pci,id=mouse0
+
+-include $(KERNEL_DEPS)
 
 clean:
 	rm -rf build rbos.iso rbos.bin

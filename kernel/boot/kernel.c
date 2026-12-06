@@ -3,6 +3,8 @@
 #include "acpi.h"
 #include "drivers_selftest.h"
 #include "fs_selftest.h"
+#include "futex.h"
+#include "futex_selftest.h"
 #include "gdt.h"
 #include "idt.h"
 #include "io.h"
@@ -146,6 +148,23 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info)
         boot_halt();
     }
     serial_puts("RBOS_L3_SIGNAL_BOOT_OK\n");
+    serial_flush();
+
+    if (futex_init() != 0) {
+        serial_puts("RBOS_L3_FUTEX_INIT_FAIL\n");
+        serial_flush();
+        kernel_poweroff();
+        boot_halt();
+    }
+    serial_puts("RBOS_L3_FUTEX_INIT_OK\n");
+
+    if (futex_selftest() != 0) {
+        serial_puts("RBOS_L3_FUTEX_SELFTEST_FAIL\n");
+        serial_flush();
+        kernel_poweroff();
+        boot_halt();
+    }
+    serial_puts("RBOS_L3_FUTEX_BOOT_OK\n");
     serial_flush();
 
     sched_demo_start();

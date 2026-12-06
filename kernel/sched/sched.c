@@ -1,5 +1,6 @@
 #include "sched.h"
 #include "chase_lev.h"
+#include "futex.h"
 #include "heap.h"
 #include "io.h"
 #include "memutil.h"
@@ -428,12 +429,120 @@ void sched_yield(void)
     sched_irq_restore(flags);
 }
 
+int sched_block_begin(void)
+{
+    if (current == 0 || current == &tasks[0]) {
+        return -1;
+    }
+    if (current->state == SCHED_TERMINATED) {
+        return -1;
+    }
+
+    current->state = SCHED_BLOCKED;
+    return 0;
+}
+
+void sched_block_commit(void)
+{
+    schedule(0);
+}
+
+int sched_wake_tid(uint32_t tid)
+{
+    uint64_t flags = sched_irq_save();
+    int result = -1;
+
+    for (uint32_t index = 1; index < SCHED_MAX_FIBERS; ++index) {
+        struct sched_tcb *tcb = &tasks[index];
+
+        if (tcb->used == 0 || tcb->tid != tid) {
+            continue;
+        }
+        if (tcb->state == SCHED_BLOCKED) {
+            tcb->state = SCHED_READY;
+            if (runq_push(tcb) == 0) {
+                stats.wakes++;
+                result = 0;
+            } else {
+                tcb->state = SCHED_BLOCKED;
+            }
+        }
+        break;
+    }
+
+    sched_irq_restore(flags);
+    return result;
+}
+
+int sched_tid_is_blocked(uint32_t tid)
+{
+    uint64_t flags = sched_irq_save();
+    int result = 0;
+
+    for (uint32_t index = 1; index < SCHED_MAX_FIBERS; ++index) {
+        struct sched_tcb *tcb = &tasks[index];
+
+        if (tcb->used != 0 && tcb->tid == tid &&
+            tcb->state == SCHED_BLOCKED) {
+            result = 1;
+            break;
+        }
+    }
+
+    sched_irq_restore(flags);
+    return result;
+}
+
+int sched_set_priority(uint32_t tid, int priority)
+{
+    uint64_t flags;
+    int result = -1;
+
+    if (priority < 0 || priority >= SCHED_PRIORITIES) {
+        return -1;
+    }
+
+    flags = sched_irq_save();
+
+    for (uint32_t index = 1; index < SCHED_MAX_FIBERS; ++index) {
+        struct sched_tcb *tcb = &tasks[index];
+
+        if (tcb->used != 0 && tcb->tid == tid) {
+            tcb->priority = priority;
+            result = 0;
+            break;
+        }
+    }
+
+    sched_irq_restore(flags);
+    return result;
+}
+
+int sched_get_priority(uint32_t tid)
+{
+    uint64_t flags = sched_irq_save();
+    int result = -1;
+
+    for (uint32_t index = 1; index < SCHED_MAX_FIBERS; ++index) {
+        struct sched_tcb *tcb = &tasks[index];
+
+        if (tcb->used != 0 && tcb->tid == tid) {
+            result = tcb->priority;
+            break;
+        }
+    }
+
+    sched_irq_restore(flags);
+    return result;
+}
+
 void sched_exit(void)
 {
     uint64_t flags = sched_irq_save();
     struct sched_tcb *prev = current;
 
     if (prev != 0 && prev != &tasks[0]) {
+        (void)futex_task_exit(prev->pid, prev->tid);
         prev->state = SCHED_TERMINATED;
         stats.exits++;
     }
@@ -511,6 +620,7 @@ int sched_user_fault(uint64_t addr, uint64_t error_code)
     }
 
     victim = current;
+    (void)futex_task_exit(victim->pid, victim->tid);
     process = signal_process_lookup((int)victim->pid);
     if (process == 0) {
         process = signal_process_create((int)victim->pid);
