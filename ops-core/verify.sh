@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+cmd="${1:-}"
+
+case "$cmd" in
+  sim-ipc-pipes)
+    rb test sim/tests/sim-ipc-pipes_test.rb
+    ;;
+  sim-*)
+    name="${cmd#sim-}"
+    test_file="sim/tests/sim-${name}_test.rb"
+    if [[ ! -f "$test_file" ]]; then
+      echo "unknown sim target: $cmd" >&2
+      exit 1
+    fi
+    rb test "$test_file"
+    ;;
+  "")
+    echo "usage: $0 <target>" >&2
+    exit 2
+    ;;
+  *)
+    echo "unknown target: $cmd" >&2
+    exit 1
+    ;;
+esac
