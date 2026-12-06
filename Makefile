@@ -74,6 +74,7 @@ KERNEL_OBJS := \
 	build/kernel/fs/fs_selftest.o \
 	build/userland/ulib.o \
 	build/userland/elf.o \
+	build/userland/elf_exec.o \
 	build/userland/elf_selftest.o \
 	build/userland/dlinker.o \
 	build/userland/dl_trampoline.o \
@@ -133,9 +134,13 @@ build/userland/elf_payload.o: userland/elf_payload.c
 	@mkdir -p $(dir $@)
 	$(CC) $(PAYLOAD_CFLAGS) -c $< -o $@
 
-build/userland/elf_payload.elf: build/userland/elf_payload.o userland/elf_payload.ld
+build/userland/elf_payload_start.o: userland/elf_payload_start.S
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -z noexecstack -T userland/elf_payload.ld -o $@ build/userland/elf_payload.o
+	$(CC) $(ASFLAGS) $< -o $@
+
+build/userland/elf_payload.elf: build/userland/elf_payload_start.o build/userland/elf_payload.o userland/elf_payload.ld
+	@mkdir -p $(dir $@)
+	$(LD) -m elf_x86_64 -nostdlib -z noexecstack -T userland/elf_payload.ld -o $@ build/userland/elf_payload_start.o build/userland/elf_payload.o
 
 build/userland/dyn/libgreet.o: userland/dyn_lib.c
 	@mkdir -p $(dir $@)
@@ -156,6 +161,10 @@ build/userland/dyn/dl_app.elf: build/userland/dyn/dl_app.o build/userland/dyn/li
 		-o $@ build/userland/dyn/dl_app.o -Lbuild/userland/dyn -lgreet
 
 build/userland/dl_trampoline.o: userland/dl_trampoline.S
+	@mkdir -p $(dir $@)
+	$(CC) $(ASFLAGS) $< -o $@
+
+build/userland/elf_exec.o: userland/elf_exec.S
 	@mkdir -p $(dir $@)
 	$(CC) $(ASFLAGS) $< -o $@
 

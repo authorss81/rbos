@@ -1,4 +1,5 @@
 #include "idt.h"
+#include "elf.h"
 #include "gdt.h"
 #include "irq_timer.h"
 #include "mmap.h"
@@ -18,6 +19,7 @@
 extern void *isr_table[IDT_EXCEPTION_COUNT];
 extern void *irq_table[IDT_IRQ_COUNT];
 extern void ring3_gate(void);
+extern void elf64_exit_gate(void);
 extern void smp_ipi_isr(void);
 extern void smp_ap_timer_isr(void);
 extern void isr_spurious(void);
@@ -110,6 +112,9 @@ void idt_init(void)
 
     idt_set_gate(IDT_RING3_TEST_VECTOR, (uint64_t)ring3_gate,
                  KERNEL_CODE_SELECTOR, IDT_USER_INTERRUPT_GATE);
+
+    idt_set_gate(ELF64_EXIT_VECTOR, (uint64_t)elf64_exit_gate,
+                 KERNEL_CODE_SELECTOR, IDT_INTERRUPT_GATE);
 
     idt_set_gate(SMP_IPI_VECTOR, (uint64_t)smp_ipi_isr,
                  KERNEL_CODE_SELECTOR, IDT_INTERRUPT_GATE);

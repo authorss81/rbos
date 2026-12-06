@@ -22,6 +22,9 @@ case "$cmd" in
   net-tcpip)
     make test-net-tcpip-headless
     ;;
+  elf-loader)
+    make test-elf-loader-headless
+    ;;
   sim-*)
     name="${cmd#sim-}"
     test_file="sim/tests/sim-${name}_test.rb"
