@@ -90,6 +90,14 @@ smp_ipi_isr:
     jmp isr_common
 .size smp_ipi_isr, .-smp_ipi_isr
 
+.global smp_ap_timer_isr
+.type smp_ap_timer_isr, @function
+smp_ap_timer_isr:
+    pushq $0
+    pushq $0x51
+    jmp isr_common
+.size smp_ap_timer_isr, .-smp_ap_timer_isr
+
 .global isr_spurious
 .type isr_spurious, @function
 isr_spurious:

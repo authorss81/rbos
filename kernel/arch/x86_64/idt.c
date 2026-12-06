@@ -19,6 +19,7 @@ extern void *isr_table[IDT_EXCEPTION_COUNT];
 extern void *irq_table[IDT_IRQ_COUNT];
 extern void ring3_gate(void);
 extern void smp_ipi_isr(void);
+extern void smp_ap_timer_isr(void);
 extern void isr_spurious(void);
 
 static struct idt_entry idt[IDT_VECTOR_COUNT];
@@ -75,6 +76,11 @@ void isr_dispatch(uint64_t vector, uint64_t error_code, uint64_t *frame)
         return;
     }
 
+    if (vector == SMP_AP_TIMER_VECTOR) {
+        smp_handle_ap_timer();
+        return;
+    }
+
     serial_puts("RBOS_L1_EXCEPTION vector=");
     serial_write_hex(vector);
     serial_puts(" error=");
@@ -106,6 +112,8 @@ void idt_init(void)
                  KERNEL_CODE_SELECTOR, IDT_USER_INTERRUPT_GATE);
 
     idt_set_gate(SMP_IPI_VECTOR, (uint64_t)smp_ipi_isr,
+                 KERNEL_CODE_SELECTOR, IDT_INTERRUPT_GATE);
+    idt_set_gate(SMP_AP_TIMER_VECTOR, (uint64_t)smp_ap_timer_isr,
                  KERNEL_CODE_SELECTOR, IDT_INTERRUPT_GATE);
     idt_set_gate(SMP_SPURIOUS_VECTOR, (uint64_t)isr_spurious,
                  KERNEL_CODE_SELECTOR, IDT_INTERRUPT_GATE);

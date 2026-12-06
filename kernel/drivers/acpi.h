@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+#define ACPI_TABLE_MAX_LENGTH (1024u * 1024u)
+
 int acpi_init(void);
 uint64_t acpi_find_table(const char *signature);
 int acpi_selftest(void);

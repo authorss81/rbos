@@ -13,6 +13,9 @@ case "$cmd" in
   demand-paging)
     make test-mmap-demand-headless
     ;;
+  smp-apic)
+    make test-smp-apic-headless
+    ;;
   sim-*)
     name="${cmd#sim-}"
     test_file="sim/tests/sim-${name}_test.rb"
