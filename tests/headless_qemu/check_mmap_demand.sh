@@ -31,6 +31,7 @@ require_marker() {
 
 require_marker 'RBOS_L2_MMAP_INIT_OK' 'demand mmap subsystem did not initialize'
 require_marker 'RBOS_L2_MMAP_DEMAND_OK' 'anonymous pages were not faulted in on demand'
+require_marker 'RBOS_L2_MMAP_DEMAND_ZERO_OK' 'demand-faulted pages were not fully zero-filled'
 require_marker 'RBOS_L2_MMAP_USER_OK' 'mmap pages were not mapped as user-accessible'
 require_marker 'RBOS_L2_MMAP_USER_FAULT_OK' 'ring-3 demand fault was not serviced'
 require_marker 'RBOS_L2_MMAP_COW_OK' 'copy-on-write fork did not isolate parent and child'

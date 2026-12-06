@@ -1218,6 +1218,7 @@ static int mmap_test_demand(void)
     uint64_t before;
     uint64_t phys = 0;
     uint64_t page_flags = 0;
+    uint64_t word;
 
     if (space == 0) {
         return mmap_fail("demand_space");
@@ -1243,9 +1244,14 @@ static int mmap_test_demand(void)
         return mmap_fail("demand_eager");
     }
 
-    if (window[0] != 0ULL ||
-        window[MMAP_PAGE_SIZE / sizeof(uint64_t)] != 0ULL) {
-        return mmap_fail("demand_zero");
+    for (word = 0; word < (2 * MMAP_PAGE_SIZE) / sizeof(uint64_t); ++word) {
+        if (window[word] != 0ULL) {
+            return mmap_fail("demand_zero");
+        }
+    }
+    if (vmm_translate((uint64_t)(uintptr_t)window + MMAP_PAGE_SIZE,
+                      &phys) == 0) {
+        return mmap_fail("demand_second_page");
     }
     if (before < pmm_free_frames() + 2ULL) {
         return mmap_fail("demand_frames");
@@ -1267,6 +1273,7 @@ static int mmap_test_demand(void)
     }
 
     serial_puts("RBOS_L2_MMAP_USER_OK\n");
+    serial_puts("RBOS_L2_MMAP_DEMAND_ZERO_OK PAGES=2\n");
     serial_puts("RBOS_L2_MMAP_DEMAND_OK PAGES=2\n");
 
     if (mmap_space_destroy(space) != 0) {
