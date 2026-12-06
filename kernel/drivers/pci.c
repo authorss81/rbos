@@ -233,6 +233,50 @@ int pci_find_virtio_nth(uint16_t virtio_id, int index,
     return 0;
 }
 
+int pci_enumerate(struct pci_device *devices, int capacity)
+{
+    int count = 0;
+
+    if (devices == 0 || capacity <= 0) {
+        return 0;
+    }
+
+    for (uint32_t bus = 0; bus < 256 && count < capacity; ++bus) {
+        for (uint32_t slot = 0; slot < 32 && count < capacity; ++slot) {
+            struct pci_device probe;
+            uint8_t functions = 1;
+
+            probe.bus = (uint8_t)bus;
+            probe.slot = (uint8_t)slot;
+            probe.function = 0;
+            if (pci_read16(&probe, 0x00) == 0xFFFFu) {
+                continue;
+            }
+
+            pci_fill_device(&probe, (uint8_t)bus, (uint8_t)slot, 0);
+            if ((probe.header_type & 0x80u) != 0) {
+                functions = 8;
+            }
+
+            for (uint8_t function = 0; function < functions; ++function) {
+                if (function != 0) {
+                    pci_fill_device(&probe, (uint8_t)bus, (uint8_t)slot,
+                                    function);
+                }
+                if (probe.vendor_id == 0xFFFFu) {
+                    continue;
+                }
+                devices[count++] = probe;
+                if (count >= capacity) {
+                    break;
+                }
+            }
+        }
+    }
+
+    return count;
+}
+
 int pci_find_virtio(uint16_t virtio_id, struct pci_device *out)
 {
     struct pci_device devices[32];

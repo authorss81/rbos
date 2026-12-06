@@ -13,6 +13,9 @@ case "$cmd" in
   demand-paging)
     make test-mmap-demand-headless
     ;;
+  procfs-sysfs)
+    make test-procfs-sysfs-headless
+    ;;
   smp-apic)
     make test-smp-apic-headless
     ;;

@@ -46,6 +46,7 @@ int pci_find_class(uint8_t class_code, uint8_t subclass, uint8_t prog_if,
 int pci_find_virtio(uint16_t virtio_id, struct pci_device *out);
 int pci_find_virtio_nth(uint16_t virtio_id, int index,
                         struct pci_device *out);
+int pci_enumerate(struct pci_device *devices, int capacity);
 int pci_get_bar(const struct pci_device *dev, uint8_t index,
                 struct pci_bar *bar);
 int pci_enable_device(const struct pci_device *dev);

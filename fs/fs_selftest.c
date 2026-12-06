@@ -1,14 +1,20 @@
 #include "fs_selftest.h"
 
+#include "block.h"
 #include "devfs.h"
+#include "heap.h"
 #include "initrd.h"
+#include "kobjfs.h"
 #include "memutil.h"
+#include "pmm.h"
+#include "procfs.h"
 #include "ramfs.h"
 #include "serial.h"
 #include "simplefs.h"
+#include "smp.h"
+#include "sysfs.h"
 #include "tarfs.h"
 #include "vfs.h"
-#include "block.h"
 
 #define L5_RAMFS_PATH "/tmp/l5/ramfs.txt"
 #define L5_FD_PATH "/tmp/l5/fd.txt"
@@ -136,6 +142,261 @@ static int test_devfs(struct vfs *vfs)
     }
 
     serial_puts("RBOS_L5_DEVFS_OK NODES=2\n");
+    return 0;
+}
+
+static int buffer_contains(const uint8_t *buffer, uint32_t length,
+                           const char *needle)
+{
+    size_t needle_length = vfs_strlen(needle);
+
+    if (needle_length == 0 || needle_length > length) {
+        return 0;
+    }
+
+    for (uint32_t index = 0; index + needle_length <= length; ++index) {
+        if (memcmp(buffer + index, needle, needle_length) == 0) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+static uint32_t buffer_count(const uint8_t *buffer, uint32_t length,
+                             const char *needle)
+{
+    size_t needle_length = vfs_strlen(needle);
+    uint32_t count = 0;
+
+    if (needle_length == 0 || needle_length > length) {
+        return 0;
+    }
+
+    for (uint32_t index = 0; index + needle_length <= length; ++index) {
+        if (memcmp(buffer + index, needle, needle_length) == 0) {
+            ++count;
+        }
+    }
+
+    return count;
+}
+
+static void format_label_value(char *out, uint32_t capacity, const char *label,
+                               uint64_t value)
+{
+    struct kobjfs_buf buf;
+
+    kobjfs_buf_init(&buf, out, capacity - 1u);
+    kobjfs_buf_puts(&buf, label);
+    kobjfs_buf_dec(&buf, value);
+    if (buf.overflow == 0) {
+        out[buf.length] = '\0';
+    } else {
+        out[0] = '\0';
+    }
+}
+
+static int check_decimal_file(struct vfs *vfs, const char *path,
+                              uint64_t expected, const char *stage)
+{
+    uint8_t buffer[64];
+    uint32_t length = 0;
+    char expected_text[64];
+
+    if (vfs_read_file(vfs, path, buffer, sizeof(buffer), &length) != 0) {
+        return fail(stage);
+    }
+
+    format_label_value(expected_text, sizeof(expected_text), "", expected);
+    if (length != vfs_strlen(expected_text) + 1u ||
+        memcmp(buffer, expected_text, length - 1u) != 0 ||
+        buffer[length - 1u] != '\n') {
+        return fail(stage);
+    }
+
+    return 0;
+}
+
+static int test_procfs(struct vfs *vfs)
+{
+    struct vfs_node *root = procfs_create();
+    uint8_t buffer[2048];
+    uint32_t length = 0;
+    uint32_t entries = 0;
+    uint32_t cpus = smp_cpu_count();
+    uint32_t cpu_entries;
+    char expected_text[64];
+
+    if (root == 0) {
+        return fail("procfs_create");
+    }
+    if (vfs_mount(vfs, "/proc", root, "procfs", 0, procfs_ops()) != 0) {
+        return fail("procfs_mount");
+    }
+    if (vfs_lookup(vfs, "/proc/cpuinfo") == 0 ||
+        vfs_lookup(vfs, "/proc/meminfo") == 0 ||
+        vfs_lookup(vfs, "/proc/uptime") == 0 ||
+        vfs_lookup(vfs, "/proc/version") == 0) {
+        return fail("procfs_lookup");
+    }
+
+    if (vfs_read_file(vfs, "/proc/cpuinfo", buffer, sizeof(buffer), &length) !=
+        0) {
+        return fail("procfs_cpuinfo_read");
+    }
+    if (cpus == 0) {
+        cpus = 1;
+    }
+    cpu_entries = buffer_count(buffer, length, "processor\t:");
+    if (cpu_entries != cpus ||
+        buffer_contains(buffer, length, "cpu_count\t:") == 0) {
+        return fail("procfs_cpuinfo_state");
+    }
+
+    length = 0;
+    if (vfs_read_file(vfs, "/proc/meminfo", buffer, sizeof(buffer), &length) !=
+        0) {
+        return fail("procfs_meminfo_read");
+    }
+    format_label_value(expected_text, sizeof(expected_text),
+                       "PhysTotalFrames: ", pmm_total_frames());
+    if (buffer_contains(buffer, length, "MemTotal:") == 0 ||
+        buffer_contains(buffer, length, "PhysFreeFrames:") == 0 ||
+        buffer_contains(buffer, length, "HeapFree:") == 0 ||
+        buffer_contains(buffer, length, expected_text) == 0) {
+        return fail("procfs_meminfo_state");
+    }
+
+    length = 0;
+    if (vfs_read_file(vfs, "/proc/uptime", buffer, sizeof(buffer), &length) !=
+        0 || length == 0 ||
+        buffer_contains(buffer, length, "TickHz:") == 0) {
+        return fail("procfs_uptime");
+    }
+
+    length = 0;
+    if (vfs_read_file(vfs, "/proc/version", buffer, sizeof(buffer), &length) !=
+        0 || buffer_contains(buffer, length, "Redblue Sovereign OS") == 0) {
+        return fail("procfs_version");
+    }
+
+    if (vfs_list(vfs, "/proc", 0, 0, &entries) != 0 || entries < 4) {
+        return fail("procfs_list");
+    }
+
+    serial_puts("RBOS_L5_PROC_OK FILES=");
+    serial_write_hex(entries);
+    serial_puts(" CPUS=");
+    serial_write_hex(cpus);
+    serial_puts(" CPUINFO=");
+    serial_write_hex(cpu_entries);
+    serial_puts(" MEM_FREE=");
+    serial_write_hex(pmm_free_frames());
+    serial_puts("\n");
+
+    return 0;
+}
+
+static int test_sysfs(struct vfs *vfs)
+{
+    struct vfs_node *root = sysfs_create();
+    uint8_t buffer[64];
+    uint32_t length = 0;
+    uint32_t entries = 0;
+    uint32_t cpu_entries = 0;
+    uint32_t cpus = smp_cpu_count();
+    const struct smp_cpu *cpu0;
+    uint32_t expected_online;
+
+    if (root == 0) {
+        return fail("sysfs_create");
+    }
+    if (vfs_mount(vfs, "/sys", root, "sysfs", 0, sysfs_ops()) != 0) {
+        return fail("sysfs_mount");
+    }
+    if (cpus == 0) {
+        cpus = 1;
+    }
+    if (vfs_lookup(vfs, "/sys/cpu/cpu0/online") == 0 ||
+        vfs_lookup(vfs, "/sys/cpu/cpu0/apic_id") == 0 ||
+        vfs_lookup(vfs, "/sys/memory/total_frames") == 0 ||
+        vfs_lookup(vfs, "/sys/devices/count") == 0) {
+        return fail("sysfs_lookup");
+    }
+
+    cpu0 = smp_get_cpu(0);
+    expected_online = cpu0 != 0 ? cpu0->online : 0u;
+    if (check_decimal_file(vfs, "/sys/cpu/cpu0/online", expected_online,
+                           "sysfs_cpu_online") != 0) {
+        return -1;
+    }
+    if (vfs_list(vfs, "/sys/cpu", 0, 0, &cpu_entries) != 0 ||
+        cpu_entries != cpus) {
+        return fail("sysfs_cpu_count");
+    }
+    if (check_decimal_file(vfs, "/sys/memory/total_frames",
+                           pmm_total_frames(), "sysfs_mem_total") != 0) {
+        return -1;
+    }
+    if (check_decimal_file(vfs, "/sys/devices/count",
+                           sysfs_pci_device_count(), "sysfs_device_count") !=
+        0) {
+        return -1;
+    }
+    if (sysfs_pci_device_count() == 0) {
+        return fail("sysfs_device_empty");
+    }
+
+    if (block_ready() != 0) {
+        if (vfs_lookup(vfs, "/sys/block/rbd0/capacity") == 0 ||
+            vfs_lookup(vfs, "/sys/block/rbd0/backend") == 0) {
+            return fail("sysfs_block_lookup");
+        }
+        if (check_decimal_file(vfs, "/sys/block/rbd0/capacity",
+                               block_capacity(), "sysfs_block_capacity") != 0) {
+            return -1;
+        }
+        length = 0;
+        if (vfs_read_file(vfs, "/sys/block/rbd0/backend", buffer,
+                          sizeof(buffer), &length) != 0 ||
+            length == 0) {
+            return fail("sysfs_block_backend");
+        }
+        serial_puts("RBOS_L5_SYSFS_BLOCK_OK READY=1 CAPACITY=");
+        serial_write_hex(block_capacity());
+        serial_puts("\n");
+    }
+
+    if (vfs_list(vfs, "/sys", 0, 0, &entries) != 0 || entries < 4) {
+        return fail("sysfs_list");
+    }
+
+    serial_puts("RBOS_L5_SYSFS_CPU_OK CPUS=");
+    serial_write_hex(cpus);
+    serial_puts(" ONLINE=");
+    serial_write_hex(expected_online);
+    serial_puts("\n");
+    serial_puts("RBOS_L5_SYSFS_MEM_OK TOTAL=");
+    serial_write_hex(pmm_total_frames());
+    serial_puts(" FREE=");
+    serial_write_hex(pmm_free_frames());
+    serial_puts(" HEAP_FREE=");
+    serial_write_hex(heap_free_space());
+    serial_puts("\n");
+    serial_puts("RBOS_L5_SYSFS_DEV_OK DEVICES=");
+    serial_write_hex(sysfs_pci_device_count());
+    serial_puts("\n");
+    serial_puts("RBOS_L5_SYSFS_OK CPUS=");
+    serial_write_hex(cpus);
+    serial_puts(" DEVICES=");
+    serial_write_hex(sysfs_pci_device_count());
+    serial_puts(" BLOCK=");
+    serial_write_hex(block_ready() != 0 ? 1u : 0u);
+    serial_puts(" ENTRIES=");
+    serial_write_hex(entries);
+    serial_puts("\n");
+
     return 0;
 }
 
@@ -447,9 +708,17 @@ int fs_selftest(void)
     if (test_devfs(&vfs) != 0) {
         return -1;
     }
+    if (test_procfs(&vfs) != 0) {
+        return -1;
+    }
+    if (test_sysfs(&vfs) != 0) {
+        return -1;
+    }
     if (test_tarfs(&vfs) != 0) {
         return -1;
     }
+
+    serial_puts("RBOS_L5_PROC_SYSFS_OK\n");
 
     serial_puts("RBOS_L5_VFS_MOUNT_OK MOUNTS=");
     serial_write_hex(vfs.stats.mounts);
