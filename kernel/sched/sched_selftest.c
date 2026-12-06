@@ -17,6 +17,7 @@ static const char *const fiber_markers[DEMO_FIBERS] = {
 
 static volatile uint64_t fiber_counts[DEMO_FIBERS];
 static volatile uint64_t demo_deadline;
+static volatile int fault_victim_ran;
 
 static void demo_fiber(void *arg)
 {
@@ -43,6 +44,16 @@ static void demo_fiber(void *arg)
     for (;;) {
         sched_yield();
     }
+}
+
+static void fault_victim(void *arg)
+{
+    (void)arg;
+
+    fault_victim_ran = 1;
+    serial_puts("RBOS_L3_FAULT_VICTIM_START\n");
+    serial_flush();
+    (void)sched_user_fault(0xDEADBEEFULL, 0x6ULL);
 }
 
 static void demo_monitor(void *arg)
@@ -76,7 +87,8 @@ static void demo_monitor(void *arg)
 
     ok = fiber_counts[0] > 0 && fiber_counts[1] > 0 && fiber_counts[2] > 0 &&
          stats->preemptions > 0 && stats->steals > 0 &&
-         stats->context_switches > 0;
+         stats->context_switches > 0 && fault_victim_ran != 0 &&
+         stats->exits > 0;
 
     if (ok) {
         serial_puts("RBOS_L3_PREEMPT_OK\n");
@@ -190,6 +202,16 @@ void sched_demo_start(void)
             for (;;) {
                 __asm__ volatile("cli; hlt");
             }
+        }
+    }
+
+    if (sched_spawn_on("fault_victim", SCHED_PRIORITY_NORMAL, 2, fault_victim,
+                       0, 2) < 0) {
+        serial_puts("RBOS_L3_SPAWN_FAIL\n");
+        serial_flush();
+        kernel_poweroff();
+        for (;;) {
+            __asm__ volatile("cli; hlt");
         }
     }
 

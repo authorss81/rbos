@@ -4,6 +4,7 @@
 #include "io.h"
 #include "memutil.h"
 #include "serial.h"
+#include "signal.h"
 
 #define PIC1_CMD 0x20
 #define PIC1_DATA 0x21
@@ -489,6 +490,51 @@ uint32_t sched_current_tid(void)
     }
 
     return current->tid;
+}
+
+uint32_t sched_current_pid(void)
+{
+    if (current == 0) {
+        return 0;
+    }
+
+    return current->pid;
+}
+
+int sched_user_fault(uint64_t addr, uint64_t error_code)
+{
+    struct sched_tcb *victim;
+    struct signal_process *process;
+
+    if (sched_ready == 0 || current == 0 || current == &tasks[0]) {
+        return -1;
+    }
+
+    victim = current;
+    process = signal_process_lookup((int)victim->pid);
+    if (process == 0) {
+        process = signal_process_create((int)victim->pid);
+    }
+    if (process != 0 && process->used != 0) {
+        (void)signal_kill((int)victim->pid, SIGSEGV);
+        (void)signal_deliver(process);
+    }
+
+    serial_puts("RBOS_L3_USER_FAULT_TERMINATED PID=");
+    serial_write_hex((uint64_t)victim->pid);
+    serial_puts(" ADDR=");
+    serial_write_hex(addr);
+    serial_puts(" ERR=");
+    serial_write_hex(error_code);
+    serial_puts("\n");
+
+    victim->state = SCHED_TERMINATED;
+    stats.exits++;
+    schedule(0);
+
+    for (;;) {
+        __asm__ volatile("cli; hlt");
+    }
 }
 
 const struct sched_stats *sched_get_stats(void)

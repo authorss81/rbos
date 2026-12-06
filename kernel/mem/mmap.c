@@ -18,6 +18,14 @@
 
 #define MMAP_FAULT_PRESENT (1ULL << 0)
 #define MMAP_FAULT_WRITE (1ULL << 1)
+#define MMAP_FAULT_USER (1ULL << 2)
+#define MMAP_FAULT_RESERVED (1ULL << 3)
+#define MMAP_FAULT_INSTRUCTION (1ULL << 4)
+#define MMAP_FAULT_VALID_MASK                                                    \
+    (MMAP_FAULT_PRESENT | MMAP_FAULT_WRITE | MMAP_FAULT_USER |                   \
+     MMAP_FAULT_RESERVED | MMAP_FAULT_INSTRUCTION)
+
+#define MMAP_ERR_OOM (-2)
 
 #define MMAP_INJECT_DISABLED 0xFFFFFFFFu
 #define MMAP_RFLAGS_IF (1ULL << 9)
@@ -44,9 +52,9 @@ static uint64_t next_swap_sequence;
 static uint32_t next_space_id = 1;
 static int mmap_ready;
 static volatile int mmap_lock_word;
-static uint32_t inject_frame_at = MMAP_INJECT_DISABLED;
-static uint32_t inject_map_at = MMAP_INJECT_DISABLED;
-static uint32_t inject_protect_at = MMAP_INJECT_DISABLED;
+static volatile uint32_t inject_frame_at = MMAP_INJECT_DISABLED;
+static volatile uint32_t inject_map_at = MMAP_INJECT_DISABLED;
+static volatile uint32_t inject_protect_at = MMAP_INJECT_DISABLED;
 
 static uint64_t align_up_page(uint64_t value)
 {
@@ -73,7 +81,7 @@ static void mmap_lock_release(uint64_t flags)
     }
 }
 
-static int inject_should_fail(uint32_t *counter)
+static int inject_should_fail(volatile uint32_t *counter)
 {
     if (*counter == MMAP_INJECT_DISABLED) {
         return 0;
@@ -209,6 +217,82 @@ static int cow_release(uint64_t phys)
     return pmm_free_frame(phys);
 }
 
+static int swap_out_page_locked(struct mmap_area *area, uint32_t index,
+                                uint32_t *slot_out)
+{
+    struct mmap_page *page = &area->pages[index];
+    struct swap_slot *slot;
+    uint32_t slot_index = 0;
+    uint64_t virt;
+
+    if (page->state != MMAP_PAGE_PRESENT) {
+        return -1;
+    }
+    if (swap_slot_alloc(&slot_index) != 0) {
+        return -1;
+    }
+
+    slot = swap_slot_lookup(slot_index);
+    if (slot == 0) {
+        swap_slot_free(slot_index);
+        return -1;
+    }
+
+    memcpy(slot->data, (void *)(uintptr_t)page->phys, MMAP_PAGE_SIZE);
+
+    virt = area->base + (uint64_t)index * MMAP_PAGE_SIZE;
+    (void)vmm_unmap_page(virt);
+    (void)cow_release(page->phys);
+
+    page->state = MMAP_PAGE_SWAPPED;
+    page->phys = 0;
+    page->writable = 0;
+    page->swap_slot = slot_index;
+    stats.reclaims++;
+
+    if (slot_out != 0) {
+        *slot_out = slot_index;
+    }
+
+    return 0;
+}
+
+static int reclaim_victim_locked(struct mmap_space *space,
+                                 struct mmap_area *exclude_area,
+                                 uint32_t exclude_index)
+{
+    if (space == 0 || space->used == 0) {
+        return -1;
+    }
+
+    for (uint32_t area_index = 0; area_index < MMAP_MAX_AREAS; ++area_index) {
+        struct mmap_area *area = &space->areas[area_index];
+
+        if (area->used == 0) {
+            continue;
+        }
+
+        for (uint32_t page_index = 0; page_index < area->page_count;
+             ++page_index) {
+            struct mmap_page *page = &area->pages[page_index];
+
+            if (area == exclude_area && page_index == exclude_index) {
+                continue;
+            }
+            if (page->state != MMAP_PAGE_PRESENT ||
+                cow_refs(page->phys) != 1U) {
+                continue;
+            }
+
+            if (swap_out_page_locked(area, page_index, 0) == 0) {
+                return 0;
+            }
+        }
+    }
+
+    return -1;
+}
+
 static int area_all_retired(const struct mmap_area *area)
 {
     for (uint32_t index = 0; index < area->page_count; ++index) {
@@ -333,8 +417,8 @@ static uint64_t cow_shared_protection(uint32_t area_flags)
     return page_protection(area_flags) & ~VMM_FLAG_WRITABLE;
 }
 
-static int map_demand_page(struct mmap_area *area, uint32_t index,
-                           uint64_t virt)
+static int map_demand_page(struct mmap_space *space, struct mmap_area *area,
+                           uint32_t index, uint64_t virt)
 {
     struct mmap_page *page = &area->pages[index];
     uint64_t phys;
@@ -345,8 +429,11 @@ static int map_demand_page(struct mmap_area *area, uint32_t index,
     }
 
     phys = pmm_alloc_frame();
+    if (phys == 0 && reclaim_victim_locked(space, area, index) == 0) {
+        phys = pmm_alloc_frame();
+    }
     if (phys == 0) {
-        return mmap_fail("frame_alloc");
+        return MMAP_ERR_OOM;
     }
 
     memset((void *)(uintptr_t)phys, 0, MMAP_PAGE_SIZE);
@@ -357,12 +444,12 @@ static int map_demand_page(struct mmap_area *area, uint32_t index,
     }
     if (vmm_map_page(virt, phys, flags) != 0) {
         (void)pmm_free_frame(phys);
-        return mmap_fail("demand_map");
+        return -1;
     }
     if (cow_acquire(phys) != 0) {
         (void)vmm_unmap_page(virt);
         (void)pmm_free_frame(phys);
-        return mmap_fail("cow_track");
+        return -1;
     }
 
     page->state = MMAP_PAGE_PRESENT;
@@ -373,7 +460,8 @@ static int map_demand_page(struct mmap_area *area, uint32_t index,
     return 0;
 }
 
-static int swap_in_page(struct mmap_area *area, uint32_t index, uint64_t virt)
+static int swap_in_page(struct mmap_space *space, struct mmap_area *area,
+                        uint32_t index, uint64_t virt)
 {
     struct mmap_page *page = &area->pages[index];
     struct swap_slot *slot = swap_slot_lookup(page->swap_slot);
@@ -381,7 +469,7 @@ static int swap_in_page(struct mmap_area *area, uint32_t index, uint64_t virt)
     uint64_t flags = page_protection(area->flags);
 
     if (slot == 0 || slot->used == 0) {
-        return mmap_fail("swap_slot");
+        return -1;
     }
 
     if (inject_should_fail(&inject_frame_at)) {
@@ -389,8 +477,11 @@ static int swap_in_page(struct mmap_area *area, uint32_t index, uint64_t virt)
     }
 
     phys = pmm_alloc_frame();
+    if (phys == 0 && reclaim_victim_locked(space, area, index) == 0) {
+        phys = pmm_alloc_frame();
+    }
     if (phys == 0) {
-        return mmap_fail("swap_frame");
+        return MMAP_ERR_OOM;
     }
 
     memcpy((void *)(uintptr_t)phys, slot->data, MMAP_PAGE_SIZE);
@@ -401,12 +492,12 @@ static int swap_in_page(struct mmap_area *area, uint32_t index, uint64_t virt)
     }
     if (vmm_map_page(virt, phys, flags) != 0) {
         (void)pmm_free_frame(phys);
-        return mmap_fail("swap_map");
+        return -1;
     }
     if (cow_acquire(phys) != 0) {
         (void)vmm_unmap_page(virt);
         (void)pmm_free_frame(phys);
-        return mmap_fail("swap_cow");
+        return -1;
     }
 
     swap_slot_free(page->swap_slot);
@@ -418,7 +509,8 @@ static int swap_in_page(struct mmap_area *area, uint32_t index, uint64_t virt)
     return 0;
 }
 
-static int cow_fault_page(struct mmap_area *area, uint32_t index, uint64_t virt)
+static int cow_fault_page(struct mmap_space *space, struct mmap_area *area,
+                          uint32_t index, uint64_t virt)
 {
     struct mmap_page *page = &area->pages[index];
     uint64_t old_phys = page->phys;
@@ -432,8 +524,12 @@ static int cow_fault_page(struct mmap_area *area, uint32_t index, uint64_t virt)
         }
 
         new_phys = pmm_alloc_frame();
+        if (new_phys == 0 &&
+            reclaim_victim_locked(space, area, index) == 0) {
+            new_phys = pmm_alloc_frame();
+        }
         if (new_phys == 0) {
-            return mmap_fail("cow_frame");
+            return MMAP_ERR_OOM;
         }
 
         memcpy((void *)(uintptr_t)new_phys, (void *)(uintptr_t)old_phys,
@@ -441,18 +537,18 @@ static int cow_fault_page(struct mmap_area *area, uint32_t index, uint64_t virt)
 
         if (cow_acquire(new_phys) != 0) {
             (void)pmm_free_frame(new_phys);
-            return mmap_fail("cow_track");
+            return -1;
         }
         if (vmm_remap_page(virt, new_phys, flags) != 0) {
             (void)cow_release(new_phys);
-            return mmap_fail("cow_map");
+            return -1;
         }
 
         (void)cow_release(old_phys);
         page->phys = new_phys;
     } else {
         if (vmm_protect_page(virt, flags) != 0) {
-            return mmap_fail("cow_protect");
+            return -1;
         }
     }
 
@@ -1004,10 +1100,8 @@ int mmap_reclaim(struct mmap_space *space, void *addr, uint32_t *swap_slot_out)
 {
     struct mmap_area *area = 0;
     uint32_t page_index = 0;
-    struct mmap_page *page;
-    struct swap_slot *slot;
     uint32_t slot_index = 0;
-    uint64_t virt;
+    uint64_t raw;
     uint64_t lock_flags;
     int result = -1;
 
@@ -1015,47 +1109,24 @@ int mmap_reclaim(struct mmap_space *space, void *addr, uint32_t *swap_slot_out)
         return -1;
     }
 
+    raw = (uint64_t)(uintptr_t)addr;
+    if ((raw % MMAP_PAGE_SIZE) != 0) {
+        return -1;
+    }
+
     lock_flags = mmap_lock_acquire();
     if (space->used == 0 ||
-        resolve_in_space(space, (uint64_t)(uintptr_t)addr, &area,
-                         &page_index) == 0) {
+        resolve_in_space(space, raw, &area, &page_index) == 0) {
         mmap_lock_release(lock_flags);
         return -1;
     }
 
-    page = &area->pages[page_index];
-    if (page->state != MMAP_PAGE_PRESENT) {
-        mmap_lock_release(lock_flags);
-        return -1;
+    if (swap_out_page_locked(area, page_index, &slot_index) == 0) {
+        if (swap_slot_out != 0) {
+            *swap_slot_out = slot_index;
+        }
+        result = 0;
     }
-
-    if (swap_slot_alloc(&slot_index) != 0) {
-        mmap_lock_release(lock_flags);
-        return -1;
-    }
-
-    slot = swap_slot_lookup(slot_index);
-    if (slot == 0) {
-        mmap_lock_release(lock_flags);
-        return -1;
-    }
-
-    memcpy(slot->data, (void *)(uintptr_t)page->phys, MMAP_PAGE_SIZE);
-
-    virt = area->base + (uint64_t)page_index * MMAP_PAGE_SIZE;
-    (void)vmm_unmap_page(virt);
-    (void)cow_release(page->phys);
-
-    page->state = MMAP_PAGE_SWAPPED;
-    page->phys = 0;
-    page->writable = 0;
-    page->swap_slot = slot_index;
-    stats.reclaims++;
-
-    if (swap_slot_out != 0) {
-        *swap_slot_out = slot_index;
-    }
-    result = 0;
 
     mmap_lock_release(lock_flags);
     return result;
@@ -1084,7 +1155,13 @@ int mmap_handle_page_fault(uint64_t addr, uint64_t error_code)
     uint64_t virt;
     uint64_t lock_flags;
     int writable;
+    int executable;
     int result = -1;
+
+    if ((error_code & ~MMAP_FAULT_VALID_MASK) != 0 ||
+        (error_code & MMAP_FAULT_RESERVED) != 0) {
+        return -1;
+    }
 
     lock_flags = mmap_lock_acquire();
     if (mmap_ready == 0 || current_space == 0) {
@@ -1100,7 +1177,12 @@ int mmap_handle_page_fault(uint64_t addr, uint64_t error_code)
 
     page = &area->pages[page_index];
     writable = (area->flags & MMAP_PROT_WRITE) != 0;
+    executable = (area->flags & MMAP_PROT_EXEC) != 0;
 
+    if ((error_code & MMAP_FAULT_INSTRUCTION) != 0 && executable == 0) {
+        mmap_lock_release(lock_flags);
+        return -1;
+    }
     if ((error_code & MMAP_FAULT_WRITE) != 0 && writable == 0) {
         mmap_lock_release(lock_flags);
         return -1;
@@ -1110,13 +1192,14 @@ int mmap_handle_page_fault(uint64_t addr, uint64_t error_code)
 
     if ((error_code & MMAP_FAULT_PRESENT) == 0) {
         if (page->state == MMAP_PAGE_UNMAPPED) {
-            result = map_demand_page(area, page_index, virt);
+            result = map_demand_page(space, area, page_index, virt);
         } else if (page->state == MMAP_PAGE_SWAPPED) {
-            result = swap_in_page(area, page_index, virt);
+            result = swap_in_page(space, area, page_index, virt);
         }
-    } else if ((error_code & MMAP_FAULT_WRITE) != 0 &&
+    } else if (page->state == MMAP_PAGE_PRESENT &&
+               (error_code & MMAP_FAULT_WRITE) != 0 &&
                page->writable == 0) {
-        result = cow_fault_page(area, page_index, virt);
+        result = cow_fault_page(space, area, page_index, virt);
     }
 
     mmap_lock_release(lock_flags);
@@ -2285,7 +2368,7 @@ static int mmap_test_lifecycle(void)
     }
     child_page = (volatile uint64_t *)mmap_area_base(swap_child, 0);
     if (child_page == 0 ||
-        vmm_translate((uint64_t)(uintptr_t)child_page, &phys) == 0) {
+        vmm_translate((uint64_t)(uintptr_t)child_page, &phys) != 0) {
         return mmap_fail("life_swap_child_pending");
     }
     if (mmap_space_destroy(swap_parent) != 0 ||
@@ -2333,7 +2416,7 @@ static int mmap_test_lifecycle(void)
     if (mmap_unmap(swap_space, (void *)(uintptr_t)page, MMAP_PAGE_SIZE) != 0 ||
         swap_slots_used() + 1U != slots_before ||
         stats.areas + 1ULL != area_before ||
-        vmm_translate((uint64_t)(uintptr_t)page, &phys) == 0) {
+        vmm_translate((uint64_t)(uintptr_t)page, &phys) != 0) {
         return mmap_fail("life_unmap_swapped");
     }
     if (mmap_space_destroy(swap_space) != 0) {
@@ -2366,7 +2449,7 @@ static int mmap_test_lifecycle(void)
         return mmap_fail("life_cow_shared");
     }
     if (mmap_unmap(cow_parent, parent_base, MMAP_PAGE_SIZE) != 0 ||
-        vmm_translate((uint64_t)(uintptr_t)parent_base, &phys) == 0 ||
+        vmm_translate((uint64_t)(uintptr_t)parent_base, &phys) != 0 ||
         cow_refs(shared_phys) != 1U ||
         pmm_frame_is_used(shared_phys) == 0 ||
         child_page[0] != 0xAAAABBBBCCCCDDDDULL) {
@@ -2489,6 +2572,837 @@ static int mmap_test_resource(void)
     return 0;
 }
 
+static int mmap_test_user_faults(void)
+{
+    struct mmap_space *space = mmap_space_create();
+    volatile uint64_t *read_only;
+    volatile uint64_t *non_exec;
+    uint64_t fault_addr = 0;
+    uint64_t fault_error = 0;
+    uint64_t phys = 0;
+    uint64_t flags = 0;
+    uint64_t demands;
+    uint64_t cows;
+
+    if (space == 0) {
+        return mmap_fail("userfault_space");
+    }
+    if (mmap_set_current_space(space) != 0) {
+        return mmap_fail("userfault_bind");
+    }
+
+    read_only = (volatile uint64_t *)mmap_anon(space, MMAP_PAGE_SIZE,
+                                               MMAP_PROT_READ |
+                                                   MMAP_MAP_ANONYMOUS |
+                                                   MMAP_MAP_PRIVATE);
+    if (read_only == 0) {
+        return mmap_fail("userfault_map");
+    }
+    if (mmap_handle_page_fault((uint64_t)(uintptr_t)read_only, 0) != 0) {
+        return mmap_fail("userfault_demand");
+    }
+
+    demands = stats.demand_faults;
+    cows = stats.cow_faults;
+    if (gdt_ring3_fault_probe((uint64_t)(uintptr_t)read_only,
+                              GDT_RING3_FAULT_WRITE, &fault_addr,
+                              &fault_error) != 0) {
+        return mmap_fail("userfault_readonly_survive");
+    }
+    if (fault_addr != (uint64_t)(uintptr_t)read_only ||
+        (fault_error & (MMAP_FAULT_PRESENT | MMAP_FAULT_WRITE |
+                        MMAP_FAULT_USER)) !=
+            (MMAP_FAULT_PRESENT | MMAP_FAULT_WRITE | MMAP_FAULT_USER)) {
+        return mmap_fail("userfault_readonly_code");
+    }
+    if (read_only[0] != 0ULL || stats.demand_faults != demands ||
+        stats.cow_faults != cows) {
+        return mmap_fail("userfault_readonly_state");
+    }
+    flags = 0;
+    if (vmm_query_page((uint64_t)(uintptr_t)read_only, &phys, &flags) == 0 ||
+        (flags & VMM_FLAG_WRITABLE) != 0) {
+        return mmap_fail("userfault_readonly_pte");
+    }
+
+    if (vmm_nx_supported() != 0) {
+        non_exec = (volatile uint64_t *)mmap_anon(space, MMAP_PAGE_SIZE,
+                                                  MMAP_PROT_READ |
+                                                      MMAP_MAP_ANONYMOUS |
+                                                      MMAP_MAP_PRIVATE);
+        if (non_exec == 0) {
+            return mmap_fail("userfault_nx_map");
+        }
+        if (mmap_handle_page_fault((uint64_t)(uintptr_t)non_exec, 0) != 0) {
+            return mmap_fail("userfault_nx_demand");
+        }
+        demands = stats.demand_faults;
+        cows = stats.cow_faults;
+        if (gdt_ring3_fault_probe((uint64_t)(uintptr_t)non_exec,
+                                  GDT_RING3_FAULT_FETCH, &fault_addr,
+                                  &fault_error) != 0) {
+            return mmap_fail("userfault_nx_survive");
+        }
+        if (fault_addr != (uint64_t)(uintptr_t)non_exec ||
+            (fault_error & (MMAP_FAULT_PRESENT | MMAP_FAULT_INSTRUCTION |
+                            MMAP_FAULT_USER)) !=
+                (MMAP_FAULT_PRESENT | MMAP_FAULT_INSTRUCTION |
+                 MMAP_FAULT_USER)) {
+            return mmap_fail("userfault_nx_code");
+        }
+        if (stats.demand_faults != demands || stats.cow_faults != cows) {
+            return mmap_fail("userfault_nx_state");
+        }
+    }
+
+    demands = stats.demand_faults;
+    if (gdt_ring3_fault_probe(0, GDT_RING3_FAULT_WRITE, &fault_addr,
+                              &fault_error) != 0) {
+        return mmap_fail("userfault_unmapped_survive");
+    }
+    if (fault_addr != 0ULL || (fault_error & MMAP_FAULT_USER) == 0) {
+        return mmap_fail("userfault_unmapped_code");
+    }
+    if (stats.demand_faults != demands) {
+        return mmap_fail("userfault_unmapped_state");
+    }
+
+    serial_puts("RBOS_L2_MMAP_USER_FAULT_RECOVER_OK NX=");
+    serial_write_hex((uint64_t)vmm_nx_supported());
+    serial_puts("\n");
+
+    if (mmap_space_destroy(space) != 0) {
+        return mmap_fail("userfault_destroy");
+    }
+
+    return 0;
+}
+
+static int mmap_test_malformed_faults(void)
+{
+    struct mmap_space *space = mmap_space_create();
+    volatile uint8_t *base;
+    uint8_t *page0;
+    uint8_t *page1;
+    uint8_t *page2;
+    uint64_t phys = 0;
+    uint64_t demands;
+    uint32_t slot = 0;
+
+    if (space == 0) {
+        return mmap_fail("malformed_space");
+    }
+    if (mmap_set_current_space(space) != 0) {
+        return mmap_fail("malformed_bind");
+    }
+
+    base = (volatile uint8_t *)mmap_anon(space, 4 * MMAP_PAGE_SIZE,
+                                         MMAP_PROT_READ | MMAP_PROT_WRITE |
+                                             MMAP_MAP_ANONYMOUS |
+                                             MMAP_MAP_PRIVATE);
+    if (base == 0) {
+        return mmap_fail("malformed_map");
+    }
+    page0 = (uint8_t *)(uintptr_t)base;
+    page1 = page0 + MMAP_PAGE_SIZE;
+    page2 = page0 + 2 * MMAP_PAGE_SIZE;
+
+    demands = stats.demand_faults;
+    if (mmap_handle_page_fault((uint64_t)(uintptr_t)page0,
+                               MMAP_FAULT_PRESENT | MMAP_FAULT_WRITE) == 0 ||
+        mmap_handle_page_fault((uint64_t)(uintptr_t)page0,
+                               MMAP_FAULT_RESERVED) == 0 ||
+        mmap_handle_page_fault((uint64_t)(uintptr_t)page0,
+                               MMAP_FAULT_INSTRUCTION) == 0 ||
+        mmap_handle_page_fault((uint64_t)(uintptr_t)page0,
+                               MMAP_FAULT_INSTRUCTION |
+                                   MMAP_FAULT_PRESENT) == 0) {
+        return mmap_fail("malformed_unmapped");
+    }
+    if (stats.demand_faults != demands ||
+        vmm_translate((uint64_t)(uintptr_t)page0, &phys) != 0) {
+        return mmap_fail("malformed_unmapped_state");
+    }
+
+    if (mmap_handle_page_fault((uint64_t)(uintptr_t)page1,
+                               MMAP_FAULT_WRITE) != 0) {
+        return mmap_fail("malformed_swap_prepare");
+    }
+    if (mmap_reclaim(space, page1, &slot) != 0) {
+        return mmap_fail("malformed_swap_reclaim");
+    }
+    if (mmap_handle_page_fault((uint64_t)(uintptr_t)page1,
+                               MMAP_FAULT_PRESENT | MMAP_FAULT_WRITE) == 0) {
+        return mmap_fail("malformed_swapped");
+    }
+    if (mmap_handle_page_fault((uint64_t)(uintptr_t)page1,
+                               MMAP_FAULT_INSTRUCTION | MMAP_FAULT_PRESENT) ==
+        0) {
+        return mmap_fail("malformed_swapped_fetch");
+    }
+
+    if (mmap_handle_page_fault((uint64_t)(uintptr_t)page2,
+                               MMAP_FAULT_WRITE) != 0) {
+        return mmap_fail("malformed_retire_prepare");
+    }
+    if (mmap_unmap(space, page2, MMAP_PAGE_SIZE) != 0) {
+        return mmap_fail("malformed_retire");
+    }
+    if (mmap_handle_page_fault((uint64_t)(uintptr_t)page2,
+                               MMAP_FAULT_PRESENT | MMAP_FAULT_WRITE) == 0 ||
+        mmap_handle_page_fault((uint64_t)(uintptr_t)page2,
+                               MMAP_FAULT_WRITE) == 0 ||
+        mmap_reclaim(space, page2, &slot) == 0) {
+        return mmap_fail("malformed_retired");
+    }
+
+    serial_puts("RBOS_L2_MMAP_MALFORMED_OK\n");
+
+    if (mmap_space_destroy(space) != 0) {
+        return mmap_fail("malformed_destroy");
+    }
+
+    return 0;
+}
+
+static int mmap_test_fork_children(void)
+{
+    struct mmap_space *parent = mmap_space_create();
+    struct mmap_space *child = mmap_space_create();
+    struct mmap_space *grand = mmap_space_create();
+    volatile uint64_t *page;
+    uint64_t shared = 0;
+    uint64_t phys = 0;
+    void *parent_base;
+    void *child_base;
+    void *grand_base;
+
+    if (parent == 0 || child == 0 || grand == 0) {
+        return mmap_fail("tree_space");
+    }
+    if (mmap_set_current_space(parent) != 0) {
+        return mmap_fail("tree_bind_parent");
+    }
+
+    page = (volatile uint64_t *)mmap_anon(parent, MMAP_PAGE_SIZE,
+                                         MMAP_PROT_READ | MMAP_PROT_WRITE |
+                                             MMAP_MAP_ANONYMOUS |
+                                             MMAP_MAP_PRIVATE);
+    if (page == 0) {
+        return mmap_fail("tree_map");
+    }
+    page[0] = 0x1111111111111111ULL;
+    if (vmm_translate((uint64_t)(uintptr_t)page, &shared) == 0) {
+        return mmap_fail("tree_present");
+    }
+    if (mmap_fork(parent, child) != 0 || mmap_fork(child, grand) != 0) {
+        return mmap_fail("tree_fork");
+    }
+    if (cow_refs(shared) != 3U) {
+        return mmap_fail("tree_refs3");
+    }
+
+    parent_base = mmap_area_base(parent, 0);
+    child_base = mmap_area_base(child, 0);
+    grand_base = mmap_area_base(grand, 0);
+    if (parent_base == 0 || child_base == 0 || grand_base == 0 ||
+        parent_base == child_base || child_base == grand_base) {
+        return mmap_fail("tree_bases");
+    }
+
+    if (mmap_set_current_space(child) != 0) {
+        return mmap_fail("tree_bind_child");
+    }
+    ((volatile uint64_t *)child_base)[0] = 0x2222222222222222ULL;
+    if (cow_refs(shared) != 2U ||
+        ((volatile uint64_t *)child_base)[0] != 0x2222222222222222ULL) {
+        return mmap_fail("tree_child_split");
+    }
+
+    if (mmap_set_current_space(grand) != 0) {
+        return mmap_fail("tree_bind_grand");
+    }
+    ((volatile uint64_t *)grand_base)[0] = 0x3333333333333333ULL;
+    if (cow_refs(shared) != 1U ||
+        ((volatile uint64_t *)grand_base)[0] != 0x3333333333333333ULL) {
+        return mmap_fail("tree_grand_split");
+    }
+
+    if (mmap_set_current_space(parent) != 0) {
+        return mmap_fail("tree_rebind_parent");
+    }
+    ((volatile uint64_t *)parent_base)[0] = 0x4444444444444444ULL;
+    if (cow_refs(shared) != 1U ||
+        pmm_frame_is_used(shared) == 0 ||
+        ((volatile uint64_t *)parent_base)[0] != 0x4444444444444444ULL ||
+        ((volatile uint64_t *)child_base)[0] != 0x2222222222222222ULL ||
+        ((volatile uint64_t *)grand_base)[0] != 0x3333333333333333ULL) {
+        return mmap_fail("tree_isolate");
+    }
+    if (vmm_translate((uint64_t)(uintptr_t)parent_base, &phys) == 0 ||
+        phys == 0) {
+        return mmap_fail("tree_parent_pte");
+    }
+
+    serial_puts("RBOS_L2_MMAP_FORK_TREE_OK\n");
+
+    if (mmap_space_destroy(grand) != 0 ||
+        mmap_space_destroy(child) != 0 ||
+        mmap_space_destroy(parent) != 0) {
+        return mmap_fail("tree_destroy");
+    }
+
+    return 0;
+}
+
+static int mmap_test_mixed_fork(void)
+{
+    struct mmap_space *parent = mmap_space_create();
+    struct mmap_space *child = mmap_space_create();
+    volatile uint8_t *base;
+    uint64_t phys = 0;
+    uint32_t slot = 0;
+    uint32_t slots_before;
+    void *child_base;
+    uint8_t *child_page0;
+    uint8_t *child_page1;
+    uint8_t *child_page2;
+    uint8_t *child_page3;
+
+    if (parent == 0 || child == 0) {
+        return mmap_fail("mixed_space");
+    }
+    if (mmap_set_current_space(parent) != 0) {
+        return mmap_fail("mixed_bind_parent");
+    }
+
+    base = (volatile uint8_t *)mmap_anon(parent, 4 * MMAP_PAGE_SIZE,
+                                         MMAP_PROT_READ | MMAP_PROT_WRITE |
+                                             MMAP_MAP_ANONYMOUS |
+                                             MMAP_MAP_PRIVATE);
+    if (base == 0) {
+        return mmap_fail("mixed_map");
+    }
+    base[0] = 0x10;
+    base[MMAP_PAGE_SIZE] = 0x11;
+    base[3 * MMAP_PAGE_SIZE] = 0x13;
+    if (mmap_reclaim(parent, (void *)(uintptr_t)(base + MMAP_PAGE_SIZE),
+                     &slot) != 0) {
+        return mmap_fail("mixed_reclaim");
+    }
+    if (mmap_unmap(parent, (void *)(uintptr_t)(base + 3 * MMAP_PAGE_SIZE),
+                   MMAP_PAGE_SIZE) != 0) {
+        return mmap_fail("mixed_retire");
+    }
+
+    slots_before = swap_slots_used();
+    if (mmap_fork(parent, child) != 0) {
+        return mmap_fail("mixed_fork");
+    }
+    if (swap_slots_used() != slots_before + 1U) {
+        return mmap_fail("mixed_slot_copy");
+    }
+
+    child_base = mmap_area_base(child, 0);
+    if (child_base == 0) {
+        return mmap_fail("mixed_child_base");
+    }
+    child_page0 = (uint8_t *)(uintptr_t)child_base;
+    child_page1 = child_page0 + MMAP_PAGE_SIZE;
+    child_page2 = child_page0 + 2 * MMAP_PAGE_SIZE;
+    child_page3 = child_page0 + 3 * MMAP_PAGE_SIZE;
+
+    if (mmap_set_current_space(child) != 0) {
+        return mmap_fail("mixed_bind_child");
+    }
+    child_page0[0] = 0x20;
+    if (child_page0[0] != 0x20 || base[0] != 0x10) {
+        return mmap_fail("mixed_child_present");
+    }
+    if (mmap_handle_page_fault((uint64_t)(uintptr_t)child_page1,
+                               MMAP_FAULT_WRITE) != 0 ||
+        child_page1[0] != 0x11) {
+        return mmap_fail("mixed_child_swapin");
+    }
+    child_page1[0] = 0x21;
+    if (child_page1[0] != 0x21) {
+        return mmap_fail("mixed_child_swapwrite");
+    }
+    child_page2[0] = 0x22;
+    if (child_page2[0] != 0x22) {
+        return mmap_fail("mixed_child_demand");
+    }
+    if (mmap_handle_page_fault((uint64_t)(uintptr_t)child_page3,
+                               MMAP_FAULT_WRITE) == 0 ||
+        mmap_reclaim(child, child_page3, &slot) == 0) {
+        return mmap_fail("mixed_child_retired");
+    }
+    if (swap_slots_used() != slots_before) {
+        return mmap_fail("mixed_child_slots");
+    }
+
+    if (mmap_set_current_space(parent) != 0) {
+        return mmap_fail("mixed_rebind_parent");
+    }
+    if (mmap_handle_page_fault((uint64_t)(uintptr_t)(base + MMAP_PAGE_SIZE),
+                               MMAP_FAULT_WRITE) != 0 ||
+        base[MMAP_PAGE_SIZE] != 0x11) {
+        return mmap_fail("mixed_parent_swapin");
+    }
+    if (swap_slots_used() + 1U != slots_before || base[0] != 0x10) {
+        return mmap_fail("mixed_parent_state");
+    }
+    if (vmm_translate((uint64_t)(uintptr_t)(base + 3 * MMAP_PAGE_SIZE),
+                      &phys) != 0) {
+        return mmap_fail("mixed_parent_retired");
+    }
+
+    serial_puts("RBOS_L2_MMAP_MIXED_FORK_OK\n");
+
+    if (mmap_space_destroy(child) != 0 ||
+        mmap_space_destroy(parent) != 0) {
+        return mmap_fail("mixed_destroy");
+    }
+
+    return 0;
+}
+
+static int mmap_test_swap_full_fork(void)
+{
+    struct mmap_space *filler = mmap_space_create();
+    struct mmap_space *parent = mmap_space_create();
+    struct mmap_space *child = mmap_space_create();
+    volatile uint8_t *filler_base;
+    volatile uint8_t *parent_base;
+    uint64_t phys = 0;
+    uint64_t flags = 0;
+    uint64_t area_before;
+    uint32_t slot = 0;
+    void *child_base;
+    uint8_t *parent_page0;
+    uint8_t *parent_page1;
+
+    if (filler == 0 || parent == 0 || child == 0) {
+        return mmap_fail("full_space");
+    }
+
+    filler_base = (volatile uint8_t *)mmap_anon(filler,
+                                                63 * MMAP_PAGE_SIZE,
+                                                MMAP_PROT_READ |
+                                                    MMAP_PROT_WRITE |
+                                                    MMAP_MAP_ANONYMOUS |
+                                                    MMAP_MAP_PRIVATE);
+    if (filler_base == 0) {
+        return mmap_fail("full_filler_map");
+    }
+    if (mmap_set_current_space(filler) != 0) {
+        return mmap_fail("full_bind_filler");
+    }
+    for (uint32_t page = 0; page < 63; ++page) {
+        filler_base[page * MMAP_PAGE_SIZE] = (uint8_t)(page + 1U);
+    }
+    for (uint32_t page = 0; page < 63; ++page) {
+        if (mmap_reclaim(filler,
+                         (void *)(uintptr_t)(filler_base +
+                                             page * MMAP_PAGE_SIZE),
+                         &slot) != 0) {
+            return mmap_fail("full_filler_reclaim");
+        }
+    }
+    if (swap_slots_used() != 63U) {
+        return mmap_fail("full_filler_slots");
+    }
+
+    if (mmap_set_current_space(parent) != 0) {
+        return mmap_fail("full_bind_parent");
+    }
+    parent_base = (volatile uint8_t *)mmap_anon(parent, 2 * MMAP_PAGE_SIZE,
+                                                MMAP_PROT_READ |
+                                                    MMAP_PROT_WRITE |
+                                                    MMAP_MAP_ANONYMOUS |
+                                                    MMAP_MAP_PRIVATE);
+    if (parent_base == 0) {
+        return mmap_fail("full_parent_map");
+    }
+    parent_page0 = (uint8_t *)(uintptr_t)parent_base;
+    parent_page1 = parent_page0 + MMAP_PAGE_SIZE;
+    parent_page0[0] = 0x55;
+    parent_page1[0] = 0x66;
+    if (mmap_reclaim(parent, parent_page0, &slot) != 0) {
+        return mmap_fail("full_parent_reclaim");
+    }
+    if (swap_slots_used() != MMAP_SWAP_SLOTS) {
+        return mmap_fail("full_slots_full");
+    }
+
+    area_before = stats.areas;
+    if (mmap_fork(parent, child) == 0) {
+        return mmap_fail("full_fork_accept");
+    }
+    if (swap_slots_used() != MMAP_SWAP_SLOTS ||
+        stats.areas != area_before || mmap_area_base(child, 0) != 0) {
+        return mmap_fail("full_fork_rollback");
+    }
+    if (vmm_query_page((uint64_t)(uintptr_t)parent_page1, &phys, &flags) == 0 ||
+        (flags & VMM_FLAG_WRITABLE) == 0 || parent_page1[0] != 0x66) {
+        return mmap_fail("full_parent_preserved");
+    }
+    if (vmm_translate((uint64_t)(uintptr_t)parent_page0, &phys) != 0 ||
+        parent_page1[0] != 0x66) {
+        return mmap_fail("full_parent_swapped");
+    }
+
+    if (mmap_space_destroy(filler) != 0) {
+        return mmap_fail("full_filler_destroy");
+    }
+    if (swap_slots_used() != 1U) {
+        return mmap_fail("full_filler_release");
+    }
+
+    if (mmap_fork(parent, child) != 0) {
+        return mmap_fail("full_fork_retry");
+    }
+    if (mmap_set_current_space(child) != 0) {
+        return mmap_fail("full_bind_child");
+    }
+    child_base = mmap_area_base(child, 0);
+    if (child_base == 0) {
+        return mmap_fail("full_child_base");
+    }
+    if (mmap_handle_page_fault((uint64_t)(uintptr_t)child_base,
+                               MMAP_FAULT_WRITE) != 0 ||
+        ((uint8_t *)(uintptr_t)child_base)[0] != 0x55 ||
+        ((uint8_t *)(uintptr_t)child_base)[MMAP_PAGE_SIZE] != 0x66) {
+        return mmap_fail("full_child_data");
+    }
+
+    serial_puts("RBOS_L2_MMAP_SWAP_FULL_OK\n");
+
+    if (mmap_space_destroy(child) != 0 ||
+        mmap_space_destroy(parent) != 0) {
+        return mmap_fail("full_destroy");
+    }
+
+    return 0;
+}
+
+static int reclaim_victim_oom_test(void)
+{
+    struct mmap_space *space = mmap_space_create();
+    volatile uint8_t *base;
+    uint64_t head = 0;
+    uint64_t phys = 0;
+    uint64_t demands;
+    uint64_t reclaims;
+    uint64_t areas;
+    int result;
+
+    if (space == 0) {
+        return mmap_fail("oom_space");
+    }
+    if (mmap_set_current_space(space) != 0) {
+        return mmap_fail("oom_bind");
+    }
+
+    base = (volatile uint8_t *)mmap_anon(space, 2 * MMAP_PAGE_SIZE,
+                                         MMAP_PROT_READ | MMAP_PROT_WRITE |
+                                             MMAP_MAP_ANONYMOUS |
+                                             MMAP_MAP_PRIVATE);
+    if (base == 0) {
+        return mmap_fail("oom_map");
+    }
+    base[0] = 0x77;
+
+    demands = stats.demand_faults;
+    reclaims = stats.reclaims;
+    areas = stats.areas;
+    while (1) {
+        uint64_t frame = pmm_alloc_frame();
+
+        if (frame == 0) {
+            break;
+        }
+        *(uint64_t *)(uintptr_t)frame = head;
+        head = frame;
+    }
+    if (pmm_free_frames() != 0) {
+        return mmap_fail("oom_reserve");
+    }
+
+    result = mmap_handle_page_fault((uint64_t)(uintptr_t)(base + MMAP_PAGE_SIZE),
+                                    MMAP_FAULT_WRITE);
+    if (result != 0 || stats.reclaims != reclaims + 1ULL ||
+        stats.demand_faults != demands + 1ULL || stats.areas != areas ||
+        vmm_translate((uint64_t)(uintptr_t)base, &phys) != 0) {
+        return mmap_fail("oom_reclaim");
+    }
+
+    while (head != 0) {
+        uint64_t next = *(uint64_t *)(uintptr_t)head;
+
+        (void)pmm_free_frame(head);
+        head = next;
+    }
+
+    if (base[0] != 0x77 ||
+        base[MMAP_PAGE_SIZE] != 0x00) {
+        return mmap_fail("oom_reclaim_data");
+    }
+    base[MMAP_PAGE_SIZE] = 0x88;
+    if (base[MMAP_PAGE_SIZE] != 0x88) {
+        return mmap_fail("oom_reclaim_write");
+    }
+
+    serial_puts("RBOS_L2_MMAP_OOM_OK\n");
+
+    if (mmap_space_destroy(space) != 0) {
+        return mmap_fail("oom_destroy");
+    }
+
+    return 0;
+}
+
+static int mmap_test_real_oom(void)
+{
+    struct mmap_space *space = mmap_space_create();
+    volatile uint8_t *base;
+    uint64_t head = 0;
+    uint64_t phys = 0;
+    uint64_t demands;
+    uint64_t reclaims;
+    int result;
+
+    if (space == 0) {
+        return mmap_fail("real_oom_space");
+    }
+    if (mmap_set_current_space(space) != 0) {
+        return mmap_fail("real_oom_bind");
+    }
+
+    base = (volatile uint8_t *)mmap_anon(space, MMAP_PAGE_SIZE,
+                                         MMAP_PROT_READ | MMAP_PROT_WRITE |
+                                             MMAP_MAP_ANONYMOUS |
+                                             MMAP_MAP_PRIVATE);
+    if (base == 0) {
+        return mmap_fail("real_oom_map");
+    }
+    demands = stats.demand_faults;
+    reclaims = stats.reclaims;
+
+    while (1) {
+        uint64_t frame = pmm_alloc_frame();
+
+        if (frame == 0) {
+            break;
+        }
+        *(uint64_t *)(uintptr_t)frame = head;
+        head = frame;
+    }
+    if (pmm_free_frames() != 0) {
+        return mmap_fail("real_oom_reserve");
+    }
+
+    result = mmap_handle_page_fault((uint64_t)(uintptr_t)base,
+                                    MMAP_FAULT_WRITE);
+    if (result != MMAP_ERR_OOM || stats.demand_faults != demands ||
+        stats.reclaims != reclaims ||
+        vmm_translate((uint64_t)(uintptr_t)base, &phys) != 0) {
+        return mmap_fail("real_oom_rollback");
+    }
+
+    while (head != 0) {
+        uint64_t next = *(uint64_t *)(uintptr_t)head;
+
+        (void)pmm_free_frame(head);
+        head = next;
+    }
+    if (mmap_handle_page_fault((uint64_t)(uintptr_t)base,
+                               MMAP_FAULT_WRITE) != 0) {
+        return mmap_fail("real_oom_retry");
+    }
+    base[0] = 0x99;
+    if (base[0] != 0x99) {
+        return mmap_fail("real_oom_data");
+    }
+
+    serial_puts("RBOS_L2_MMAP_REAL_OOM_OK\n");
+
+    if (mmap_space_destroy(space) != 0) {
+        return mmap_fail("real_oom_destroy");
+    }
+
+    return reclaim_victim_oom_test();
+}
+
+static int mmap_test_public_api(void)
+{
+    struct mmap_space *space = mmap_space_create();
+    struct mmap_space *child = mmap_space_create();
+    struct mmap_space *doomed = mmap_space_create();
+    void *first;
+    void *second;
+    void *swapped;
+    void *retired;
+    void *unaligned;
+    uint64_t phys = 0;
+    uint64_t area_count;
+    uint32_t slot = 0;
+
+    if (space == 0 || child == 0 || doomed == 0) {
+        return mmap_fail("api_space");
+    }
+
+    if (mmap_unmap(0, (void *)(uintptr_t)MMAP_PAGE_SIZE,
+                   MMAP_PAGE_SIZE) == 0 ||
+        mmap_unmap(space, 0, MMAP_PAGE_SIZE) == 0 ||
+        mmap_reclaim(0, (void *)(uintptr_t)MMAP_PAGE_SIZE, &slot) == 0 ||
+        mmap_fork(0, child) == 0 || mmap_fork(space, 0) == 0 ||
+        mmap_space_destroy(0) == 0) {
+        return mmap_fail("api_null");
+    }
+
+    first = mmap_anon(space, 2 * MMAP_PAGE_SIZE,
+                      MMAP_PROT_READ | MMAP_PROT_WRITE |
+                          MMAP_MAP_ANONYMOUS | MMAP_MAP_PRIVATE);
+    second = mmap_anon(space, MMAP_PAGE_SIZE,
+                       MMAP_PROT_READ | MMAP_PROT_WRITE |
+                           MMAP_MAP_ANONYMOUS | MMAP_MAP_PRIVATE);
+    if (first == 0 || second == 0 ||
+        second != (void *)(uintptr_t)((uint8_t *)first + 2 * MMAP_PAGE_SIZE)) {
+        return mmap_fail("api_adjacent");
+    }
+    if (mmap_set_current_space(space) != 0) {
+        return mmap_fail("api_bind");
+    }
+    ((volatile uint8_t *)first)[0] = 0x01;
+    ((volatile uint8_t *)first)[MMAP_PAGE_SIZE] = 0x02;
+    ((volatile uint8_t *)second)[0] = 0x03;
+    if (mmap_unmap(space, first, (size_t)-1) == 0 ||
+        mmap_unmap(space, (void *)(uintptr_t)MMAP_VIRTUAL_LIMIT,
+                   MMAP_PAGE_SIZE) == 0) {
+        return mmap_fail("api_length");
+    }
+    area_count = stats.areas;
+    if (mmap_unmap(space, first, 3 * MMAP_PAGE_SIZE) != 0 ||
+        stats.areas + 2ULL != area_count) {
+        return mmap_fail("api_span");
+    }
+    if (vmm_translate((uint64_t)(uintptr_t)first, &phys) != 0 ||
+        vmm_translate((uint64_t)(uintptr_t)second, &phys) != 0) {
+        return mmap_fail("api_span_live");
+    }
+
+    swapped = mmap_anon(space, MMAP_PAGE_SIZE,
+                        MMAP_PROT_READ | MMAP_PROT_WRITE |
+                            MMAP_MAP_ANONYMOUS | MMAP_MAP_PRIVATE);
+    if (swapped == 0) {
+        return mmap_fail("api_swap_map");
+    }
+    ((volatile uint8_t *)swapped)[0] = 0x04;
+    if (mmap_reclaim(space, swapped, &slot) != 0 ||
+        mmap_reclaim(space, swapped, &slot) == 0) {
+        return mmap_fail("api_double_reclaim");
+    }
+
+    retired = mmap_anon(space, 2 * MMAP_PAGE_SIZE,
+                        MMAP_PROT_READ | MMAP_PROT_WRITE |
+                            MMAP_MAP_ANONYMOUS | MMAP_MAP_PRIVATE);
+    unaligned = mmap_anon(space, MMAP_PAGE_SIZE,
+                          MMAP_PROT_READ | MMAP_PROT_WRITE |
+                              MMAP_MAP_ANONYMOUS | MMAP_MAP_PRIVATE);
+    if (retired == 0 || unaligned == 0) {
+        return mmap_fail("api_retired_map");
+    }
+    ((volatile uint8_t *)retired)[0] = 0x05;
+    ((volatile uint8_t *)unaligned)[0] = 0x06;
+    if (mmap_unmap(space, retired, MMAP_PAGE_SIZE) != 0 ||
+        mmap_reclaim(space, retired, &slot) == 0 ||
+        mmap_reclaim(space,
+                     (void *)(uintptr_t)((uint8_t *)unaligned + 1), &slot) ==
+            0) {
+        return mmap_fail("api_reclaim_states");
+    }
+
+    area_count = stats.areas;
+    if (mmap_area_base(space, MMAP_MAX_AREAS) != 0 ||
+        mmap_area_base(space, MMAP_MAX_AREAS - 1U) != 0) {
+        return mmap_fail("api_area_base");
+    }
+    if (mmap_space_destroy(doomed) != 0 ||
+        mmap_space_destroy(doomed) == 0 ||
+        mmap_set_current_space(doomed) == 0) {
+        return mmap_fail("api_destroyed");
+    }
+    if (stats.areas != area_count) {
+        return mmap_fail("api_stats");
+    }
+
+    serial_puts("RBOS_L2_MMAP_API_OK\n");
+
+    if (mmap_space_destroy(child) != 0 ||
+        mmap_space_destroy(space) != 0) {
+        return mmap_fail("api_destroy");
+    }
+
+    return 0;
+}
+
+static uint64_t mmap_live_pages(void)
+{
+    uint64_t count = 0;
+
+    for (uint32_t space_index = 0; space_index < MMAP_MAX_SPACES;
+         ++space_index) {
+        const struct mmap_space *space = &spaces[space_index];
+
+        if (space->used == 0) {
+            continue;
+        }
+
+        for (uint32_t area_index = 0; area_index < MMAP_MAX_AREAS;
+             ++area_index) {
+            const struct mmap_area *area = &space->areas[area_index];
+
+            if (area->used == 0) {
+                continue;
+            }
+
+            for (uint32_t page_index = 0; page_index < area->page_count;
+                 ++page_index) {
+                uint8_t state = area->pages[page_index].state;
+
+                if (state == MMAP_PAGE_PRESENT ||
+                    state == MMAP_PAGE_SWAPPED) {
+                    count++;
+                }
+            }
+        }
+    }
+
+    return count;
+}
+
+static int mmap_test_invariants(void)
+{
+    for (uint32_t index = 0; index < MMAP_COW_SLOTS; ++index) {
+        if (cow_table[index].used != 0) {
+            return mmap_fail("invariant_cow");
+        }
+    }
+    if (stats.spaces != 0 || stats.areas != 0) {
+        return mmap_fail("invariant_spaces");
+    }
+    if (swap_slots_used() != 0) {
+        return mmap_fail("invariant_swap");
+    }
+    if (mmap_live_pages() != 0) {
+        return mmap_fail("invariant_pages");
+    }
+
+    serial_puts("RBOS_L2_MMAP_INVARIANTS_OK\n");
+    return 0;
+}
+
 int mmap_selftest(void)
 {
     if (mmap_ready == 0 && mmap_init() != 0) {
@@ -2535,6 +3449,30 @@ int mmap_selftest(void)
         return -1;
     }
     if (mmap_test_binding() != 0) {
+        return -1;
+    }
+    if (mmap_test_user_faults() != 0) {
+        return -1;
+    }
+    if (mmap_test_malformed_faults() != 0) {
+        return -1;
+    }
+    if (mmap_test_fork_children() != 0) {
+        return -1;
+    }
+    if (mmap_test_mixed_fork() != 0) {
+        return -1;
+    }
+    if (mmap_test_swap_full_fork() != 0) {
+        return -1;
+    }
+    if (mmap_test_real_oom() != 0) {
+        return -1;
+    }
+    if (mmap_test_public_api() != 0) {
+        return -1;
+    }
+    if (mmap_test_invariants() != 0) {
         return -1;
     }
 

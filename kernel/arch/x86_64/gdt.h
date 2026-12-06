@@ -26,9 +26,17 @@ struct gdt_pointer {
     uint64_t base;
 } __attribute__((packed));
 
+#define GDT_RING3_FAULT_WRITE 0
+#define GDT_RING3_FAULT_READ 1
+#define GDT_RING3_FAULT_FETCH 2
+
 void gdt_init(void);
 void gdt_ap_load(void);
 int gdt_selftest(void);
 int gdt_ring3_demand_test(uint64_t data_virt);
+int gdt_ring3_fault_probe(uint64_t target, int kind, uint64_t *fault_addr,
+                          uint64_t *fault_error);
+int gdt_ring3_fault_recover(uint64_t *frame, uint64_t addr,
+                            uint64_t error_code);
 
 #endif

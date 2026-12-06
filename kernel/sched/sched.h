@@ -66,6 +66,8 @@ void sched_irq_dispatch(uint64_t vector);
 void sched_fiber_entry(void) __attribute__((noreturn));
 uint64_t sched_ticks(void);
 uint32_t sched_current_tid(void);
+uint32_t sched_current_pid(void);
+int sched_user_fault(uint64_t addr, uint64_t error_code);
 const struct sched_stats *sched_get_stats(void);
 uint64_t sched_irq_save(void);
 void sched_irq_restore(uint64_t flags);

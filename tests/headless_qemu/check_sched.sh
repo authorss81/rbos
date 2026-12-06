@@ -33,6 +33,8 @@ require_marker 'RBOS_L3_TCB_INIT_OK' 'task control block table was not initializ
 require_marker 'RBOS_L3_PIT_OK' 'PIT timer was not programmed'
 require_marker 'RBOS_L3_CHASE_LEV_OK' 'Chase-Lev work-stealing deque self-test failed'
 require_marker 'RBOS_L3_FIBERS_READY' 'fibers were not created'
+require_marker 'RBOS_L3_FAULT_VICTIM_START' 'user-fault victim task did not run'
+require_marker 'RBOS_L3_USER_FAULT_TERMINATED' 'user page fault did not terminate the victim task'
 require_marker 'RBOS_L3_PREEMPT_OK' 'preemptive fiber interleaving did not occur'
 require_marker 'RBOS_L3_BOOT_OK' 'Layer 3 boot marker missing'
 

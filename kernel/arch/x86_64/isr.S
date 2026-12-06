@@ -120,6 +120,7 @@ isr_common:
     andq $-16, %rsp
     movq 120(%rbp), %rdi
     movq 128(%rbp), %rsi
+    leaq 120(%rbp), %rdx
     call isr_dispatch
     movq %rbp, %rsp
 

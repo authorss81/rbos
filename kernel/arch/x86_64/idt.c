@@ -1,4 +1,5 @@
 #include "idt.h"
+#include "gdt.h"
 #include "irq_timer.h"
 #include "mmap.h"
 #include "sched.h"
@@ -35,7 +36,7 @@ static void idt_set_gate(int vector, uint64_t handler, uint16_t selector,
     idt[vector].reserved = 0;
 }
 
-void isr_dispatch(uint64_t vector, uint64_t error_code)
+void isr_dispatch(uint64_t vector, uint64_t error_code, uint64_t *frame)
 {
     if (vector == 3) {
         serial_puts("RBOS_L1_IDT_OK\n");
@@ -48,6 +49,18 @@ void isr_dispatch(uint64_t vector, uint64_t error_code)
         __asm__ volatile("mov %%cr2, %0" : "=r"(fault_addr) : : "memory");
         if (mmap_handle_page_fault(fault_addr, error_code) == 0) {
             return;
+        }
+
+        /*
+         * A rejected user-space fault must never take the kernel down.
+         * Early ring-3 probes install a recovery hook; once the scheduler
+         * is live the faulting task is terminated and the CPU reschedules.
+         */
+        if ((error_code & 4ULL) != 0) {
+            if (gdt_ring3_fault_recover(frame, fault_addr, error_code) == 0) {
+                return;
+            }
+            (void)sched_user_fault(fault_addr, error_code);
         }
     }
 
