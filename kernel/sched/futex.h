@@ -10,6 +10,7 @@
 #define FUTEX_MAX_ROBUST_LISTS 16
 #define FUTEX_MAX_ROBUST_ENTRIES 8
 #define FUTEX_MAX_PI_MUTEX_WAITERS 16
+#define FUTEX_MAX_PI_MUTEXES 16
 
 #define FUTEX_WAIT 0
 #define FUTEX_WAKE 1
@@ -75,7 +76,9 @@ struct futex_pi_waiter {
     int queued;
     int blocking;
     int woken;
+    int interrupted;
     uint32_t tid;
+    uint32_t pid;
     int priority;
     struct futex_pi_waiter *next;
 };
@@ -84,6 +87,7 @@ struct futex_pi_mutex {
     struct smp_spinlock lock;
     int used;
     volatile uint32_t *word;
+    uint32_t space_id;
     uint32_t owner_tid;
     int owner_base_priority;
     int owner_priority;
@@ -119,6 +123,7 @@ int futex_wait_enqueue(volatile uint32_t *uaddr, uint32_t expected,
 int futex_wait_enqueue_in_space(volatile uint32_t *uaddr, uint32_t expected,
                                 uint32_t tid, uint32_t pid, uint32_t bitset,
                                 uint32_t space_id);
+int futex_wait_cancel(volatile uint32_t *uaddr, uint32_t tid, uint32_t pid);
 int futex_wake(volatile uint32_t *uaddr, uint32_t count, uint32_t bitset);
 int futex_wake_in_space(volatile uint32_t *uaddr, uint32_t count,
                         uint32_t bitset, uint32_t space_id);
@@ -133,6 +138,7 @@ int futex_task_exit(uint32_t pid, uint32_t tid);
 int futex_interrupt_pid(uint32_t pid);
 
 int futex_pi_init(struct futex_pi_mutex *mutex, volatile uint32_t *word);
+int futex_pi_destroy(struct futex_pi_mutex *mutex);
 int futex_pi_lock(struct futex_pi_mutex *mutex, uint32_t tid, int priority,
                   int block);
 int futex_pi_unlock(struct futex_pi_mutex *mutex, uint32_t tid);

@@ -55,6 +55,10 @@ require_marker 'RBOS_L3_FUTEX_PI_OK' 'priority-inheriting mutex trylock left pha
 require_marker 'RBOS_L3_FUTEX_SELFTEST_OK' 'futex self-test summary marker missing'
 require_marker 'RBOS_L3_FUTEX_SCHED_SCOPE=SINGLE' 'futex concurrency scope was not declared as single-scheduler'
 require_marker 'RBOS_L3_FUTEX_BOOT_OK' 'futex boot marker missing'
+require_marker 'RBOS_L3_FUTEX_SPACE_AUTH_OK FOREIGN=0' 'futex caller-supplied space id was not authorized'
+require_marker 'RBOS_L3_FUTEX_CONCURRENT_OK' 'concurrent futex wait/wake stress did not complete'
+require_marker 'RBOS_L3_FUTEX_PI_SIGNAL_OK' 'priority-inheriting futex waiter was not interrupted on signal'
+require_marker 'RBOS_L3_FUTEX_PI_OWNER_EXIT_OK' 'priority-inheriting futex waiter was not reclaimed on owner exit'
 require_marker 'RBOS_L3_FUTEX_WAITER_START' 'blocking futex waiter fiber did not start'
 require_marker 'RBOS_L3_FUTEX_WAITER_WOKEN' 'blocking futex waiter fiber was not woken'
 require_marker 'RBOS_L3_FUTEX_WAKE_OK' 'futex wake fiber did not wake the blocked waiter'
@@ -83,6 +87,10 @@ forbid_marker 'RBOS_L3_FUTEX_ROBUST_WAITER_FAIL' 'robust futex waiter failed bef
 forbid_marker 'RBOS_L3_FUTEX_ROBUST_OWNER_FAIL' 'robust futex owner failed to set up or find a blocked waiter'
 forbid_marker 'RBOS_L3_FUTEX_PI_AUTH_FAIL' 'priority-inheriting mutex accepted a foreign tid'
 forbid_marker 'RBOS_L3_FUTEX_PI_FIBER_FAIL' 'priority-inheriting mutex fiber self-test failed'
+forbid_marker 'RBOS_L3_FUTEX_SPACE_AUTH_FAIL' 'futex accepted a caller-supplied foreign space id'
+forbid_marker 'RBOS_L3_FUTEX_CONCURRENT_FAIL' 'concurrent futex wait/wake stress failed'
+forbid_marker 'RBOS_L3_FUTEX_PI_SIGNAL_FAIL' 'priority-inheriting futex signal reclaim failed'
+forbid_marker 'RBOS_L3_FUTEX_PI_OWNER_EXIT_FAIL' 'priority-inheriting futex owner-exit reclaim failed'
 forbid_marker 'RBOS_L3_FAIL' 'Layer 3 scheduler reported a failure'
 
 if [ "$QEMU_RC" -ne 0 ]; then
@@ -91,4 +99,4 @@ if [ "$QEMU_RC" -ne 0 ]; then
     exit 1
 fi
 
-echo "[PASS] futex-wait-queues: hash wait/wake queues, bitset filtering, real address-space isolation, waiter-pool exhaustion, signal-driven EINTR reclaim, robust owner-died cleanup, priority-inheriting mutex boost/handoff and blocking fiber wake verified in headless QEMU -smp 2 (futex concurrency explicitly scoped to the single scheduler; SMP boot verified separately)"
+echo "[PASS] futex-wait-queues: hash wait/wake queues, bitset filtering, real address-space isolation, caller-space authorization, waiter-pool exhaustion, signal-driven EINTR reclaim, robust owner-died cleanup, priority-inheriting mutex boost/handoff plus PI signal/owner-exit reclaim, blocking fiber wake and a real concurrent wait/wake stress verified in headless QEMU -smp 2 (futex concurrency explicitly scoped to the single scheduler; SMP boot verified separately)"

@@ -350,8 +350,24 @@ static int futex_test_pool_exhaustion(void)
         -FUTEX_ENOMEM) {
         return futex_test_fail("pool_exhausted");
     }
+    if (futex_wait_enqueue(word, 1, 951, 800, FUTEX_BITSET_MATCH_ANY) !=
+        -FUTEX_EAGAIN) {
+        return futex_test_fail("pool_mismatch_not_eagain");
+    }
     if (futex_address_depth(word) != FUTEX_MAX_WAITERS) {
         return futex_test_fail("pool_depth_after_reject");
+    }
+    if (futex_wait_cancel(word, 900, 800) != 1) {
+        return futex_test_fail("pool_cancel");
+    }
+    if (futex_address_depth(word) != FUTEX_MAX_WAITERS - 1) {
+        return futex_test_fail("pool_depth_after_cancel");
+    }
+    if (futex_wait_enqueue(word, 0, 900, 800, FUTEX_BITSET_MATCH_ANY) != 0) {
+        return futex_test_fail("pool_requeue_after_cancel");
+    }
+    if (futex_address_depth(word) != FUTEX_MAX_WAITERS) {
+        return futex_test_fail("pool_depth_after_requeue");
     }
     if (futex_wake(word, FUTEX_MAX_WAITERS, FUTEX_BITSET_MATCH_ANY) !=
         (int)FUTEX_MAX_WAITERS) {
@@ -363,7 +379,7 @@ static int futex_test_pool_exhaustion(void)
 
     serial_puts("RBOS_L3_FUTEX_POOL_OK WAITERS=");
     serial_write_hex(FUTEX_MAX_WAITERS);
-    serial_puts(" EXHAUSTED=1\n");
+    serial_puts(" EXHAUSTED=1 CANCEL=1\n");
     return 0;
 }
 
@@ -429,6 +445,8 @@ static int futex_test_address_space(void)
     struct mmap_space *space_a = futex_test_space;
     struct mmap_space *space_b;
     volatile uint32_t *word = &futex_test_words[FUTEX_TEST_SPACE_WORD];
+    volatile uint32_t *robust_word =
+        &futex_test_words[FUTEX_TEST_ROBUST_WORD];
     void *page = (void *)((uintptr_t)futex_test_words &
                           ~(uintptr_t)(MMAP_PAGE_SIZE - 1ULL));
     void *mapped;
@@ -453,9 +471,34 @@ static int futex_test_address_space(void)
     if (futex_robust_add(520, word) != 0) {
         return futex_test_fail("space_robust_add");
     }
+    if (futex_test_set(robust_word, 521u) != 0) {
+        return futex_test_fail("space_unmapped_word_init");
+    }
+    if (futex_wait_enqueue(robust_word, 521u, 233, 431,
+                           FUTEX_BITSET_MATCH_ANY) != 0) {
+        return futex_test_fail("space_unmapped_enqueue");
+    }
+    if (futex_robust_register(521, (uintptr_t)robust_word, 1) != 0) {
+        return futex_test_fail("space_unmapped_register");
+    }
+    if (futex_robust_add(521, robust_word) != 0) {
+        return futex_test_fail("space_unmapped_add");
+    }
+    if (futex_robust_register(522, (uintptr_t)word, 1) != 0) {
+        return futex_test_fail("space_leak_register");
+    }
+    if (futex_robust_add(522, word) != 0) {
+        return futex_test_fail("space_leak_add");
+    }
 
     if (mmap_unmap(space_a, page, MMAP_PAGE_SIZE) != 0) {
         return futex_test_fail("space_unmap_a");
+    }
+    if (futex_robust_cleanup(521) != 1) {
+        return futex_test_fail("space_unmapped_cleanup");
+    }
+    if (futex_address_depth_in_space(robust_word, id_a) != 0) {
+        return futex_test_fail("space_unmapped_not_woken");
     }
     space_b = mmap_space_create();
     if (space_b == 0) {
@@ -473,6 +516,18 @@ static int futex_test_address_space(void)
     id_b = space_b->id;
     if (futex_test_set(word, 0) != 0) {
         return futex_test_fail("space_word_init_b");
+    }
+    if (futex_task_exit(522, 0) != 0) {
+        return futex_test_fail("space_task_exit_reclaim");
+    }
+    if (futex_robust_register(522, (uintptr_t)word, 1) != 0) {
+        return futex_test_fail("space_reclaim_register");
+    }
+    if (futex_robust_add(522, word) != 0) {
+        return futex_test_fail("space_reclaim_add");
+    }
+    if (futex_robust_cleanup(522) != 0) {
+        return futex_test_fail("space_reclaim_cleanup");
     }
 
     if (futex_wake(word, 1, FUTEX_BITSET_MATCH_ANY) != 0) {
@@ -536,7 +591,8 @@ static int futex_test_address_space(void)
         return futex_test_fail("space_robust_cleanup_a");
     }
 
-    serial_puts("RBOS_L3_FUTEX_SPACE_OK ISOLATED=1 REAL_SPACES=2 SAME_VA=1\n");
+    serial_puts("RBOS_L3_FUTEX_SPACE_OK ISOLATED=1 REAL_SPACES=2 SAME_VA=1 "
+                "UNMAPPED_WAKE=1 RECLAIM=1\n");
     return 0;
 }
 
@@ -848,6 +904,15 @@ static int futex_test_pi(void)
     if (futex_pi_unlock(&mutex, 602) != -FUTEX_EPERM) {
         return futex_test_fail("pi_eperm");
     }
+    if (futex_pi_destroy(&mutex) != 0) {
+        return futex_test_fail("pi_destroy");
+    }
+    if (futex_pi_init(&mutex, word) != 0) {
+        return futex_test_fail("pi_reinit_after_destroy");
+    }
+    if (futex_pi_destroy(&mutex) != 0) {
+        return futex_test_fail("pi_destroy_again");
+    }
 
     serial_puts("RBOS_L3_FUTEX_PI_OK PHANTOM=0 WORD=");
     serial_write_hex((uint64_t)value);
@@ -907,7 +972,6 @@ int futex_selftest(void)
     serial_puts(" PI_HANDOFFS=");
     serial_write_hex(futex_stats->pi_handoffs);
     serial_puts("\n");
-    serial_puts("RBOS_L3_FUTEX_SCHED_SCOPE=SINGLE\n");
     serial_flush();
 
     return 0;
