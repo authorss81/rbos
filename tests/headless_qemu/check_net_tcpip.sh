@@ -36,18 +36,42 @@ require_marker 'RBOS_L5_NET_INIT_OK' 'TCP/IP stack did not initialize'
 require_marker 'RBOS_L5_NET_ARP_CACHE_OK' 'ARP cache add/lookup failed'
 require_marker 'RBOS_L5_NET_ARP_LINK_OK' 'ARP request to the QEMU gateway was not answered'
 require_marker 'RBOS_L5_NET_IPV4_TX_OK' 'IPv4/UDP transmission over virtio-net failed'
+require_marker 'RBOS_L5_NET_ICMP_LOOPBACK_OK' 'ICMP echo request/reply handling failed'
 require_marker 'RBOS_L5_NET_UDP_LOOPBACK_OK' 'UDP loopback send/receive failed'
 require_marker 'RBOS_L5_NET_TCP_LOOPBACK_OK' 'TCP loopback handshake/data/close failed'
+require_marker 'RBOS_L5_NET_POSITIVE_OK' 'positive-path network counters were not clean'
+require_marker 'RBOS_L5_NET_EDGE_OK' 'negative-path network hardening checks failed'
+require_marker 'RBOS_L5_NET_SELFTEST_ONLY' 'network stack scope marker missing'
 require_marker 'RBOS_L5_NET_SELFTEST_OK' 'TCP/IP self-test summary marker missing'
 require_marker 'RBOS_L5_NET_BOOT_OK' 'Layer 5 network boot marker missing'
 require_marker 'RBOS_L4_BOOT_OK' 'Layer 4 boot marker missing'
 require_marker 'RBOS_L5_BOOT_OK' 'Layer 5 filesystem boot marker missing'
 
-if grep -q 'RBOS_L5_NET_FAIL' "$LOG"; then
+if grep -Eq 'RBOS_L5_NET_FAIL|RBOS_L5_NET_SELFTEST_FAIL' "$LOG"; then
     echo "[FAIL] TCP/IP self-test reported a failure" >&2
     cat "$LOG" >&2
     exit 1
 fi
+
+if ! grep -qF 'RBOS_L5_NET_POSITIVE_OK IPERR=0 IPFRAG=0 IPFOREIGN=0 UDPDROP=0 TCPERR=0' "$LOG"; then
+    echo "[FAIL] positive network path recorded checksum/fragment/foreign/udp/tcp errors" >&2
+    cat "$LOG" >&2
+    exit 1
+fi
+
+SUMMARY="$(grep -F 'RBOS_L5_NET_SELFTEST_OK' "$LOG" | tail -n 1)"
+for FIELD in ARP IP ICMP UDP TCP; do
+    if [[ ! "$SUMMARY" =~ $FIELD=([0-9a-fA-F]+) ]]; then
+        echo "[FAIL] network summary is missing the $FIELD counter" >&2
+        cat "$LOG" >&2
+        exit 1
+    fi
+    if [ "${BASH_REMATCH[1]}" = "0" ]; then
+        echo "[FAIL] network summary reports $FIELD=0" >&2
+        cat "$LOG" >&2
+        exit 1
+    fi
+done
 
 if ! grep -Eq 'RBOS_L5_NET_INIT_OK.*LINK=1' "$LOG"; then
     echo "[FAIL] TCP/IP stack did not bind to a live virtio-net link" >&2
@@ -73,4 +97,4 @@ if [ "$QEMU_RC" -ne 0 ]; then
     exit 1
 fi
 
-echo "[PASS] net-tcpip: ARP, IPv4, UDP and TCP sockets verified over virtio-net in headless QEMU"
+echo "[PASS] net-tcpip: virtio-net ARP/IPv4 TX plus loopback-only ICMP/UDP/TCP, negative-path hardening and counter checks verified in headless QEMU"

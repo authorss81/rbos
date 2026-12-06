@@ -1,5 +1,6 @@
 #include "net.h"
 
+#include "irq_timer.h"
 #include "memutil.h"
 #include "serial.h"
 #include "virtio_net.h"
@@ -8,6 +9,12 @@
 #define NET_LOOPBACK_QUEUE 8
 #define NET_EPHEMERAL_BASE 40000u
 #define NET_EPHEMERAL_MAX 60999u
+
+#define NET_TCP_RTO_INITIAL 10u
+#define NET_TCP_RTO_MAX 100u
+#define NET_TCP_RETX_ATTEMPTS_MAX 8u
+#define NET_TCP_TIME_WAIT_TICKS 200u
+#define NET_TCP_CLOSE_TICKS 200u
 
 #define NET_ETHERTYPE_IPV4 0x0800u
 #define NET_ETHERTYPE_ARP 0x0806u
@@ -110,6 +117,14 @@ struct net_tcp_hdr {
     uint16_t urgent;
 } __attribute__((packed));
 
+struct net_icmp_hdr {
+    uint8_t type;
+    uint8_t code;
+    uint16_t checksum;
+    uint16_t id;
+    uint16_t seq;
+} __attribute__((packed));
+
 struct net_arp_entry {
     int valid;
     uint32_t ip;
@@ -145,10 +160,23 @@ static int net_ethernet_input(const uint8_t *frame, uint32_t length);
 static int net_ipv4_input(const uint8_t *packet, uint32_t length);
 static int net_ipv4_send(uint32_t dst, uint8_t proto, const uint8_t *payload,
                          uint32_t length);
+static int net_icmp_input(uint32_t src_ip, uint32_t dst_ip,
+                          const uint8_t *message, uint32_t length);
 static int net_udp_input(uint32_t src_ip, uint32_t dst_ip, const uint8_t *segment,
                          uint32_t length);
 static int net_tcp_input(uint32_t src_ip, uint32_t dst_ip, const uint8_t *segment,
                          uint32_t length);
+static int net_tcp_emit(struct net_tcp_socket *socket, uint8_t flags,
+                        uint32_t seq, uint32_t ack, const uint8_t *data,
+                        uint32_t length);
+static int net_tcp_emit_tracked(struct net_tcp_socket *socket, uint8_t flags,
+                                uint32_t seq, uint32_t ack,
+                                const uint8_t *data, uint32_t length);
+static void net_tcp_retx_clear(struct net_tcp_socket *socket);
+static void net_tcp_retx_ack(struct net_tcp_socket *socket, uint32_t ack);
+static void net_tcp_enter_time_wait(struct net_tcp_socket *socket);
+static void net_tcp_poll_timers(void);
+static void net_tcp_unlink_pending(struct net_tcp_socket *socket);
 static void net_loopback_enqueue(const uint8_t *packet, uint32_t length);
 
 static uint32_t net_sum(const uint8_t *data, uint32_t length, uint32_t sum)
@@ -291,6 +319,9 @@ int net_arp_add(uint32_t ip, const uint8_t mac[NET_MAC_LEN])
     if (slot == NET_ARP_ENTRIES) {
         slot = net.arp_next % NET_ARP_ENTRIES;
         net.arp_next++;
+        if (net.arp[slot].valid != 0) {
+            net.stats.arp_evictions++;
+        }
     }
 
     net.arp[slot].valid = 1;
@@ -369,23 +400,96 @@ static int net_arp_input(const uint8_t *frame, uint32_t length)
     uint16_t op;
 
     if (length < sizeof(struct net_eth_hdr) + sizeof(struct net_arp_hdr)) {
+        net.stats.arp_errors++;
         return -1;
     }
 
     arp = (const struct net_arp_hdr *)(frame + sizeof(struct net_eth_hdr));
+    op = net_ntohs(arp->op);
     if (net_ntohs(arp->htype) != 1u ||
         net_ntohs(arp->ptype) != NET_ETHERTYPE_IPV4 ||
-        arp->hlen != NET_MAC_LEN || arp->plen != NET_IPV4_LEN) {
+        arp->hlen != NET_MAC_LEN || arp->plen != NET_IPV4_LEN ||
+        (op != 1u && op != 2u)) {
+        net.stats.arp_errors++;
         return -1;
     }
 
     net_arp_add(arp->spa, arp->sha);
     net.stats.arp_rx++;
 
-    op = net_ntohs(arp->op);
     if (op == 1u && arp->tpa == net.local_ip) {
         net_arp_send(2, arp->spa, arp->sha);
     }
+
+    return 0;
+}
+
+int net_icmp_send_echo(uint32_t ip, uint16_t id, uint16_t seq,
+                       const void *data, uint32_t length)
+{
+    uint8_t message[sizeof(struct net_icmp_hdr) + NET_ICMP_DATA_MAX];
+    struct net_icmp_hdr *header = (struct net_icmp_hdr *)message;
+    uint32_t total;
+
+    if (length > NET_ICMP_DATA_MAX || (length != 0u && data == 0)) {
+        return -1;
+    }
+
+    total = (uint32_t)sizeof(struct net_icmp_hdr) + length;
+    memset(message, 0, sizeof(struct net_icmp_hdr));
+    header->type = NET_ICMP_ECHO_REQUEST;
+    header->code = 0;
+    header->id = net_htons(id);
+    header->seq = net_htons(seq);
+    if (length != 0u) {
+        memcpy(message + sizeof(struct net_icmp_hdr), data, length);
+    }
+    header->checksum = net_htons(net_checksum(message, total));
+
+    if (net_ipv4_send(ip, NET_IPPROTO_ICMP, message, total) != 0) {
+        return -1;
+    }
+
+    net.stats.icmp_tx++;
+    return (int)length;
+}
+
+static int net_icmp_input(uint32_t src_ip, uint32_t dst_ip,
+                          const uint8_t *message, uint32_t length)
+{
+    const struct net_icmp_hdr *header;
+    uint8_t reply[sizeof(struct net_icmp_hdr) + NET_ICMP_DATA_MAX];
+    struct net_icmp_hdr *reply_header = (struct net_icmp_hdr *)reply;
+
+    if (length < sizeof(struct net_icmp_hdr) || length > sizeof(reply)) {
+        net.stats.icmp_errors++;
+        return -1;
+    }
+
+    header = (const struct net_icmp_hdr *)message;
+    if (net_checksum(message, length) != 0u) {
+        net.stats.icmp_errors++;
+        return -1;
+    }
+
+    net.stats.icmp_rx++;
+
+    if (header->type != NET_ICMP_ECHO_REQUEST || header->code != 0u) {
+        return 0;
+    }
+
+    memcpy(reply, message, length);
+    reply_header->type = NET_ICMP_ECHO_REPLY;
+    reply_header->code = 0;
+    reply_header->checksum = 0;
+    reply_header->checksum = net_htons(net_checksum(reply, length));
+
+    if (net_ipv4_send(src_ip, NET_IPPROTO_ICMP, reply, length) != 0) {
+        return -1;
+    }
+
+    net.stats.icmp_tx++;
+    (void)dst_ip;
 
     return 0;
 }
@@ -486,22 +590,26 @@ static int net_ipv4_input(const uint8_t *packet, uint32_t length)
     uint32_t total_length;
 
     if (length < sizeof(struct net_ipv4_hdr)) {
+        net.stats.ip_malformed++;
         return -1;
     }
 
     header = (const struct net_ipv4_hdr *)packet;
     if ((header->version_ihl >> 4) != 4u) {
+        net.stats.ip_malformed++;
         return -1;
     }
 
     header_length = (uint32_t)(header->version_ihl & 0x0Fu) * 4u;
     if (header_length < sizeof(struct net_ipv4_hdr) ||
         header_length > length) {
+        net.stats.ip_malformed++;
         return -1;
     }
 
     total_length = net_ntohs(header->total_len);
     if (total_length < header_length || total_length > length) {
+        net.stats.ip_malformed++;
         return -1;
     }
 
@@ -510,13 +618,27 @@ static int net_ipv4_input(const uint8_t *packet, uint32_t length)
         return -1;
     }
 
+    {
+        uint32_t broadcast = net.local_ip | (uint32_t)~net.netmask;
+
+        if (header->dst != net.local_ip && header->dst != net.loopback_ip &&
+            header->dst != 0xFFFFFFFFu && header->dst != broadcast) {
+            net.stats.ip_foreign_dropped++;
+            return -1;
+        }
+    }
+
     if ((net_ntohs(header->flags_frag) & 0x3FFFu) != 0u) {
+        net.stats.ip_frag_dropped++;
         return -1;
     }
 
     net.stats.ip_rx++;
 
     switch (header->proto) {
+    case NET_IPPROTO_ICMP:
+        return net_icmp_input(header->src, header->dst, packet + header_length,
+                              total_length - header_length);
     case NET_IPPROTO_UDP:
         return net_udp_input(header->src, header->dst, packet + header_length,
                              total_length - header_length);
@@ -546,6 +668,15 @@ static int net_ethernet_input(const uint8_t *frame, uint32_t length)
     default:
         return 0;
     }
+}
+
+int net_input_frame(const uint8_t *frame, uint32_t length)
+{
+    if (frame == 0) {
+        return -1;
+    }
+
+    return net_ethernet_input(frame, length);
 }
 
 void net_poll(void)
@@ -589,6 +720,8 @@ void net_poll(void)
             break;
         }
     }
+
+    net_tcp_poll_timers();
 }
 
 struct net_udp_socket *net_udp_socket_alloc(void)
@@ -604,9 +737,28 @@ struct net_udp_socket *net_udp_socket_alloc(void)
     return 0;
 }
 
+static int net_udp_port_in_use_except(uint16_t port,
+                                     const struct net_udp_socket *self)
+{
+    for (uint32_t index = 0; index < NET_UDP_MAX_SOCKETS; ++index) {
+        if (&net.udp[index] != self && net.udp[index].used != 0 &&
+            net.udp[index].local_port == port) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 int net_udp_bind(struct net_udp_socket *socket, uint16_t port)
 {
     if (socket == 0 || socket->used == 0 || port == 0) {
+        return -1;
+    }
+    if (socket->local_port != 0) {
+        return -1;
+    }
+    if (net_udp_port_in_use_except(port, socket) != 0) {
         return -1;
     }
 
@@ -678,12 +830,14 @@ static int net_udp_input(uint32_t src_ip, uint32_t dst_ip,
     uint32_t payload_length;
 
     if (length < sizeof(struct net_udp_hdr)) {
+        net.stats.udp_dropped++;
         return -1;
     }
 
     header = (const struct net_udp_hdr *)segment;
     total = net_ntohs(header->length);
     if (total < sizeof(struct net_udp_hdr) || total > length) {
+        net.stats.udp_dropped++;
         return -1;
     }
 
@@ -709,13 +863,16 @@ static int net_udp_input(uint32_t src_ip, uint32_t dst_ip,
 
     payload_length = total - sizeof(struct net_udp_hdr);
     if (payload_length > NET_UDP_DGRAM_MAX) {
-        payload_length = NET_UDP_DGRAM_MAX;
+        net.stats.udp_dropped++;
+        return -1;
     }
 
     datagram = &socket->queue[socket->tail];
     datagram->src_ip = src_ip;
     datagram->src_port = net_ntohs(header->src_port);
     datagram->length = (uint16_t)payload_length;
+    datagram->original_length = (uint16_t)payload_length;
+    datagram->truncated = 0;
     if (payload_length != 0u) {
         memcpy(datagram->data, segment + sizeof(struct net_udp_hdr),
                payload_length);
@@ -723,12 +880,23 @@ static int net_udp_input(uint32_t src_ip, uint32_t dst_ip,
     socket->tail = (socket->tail + 1u) % NET_UDP_QUEUE_DEPTH;
     if (socket->count == NET_UDP_QUEUE_DEPTH) {
         socket->head = (socket->head + 1u) % NET_UDP_QUEUE_DEPTH;
+        socket->dropped++;
+        net.stats.udp_dropped++;
     } else {
         socket->count++;
     }
     net.stats.udp_rx++;
 
     return 0;
+}
+
+int net_udp_has_data(const struct net_udp_socket *socket)
+{
+    if (socket == 0 || socket->used == 0) {
+        return 0;
+    }
+
+    return socket->count != 0u;
 }
 
 int net_udp_recvfrom(struct net_udp_socket *socket, void *buffer,
@@ -742,7 +910,7 @@ int net_udp_recvfrom(struct net_udp_socket *socket, void *buffer,
         return -1;
     }
     if (socket->count == 0) {
-        return 0;
+        return NET_UDP_RECV_EMPTY;
     }
 
     datagram = &socket->queue[socket->head];
@@ -780,6 +948,7 @@ struct net_tcp_socket *net_tcp_socket_alloc(void)
             net.tcp[index].state = NET_TCP_CLOSED;
             net.tcp[index].rcv_wnd = NET_TCP_RX_MAX;
             net.tcp[index].snd_wnd = NET_TCP_RX_MAX;
+            net.tcp[index].retx_rto = NET_TCP_RTO_INITIAL;
             return &net.tcp[index];
         }
     }
@@ -802,6 +971,7 @@ static int net_tcp_port_in_use_except(uint16_t port,
 {
     for (uint32_t index = 0; index < NET_TCP_MAX_SOCKETS; ++index) {
         if (&net.tcp[index] != self && net.tcp[index].used != 0 &&
+            net.tcp[index].state != NET_TCP_CLOSED &&
             net.tcp[index].local_port == port) {
             return 1;
         }
@@ -841,6 +1011,12 @@ int net_tcp_listen(struct net_tcp_socket *socket, uint16_t port)
     if (socket == 0 || socket->used == 0 || port == 0) {
         return -1;
     }
+    if (socket->state != NET_TCP_CLOSED) {
+        return -1;
+    }
+    if (net_tcp_port_in_use_except(port, socket) != 0) {
+        return -1;
+    }
 
     socket->local_port = port;
     socket->state = NET_TCP_LISTEN;
@@ -866,33 +1042,9 @@ int net_tcp_connect(struct net_tcp_socket *socket, uint32_t ip, uint16_t port)
     socket->rcv_nxt = 0;
     socket->state = NET_TCP_SYN_SENT;
 
-    {
-        uint8_t segment[sizeof(struct net_tcp_hdr)];
-        struct net_tcp_hdr *header = (struct net_tcp_hdr *)segment;
-        uint16_t checksum;
-
-        memset(segment, 0, sizeof(segment));
-        header->src_port = net_htons(socket->local_port);
-        header->dst_port = net_htons(socket->remote_port);
-        header->seq = net_htonl(socket->iss);
-        header->ack = 0;
-        header->data_offset = 0x50u;
-        header->flags = NET_TCP_SYN;
-        header->window = net_htons(socket->rcv_wnd);
-        checksum = net_l4_checksum(socket->local_ip, socket->remote_ip,
-                                   NET_IPPROTO_TCP, segment,
-                                   sizeof(segment));
-        if (checksum == 0u) {
-            checksum = 0xFFFFu;
-        }
-        header->checksum = net_htons(checksum);
-
-        if (net_ipv4_send(socket->remote_ip, NET_IPPROTO_TCP, segment,
-                          sizeof(segment)) != 0) {
-            socket->state = NET_TCP_CLOSED;
-            return -1;
-        }
-        net.stats.tcp_tx++;
+    if (net_tcp_emit_tracked(socket, NET_TCP_SYN, socket->iss, 0, 0, 0) != 0) {
+        socket->state = NET_TCP_CLOSED;
+        return -1;
     }
 
     return 0;
@@ -905,11 +1057,19 @@ static int net_tcp_emit(struct net_tcp_socket *socket, uint8_t flags,
     uint8_t segment[sizeof(struct net_tcp_hdr) + NET_TCP_TX_MAX];
     struct net_tcp_hdr *header = (struct net_tcp_hdr *)segment;
     uint32_t total = (uint32_t)sizeof(struct net_tcp_hdr) + length;
+    uint16_t window;
     uint16_t checksum;
 
     if (length > NET_TCP_TX_MAX) {
         return -1;
     }
+
+    if (socket->rx_len >= NET_TCP_RX_MAX) {
+        window = 0;
+    } else {
+        window = (uint16_t)(NET_TCP_RX_MAX - socket->rx_len);
+    }
+    socket->rcv_wnd = window;
 
     memset(segment, 0, sizeof(struct net_tcp_hdr));
     header->src_port = net_htons(socket->local_port);
@@ -918,7 +1078,7 @@ static int net_tcp_emit(struct net_tcp_socket *socket, uint8_t flags,
     header->ack = net_htonl(ack);
     header->data_offset = 0x50u;
     header->flags = flags;
-    header->window = net_htons(socket->rcv_wnd);
+    header->window = net_htons(window);
     header->checksum = 0;
     if (length != 0u && data != 0) {
         memcpy(segment + sizeof(struct net_tcp_hdr), data, length);
@@ -938,6 +1098,201 @@ static int net_tcp_emit(struct net_tcp_socket *socket, uint8_t flags,
 
     net.stats.tcp_tx++;
     return 0;
+}
+
+static uint32_t net_tcp_span(uint8_t flags, uint16_t length)
+{
+    uint32_t span = length;
+
+    if ((flags & NET_TCP_SYN) != 0u) {
+        span++;
+    }
+    if ((flags & NET_TCP_FIN) != 0u) {
+        span++;
+    }
+
+    return span;
+}
+
+static void net_tcp_retx_clear(struct net_tcp_socket *socket)
+{
+    for (uint32_t index = 0; index < NET_TCP_RETX_MAX; ++index) {
+        socket->retx[index].used = 0;
+    }
+    socket->retx_count = 0;
+    socket->retx_bytes = 0;
+    socket->retx_attempts = 0;
+    socket->retx_rto = NET_TCP_RTO_INITIAL;
+    socket->retx_deadline = 0;
+}
+
+static void net_tcp_retx_enqueue(struct net_tcp_socket *socket, uint8_t flags,
+                                 uint32_t seq, uint32_t ack,
+                                 const uint8_t *data, uint32_t length)
+{
+    struct net_tcp_retx *entry = 0;
+
+    for (uint32_t index = 0; index < NET_TCP_RETX_MAX; ++index) {
+        if (socket->retx[index].used != 0 &&
+            socket->retx[index].seq == seq &&
+            socket->retx[index].flags == flags) {
+            return;
+        }
+    }
+
+    for (uint32_t index = 0; index < NET_TCP_RETX_MAX; ++index) {
+        if (socket->retx[index].used == 0) {
+            entry = &socket->retx[index];
+            break;
+        }
+    }
+    if (entry == 0) {
+        return;
+    }
+
+    entry->used = 1;
+    entry->flags = flags;
+    entry->seq = seq;
+    entry->ack = ack;
+    entry->length = (uint16_t)length;
+    if (length != 0u && data != 0) {
+        memcpy(entry->data, data, length);
+    }
+    socket->retx_count++;
+    socket->retx_bytes += length;
+    socket->retx_attempts = 0;
+    socket->retx_rto = NET_TCP_RTO_INITIAL;
+    socket->retx_deadline = irq_timer_ticks() + socket->retx_rto;
+}
+
+static void net_tcp_retx_ack(struct net_tcp_socket *socket, uint32_t ack)
+{
+    for (uint32_t index = 0; index < NET_TCP_RETX_MAX; ++index) {
+        struct net_tcp_retx *entry = &socket->retx[index];
+
+        if (entry->used == 0) {
+            continue;
+        }
+        if ((int32_t)(ack - (entry->seq +
+                             net_tcp_span(entry->flags, entry->length))) >= 0) {
+            entry->used = 0;
+            if (socket->retx_count != 0u) {
+                socket->retx_count--;
+            }
+            if (socket->retx_bytes >= entry->length) {
+                socket->retx_bytes -= entry->length;
+            } else {
+                socket->retx_bytes = 0;
+            }
+        }
+    }
+
+    if (socket->retx_count == 0u) {
+        socket->retx_deadline = 0;
+        socket->retx_attempts = 0;
+        socket->retx_rto = NET_TCP_RTO_INITIAL;
+    } else {
+        socket->retx_attempts = 0;
+        socket->retx_rto = NET_TCP_RTO_INITIAL;
+        socket->retx_deadline = irq_timer_ticks() + socket->retx_rto;
+    }
+}
+
+static int net_tcp_emit_tracked(struct net_tcp_socket *socket, uint8_t flags,
+                                uint32_t seq, uint32_t ack,
+                                const uint8_t *data, uint32_t length)
+{
+    if (net_tcp_emit(socket, flags, seq, ack, data, length) != 0) {
+        return -1;
+    }
+
+    net_tcp_retx_enqueue(socket, flags, seq, ack, data, length);
+    return 0;
+}
+
+static void net_tcp_enter_time_wait(struct net_tcp_socket *socket)
+{
+    socket->state = NET_TCP_TIME_WAIT;
+    socket->time_wait_deadline = irq_timer_ticks() + NET_TCP_TIME_WAIT_TICKS;
+    net_tcp_retx_clear(socket);
+}
+
+static void net_tcp_poll_retx(struct net_tcp_socket *socket)
+{
+    struct net_tcp_retx *oldest = 0;
+    uint64_t now = irq_timer_ticks();
+
+    if (socket->retx_count == 0u || now < socket->retx_deadline) {
+        return;
+    }
+
+    for (uint32_t index = 0; index < NET_TCP_RETX_MAX; ++index) {
+        struct net_tcp_retx *entry = &socket->retx[index];
+
+        if (entry->used == 0) {
+            continue;
+        }
+        if (oldest == 0 || (int32_t)(entry->seq - oldest->seq) < 0) {
+            oldest = entry;
+        }
+    }
+    if (oldest == 0) {
+        socket->retx_count = 0;
+        socket->retx_bytes = 0;
+        socket->retx_deadline = 0;
+        return;
+    }
+
+    socket->retx_attempts++;
+    if (socket->retx_attempts > NET_TCP_RETX_ATTEMPTS_MAX) {
+        socket->state = NET_TCP_CLOSED;
+        socket->reset = 1;
+        net_tcp_retx_clear(socket);
+        return;
+    }
+
+    if (net_tcp_emit(socket, oldest->flags, oldest->seq, oldest->ack,
+                     oldest->data, oldest->length) == 0) {
+        net.stats.tcp_retransmits++;
+    }
+
+    if (socket->retx_rto < NET_TCP_RTO_MAX) {
+        socket->retx_rto *= 2u;
+        if (socket->retx_rto > NET_TCP_RTO_MAX) {
+            socket->retx_rto = NET_TCP_RTO_MAX;
+        }
+    }
+    socket->retx_deadline = now + socket->retx_rto;
+}
+
+static void net_tcp_poll_timers(void)
+{
+    uint64_t now = irq_timer_ticks();
+
+    for (uint32_t index = 0; index < NET_TCP_MAX_SOCKETS; ++index) {
+        struct net_tcp_socket *socket = &net.tcp[index];
+
+        if (socket->used == 0) {
+            continue;
+        }
+
+        if (socket->state == NET_TCP_TIME_WAIT &&
+            now >= socket->time_wait_deadline) {
+            memset(socket, 0, sizeof(*socket));
+            continue;
+        }
+
+        if (socket->close_deadline != 0u && now >= socket->close_deadline &&
+            (socket->state == NET_TCP_FIN_WAIT_2 ||
+             socket->state == NET_TCP_CLOSING ||
+             socket->state == NET_TCP_LAST_ACK)) {
+            socket->state = NET_TCP_CLOSED;
+            socket->close_deadline = 0;
+            net_tcp_retx_clear(socket);
+        }
+
+        net_tcp_poll_retx(socket);
+    }
 }
 
 static struct net_tcp_socket *net_tcp_find(uint32_t src_ip, uint32_t dst_ip,
@@ -1003,6 +1358,29 @@ static struct net_tcp_socket *net_tcp_create_child(
     return child;
 }
 
+static int net_tcp_rst_acceptable(const struct net_tcp_socket *socket,
+                                 uint8_t flags, uint32_t seq, uint32_t ack)
+{
+    if (socket->state == NET_TCP_SYN_SENT) {
+        return ((flags & NET_TCP_ACK) != 0u) && ack == socket->iss + 1u;
+    }
+
+    {
+        int32_t rcv_offset = (int32_t)(seq - socket->rcv_nxt);
+
+        if (rcv_offset >= 0 && (uint32_t)rcv_offset < NET_TCP_RX_MAX) {
+            return 1;
+        }
+    }
+
+    if ((int32_t)(seq - socket->snd_una) >= 0 &&
+        (int32_t)(seq - socket->snd_nxt) <= 0) {
+        return 1;
+    }
+
+    return 0;
+}
+
 static int net_tcp_input(uint32_t src_ip, uint32_t dst_ip,
                          const uint8_t *segment, uint32_t length)
 {
@@ -1018,6 +1396,7 @@ static int net_tcp_input(uint32_t src_ip, uint32_t dst_ip,
     uint8_t flags;
 
     if (length < sizeof(struct net_tcp_hdr)) {
+        net.stats.tcp_errors++;
         return -1;
     }
 
@@ -1025,11 +1404,13 @@ static int net_tcp_input(uint32_t src_ip, uint32_t dst_ip,
     header_length = (uint32_t)(header->data_offset >> 4) * 4u;
     if (header_length < sizeof(struct net_tcp_hdr) ||
         header_length > length) {
+        net.stats.tcp_errors++;
         return -1;
     }
 
     if (net_l4_checksum(src_ip, dst_ip, NET_IPPROTO_TCP, segment, length) !=
         0u) {
+        net.stats.tcp_errors++;
         return -1;
     }
 
@@ -1050,8 +1431,8 @@ static int net_tcp_input(uint32_t src_ip, uint32_t dst_ip,
         if (socket == 0) {
             return -1;
         }
-        net_tcp_emit(socket, NET_TCP_SYN | NET_TCP_ACK, socket->iss,
-                     socket->rcv_nxt, 0, 0);
+        net_tcp_emit_tracked(socket, NET_TCP_SYN | NET_TCP_ACK, socket->iss,
+                             socket->rcv_nxt, 0, 0);
         return 0;
     }
 
@@ -1059,49 +1440,110 @@ static int net_tcp_input(uint32_t src_ip, uint32_t dst_ip,
         return -1;
     }
 
+    socket->snd_wnd = net_ntohs(header->window);
+
     if ((flags & NET_TCP_RST) != 0) {
+        if (socket->state == NET_TCP_CLOSED) {
+            return 0;
+        }
+        if (net_tcp_rst_acceptable(socket, flags, seq, ack) == 0) {
+            return 0;
+        }
         socket->reset = 1;
         socket->state = NET_TCP_CLOSED;
+        net_tcp_retx_clear(socket);
         return 0;
     }
 
-    if ((flags & NET_TCP_SYN) != 0 && (flags & NET_TCP_ACK) != 0 &&
-        socket->state == NET_TCP_SYN_SENT) {
-        socket->rcv_nxt = seq + 1u;
-        socket->irs = seq;
+    if ((flags & NET_TCP_SYN) != 0) {
+        if ((flags & NET_TCP_ACK) != 0) {
+            if (socket->state != NET_TCP_SYN_SENT) {
+                return 0;
+            }
+            if (ack != socket->iss + 1u) {
+                return 0;
+            }
+            socket->irs = seq;
+            socket->rcv_nxt = seq + 1u;
+            socket->snd_una = ack;
+            socket->snd_nxt = ack;
+            socket->state = NET_TCP_ESTABLISHED;
+            net_tcp_retx_ack(socket, ack);
+            net.stats.tcp_handshakes++;
+            net_tcp_emit(socket, NET_TCP_ACK, socket->snd_nxt, socket->rcv_nxt,
+                         0, 0);
+            return 0;
+        }
+
+        if (socket->state == NET_TCP_SYN_RECEIVED) {
+            net_tcp_emit(socket, NET_TCP_SYN | NET_TCP_ACK, socket->iss,
+                         socket->rcv_nxt, 0, 0);
+        }
+        return 0;
+    }
+
+    if ((flags & NET_TCP_ACK) == 0) {
+        return 0;
+    }
+
+    if (socket->state == NET_TCP_SYN_RECEIVED) {
+        if (ack != socket->iss + 1u) {
+            return 0;
+        }
         socket->snd_una = ack;
         socket->snd_nxt = ack;
         socket->state = NET_TCP_ESTABLISHED;
+        net_tcp_retx_ack(socket, ack);
         net.stats.tcp_handshakes++;
-        net_tcp_emit(socket, NET_TCP_ACK, socket->snd_nxt, socket->rcv_nxt,
+    } else if (socket->state == NET_TCP_SYN_SENT) {
+        return 0;
+    } else if (socket->state != NET_TCP_CLOSED) {
+        if ((int32_t)(ack - socket->snd_una) < 0) {
+            return 0;
+        }
+        if ((int32_t)(ack - socket->snd_nxt) > 0) {
+            return 0;
+        }
+        if ((int32_t)(ack - socket->snd_una) > 0) {
+            socket->snd_una = ack;
+            net_tcp_retx_ack(socket, ack);
+        }
+
+        if (socket->state == NET_TCP_FIN_WAIT_1 &&
+            socket->snd_una == socket->snd_nxt) {
+            if (socket->peer_closed != 0) {
+                net_tcp_enter_time_wait(socket);
+            } else {
+                socket->state = NET_TCP_FIN_WAIT_2;
+                socket->close_deadline =
+                    irq_timer_ticks() + NET_TCP_CLOSE_TICKS;
+            }
+        } else if (socket->state == NET_TCP_CLOSING &&
+                   socket->snd_una == socket->snd_nxt) {
+            net_tcp_enter_time_wait(socket);
+        } else if (socket->state == NET_TCP_LAST_ACK &&
+                   socket->snd_una == socket->snd_nxt) {
+            socket->state = NET_TCP_CLOSED;
+            socket->close_deadline = 0;
+            net_tcp_retx_clear(socket);
+        }
+    }
+
+    if (socket->state == NET_TCP_CLOSED) {
+        uint32_t response_ack = seq + payload_length;
+
+        if ((flags & NET_TCP_FIN) != 0u) {
+            response_ack++;
+        }
+        net_tcp_emit(socket, NET_TCP_RST | NET_TCP_ACK, ack, response_ack,
                      0, 0);
         return 0;
     }
 
-    if ((flags & NET_TCP_SYN) != 0 && (flags & NET_TCP_ACK) == 0) {
+    if (socket->state == NET_TCP_TIME_WAIT) {
+        net_tcp_emit(socket, NET_TCP_ACK, socket->snd_nxt, socket->rcv_nxt,
+                     0, 0);
         return 0;
-    }
-
-    if ((flags & NET_TCP_ACK) != 0) {
-        if ((int32_t)(ack - socket->snd_una) > 0) {
-            socket->snd_una = ack;
-        }
-        if (socket->state == NET_TCP_SYN_RECEIVED) {
-            socket->state = NET_TCP_ESTABLISHED;
-            socket->snd_nxt = ack;
-            net.stats.tcp_handshakes++;
-        }
-        if (socket->state == NET_TCP_FIN_WAIT_1 &&
-            socket->snd_una == socket->snd_nxt) {
-            socket->state = (socket->peer_closed != 0) ?
-                            NET_TCP_TIME_WAIT : NET_TCP_FIN_WAIT_2;
-        } else if (socket->state == NET_TCP_CLOSING &&
-                   socket->snd_una == socket->snd_nxt) {
-            socket->state = NET_TCP_TIME_WAIT;
-        } else if (socket->state == NET_TCP_LAST_ACK &&
-                   socket->snd_una == socket->snd_nxt) {
-            socket->state = NET_TCP_CLOSED;
-        }
     }
 
     if (payload_length != 0u) {
@@ -1115,7 +1557,7 @@ static int net_tcp_input(uint32_t src_ip, uint32_t dst_ip,
             memcpy(socket->rx + socket->rx_len,
                    segment + header_length, copied);
             socket->rx_len += copied;
-            socket->rcv_nxt += payload_length;
+            socket->rcv_nxt += copied;
             net.stats.tcp_rx_bytes += copied;
             net_tcp_emit(socket, NET_TCP_ACK, socket->snd_nxt,
                          socket->rcv_nxt, 0, 0);
@@ -1131,14 +1573,23 @@ static int net_tcp_input(uint32_t src_ip, uint32_t dst_ip,
             socket->peer_closed = 1;
             net_tcp_emit(socket, NET_TCP_ACK, socket->snd_nxt,
                          socket->rcv_nxt, 0, 0);
-        }
-        if (socket->state == NET_TCP_ESTABLISHED) {
-            socket->state = NET_TCP_CLOSE_WAIT;
-        } else if (socket->state == NET_TCP_FIN_WAIT_1) {
-            socket->state = (socket->snd_una == socket->snd_nxt) ?
-                            NET_TCP_TIME_WAIT : NET_TCP_CLOSING;
-        } else if (socket->state == NET_TCP_FIN_WAIT_2) {
-            socket->state = NET_TCP_TIME_WAIT;
+
+            if (socket->state == NET_TCP_ESTABLISHED) {
+                socket->state = NET_TCP_CLOSE_WAIT;
+            } else if (socket->state == NET_TCP_FIN_WAIT_1) {
+                if (socket->snd_una == socket->snd_nxt) {
+                    net_tcp_enter_time_wait(socket);
+                } else {
+                    socket->state = NET_TCP_CLOSING;
+                    socket->close_deadline =
+                        irq_timer_ticks() + NET_TCP_CLOSE_TICKS;
+                }
+            } else if (socket->state == NET_TCP_FIN_WAIT_2) {
+                net_tcp_enter_time_wait(socket);
+            }
+        } else {
+            net_tcp_emit(socket, NET_TCP_ACK, socket->snd_nxt,
+                         socket->rcv_nxt, 0, 0);
         }
     }
 
@@ -1161,9 +1612,21 @@ int net_tcp_send(struct net_tcp_socket *socket, const void *data,
         return -1;
     }
 
+    {
+        uint32_t in_flight = socket->snd_nxt - socket->snd_una;
+
+        if (length != 0u) {
+            if (socket->snd_wnd == 0u || in_flight >= socket->snd_wnd ||
+                length > (uint32_t)socket->snd_wnd - in_flight) {
+                return -1;
+            }
+        }
+    }
+
     seq = socket->snd_nxt;
-    if (net_tcp_emit(socket, NET_TCP_PSH | NET_TCP_ACK, seq,
-                     socket->rcv_nxt, (const uint8_t *)data, length) != 0) {
+    if (net_tcp_emit_tracked(socket, NET_TCP_PSH | NET_TCP_ACK, seq,
+                             socket->rcv_nxt, (const uint8_t *)data,
+                             length) != 0) {
         return -1;
     }
 
@@ -1180,11 +1643,10 @@ int net_tcp_recv(struct net_tcp_socket *socket, void *buffer, uint32_t capacity)
     if (socket == 0 || socket->used == 0 || buffer == 0 || capacity == 0) {
         return -1;
     }
+    if (socket->reset != 0) {
+        return -1;
+    }
     if (socket->rx_len == 0) {
-        if (socket->peer_closed != 0 || socket->reset != 0 ||
-            socket->state == NET_TCP_CLOSED) {
-            return -1;
-        }
         return 0;
     }
 
@@ -1197,8 +1659,18 @@ int net_tcp_recv(struct net_tcp_socket *socket, void *buffer, uint32_t capacity)
         memmove(socket->rx, socket->rx + copied, socket->rx_len - copied);
     }
     socket->rx_len -= copied;
+    socket->rcv_wnd = (uint16_t)(NET_TCP_RX_MAX - socket->rx_len);
 
     return (int)copied;
+}
+
+int net_tcp_peer_closed(const struct net_tcp_socket *socket)
+{
+    if (socket == 0 || socket->used == 0) {
+        return 0;
+    }
+
+    return socket->peer_closed != 0;
 }
 
 struct net_tcp_socket *net_tcp_accept(struct net_tcp_socket *listener)
@@ -1210,15 +1682,26 @@ struct net_tcp_socket *net_tcp_accept(struct net_tcp_socket *listener)
         return 0;
     }
 
-    child = listener->pending_head;
-    if (child == 0 || child->state != NET_TCP_ESTABLISHED) {
-        return 0;
+    while ((child = listener->pending_head) != 0) {
+        if (child->used == 0 || child->reset != 0 ||
+            child->state == NET_TCP_CLOSED) {
+            listener->pending_head = child->pending_next;
+            child->pending_next = 0;
+            if (child->used != 0) {
+                net_tcp_socket_free(child);
+            }
+            continue;
+        }
+        if (child->state != NET_TCP_ESTABLISHED) {
+            return 0;
+        }
+
+        listener->pending_head = child->pending_next;
+        child->pending_next = 0;
+        return child;
     }
 
-    listener->pending_head = child->pending_next;
-    child->pending_next = 0;
-
-    return child;
+    return 0;
 }
 
 int net_tcp_close(struct net_tcp_socket *socket)
@@ -1227,34 +1710,64 @@ int net_tcp_close(struct net_tcp_socket *socket)
         return -1;
     }
 
-    if (socket->state == NET_TCP_LISTEN ||
-        socket->state == NET_TCP_SYN_SENT ||
-        socket->state == NET_TCP_CLOSED) {
+    switch (socket->state) {
+    case NET_TCP_CLOSED:
+        return 0;
+    case NET_TCP_LISTEN:
+        while (socket->pending_head != 0) {
+            struct net_tcp_socket *child = socket->pending_head;
+
+            socket->pending_head = child->pending_next;
+            child->pending_next = 0;
+            net_tcp_socket_free(child);
+        }
         socket->state = NET_TCP_CLOSED;
         return 0;
-    }
-
-    if (socket->state == NET_TCP_ESTABLISHED) {
-        if (net_tcp_emit(socket, NET_TCP_FIN | NET_TCP_ACK, socket->snd_nxt,
-                         socket->rcv_nxt, 0, 0) != 0) {
+    case NET_TCP_SYN_SENT:
+        socket->state = NET_TCP_CLOSED;
+        net_tcp_retx_clear(socket);
+        return 0;
+    case NET_TCP_SYN_RECEIVED:
+        net_tcp_emit(socket, NET_TCP_RST | NET_TCP_ACK, socket->snd_nxt,
+                     socket->rcv_nxt, 0, 0);
+        socket->state = NET_TCP_CLOSED;
+        net_tcp_retx_clear(socket);
+        return 0;
+    case NET_TCP_ESTABLISHED:
+        if (net_tcp_emit_tracked(socket, NET_TCP_FIN | NET_TCP_ACK,
+                                 socket->snd_nxt, socket->rcv_nxt,
+                                 0, 0) != 0) {
             return -1;
         }
         socket->snd_nxt++;
         socket->state = NET_TCP_FIN_WAIT_1;
         return 0;
-    }
-
-    if (socket->state == NET_TCP_CLOSE_WAIT) {
-        if (net_tcp_emit(socket, NET_TCP_FIN | NET_TCP_ACK, socket->snd_nxt,
-                         socket->rcv_nxt, 0, 0) != 0) {
+    case NET_TCP_CLOSE_WAIT:
+        if (net_tcp_emit_tracked(socket, NET_TCP_FIN | NET_TCP_ACK,
+                                 socket->snd_nxt, socket->rcv_nxt,
+                                 0, 0) != 0) {
             return -1;
         }
         socket->snd_nxt++;
         socket->state = NET_TCP_LAST_ACK;
+        socket->close_deadline = irq_timer_ticks() + NET_TCP_CLOSE_TICKS;
+        return 0;
+    case NET_TCP_FIN_WAIT_1:
+        return 0;
+    case NET_TCP_FIN_WAIT_2:
+    case NET_TCP_CLOSING:
+    case NET_TCP_LAST_ACK:
+        socket->close_deadline = irq_timer_ticks() + NET_TCP_CLOSE_TICKS;
+        return 0;
+    case NET_TCP_TIME_WAIT:
+        socket->state = NET_TCP_CLOSED;
+        net_tcp_retx_clear(socket);
+        return 0;
+    default:
+        socket->state = NET_TCP_CLOSED;
+        net_tcp_retx_clear(socket);
         return 0;
     }
-
-    return 0;
 }
 
 enum net_tcp_state net_tcp_state(const struct net_tcp_socket *socket)
@@ -1266,11 +1779,44 @@ enum net_tcp_state net_tcp_state(const struct net_tcp_socket *socket)
     return socket->state;
 }
 
+static void net_tcp_unlink_pending(struct net_tcp_socket *socket)
+{
+    for (uint32_t index = 0; index < NET_TCP_MAX_SOCKETS; ++index) {
+        struct net_tcp_socket *owner = &net.tcp[index];
+        struct net_tcp_socket *previous = 0;
+        struct net_tcp_socket *current = owner->pending_head;
+
+        while (current != 0) {
+            if (current == socket) {
+                if (previous != 0) {
+                    previous->pending_next = current->pending_next;
+                } else {
+                    owner->pending_head = current->pending_next;
+                }
+                break;
+            }
+            previous = current;
+            current = current->pending_next;
+        }
+    }
+}
+
 void net_tcp_socket_free(struct net_tcp_socket *socket)
 {
-    if (socket != 0) {
-        memset(socket, 0, sizeof(*socket));
+    if (socket == 0) {
+        return;
     }
+
+    while (socket->pending_head != 0) {
+        struct net_tcp_socket *child = socket->pending_head;
+
+        socket->pending_head = child->pending_next;
+        child->pending_next = 0;
+        net_tcp_socket_free(child);
+    }
+
+    net_tcp_unlink_pending(socket);
+    memset(socket, 0, sizeof(*socket));
 }
 
 int net_init(void)

@@ -16,6 +16,9 @@ case "$cmd" in
   smp-apic)
     make test-smp-apic-headless
     ;;
+  net-tcpip)
+    make test-net-tcpip-headless
+    ;;
   sim-*)
     name="${cmd#sim-}"
     test_file="sim/tests/sim-${name}_test.rb"
