@@ -4,6 +4,7 @@
 #include "mmap.h"
 #include "sched.h"
 #include "serial.h"
+#include "signal.h"
 #include "uaccess.h"
 #include "userland.h"
 
@@ -26,6 +27,12 @@ static volatile int futex_waiter_ran;
 static volatile int futex_waiter_woken;
 static volatile int futex_wake_ok;
 static volatile int futex_auth_ok;
+static volatile uint32_t *futex_signal_word;
+static volatile uint32_t futex_signal_waiter_tid;
+static volatile uint32_t futex_signal_waiter_pid;
+static volatile int futex_signal_waiter_ran;
+static volatile int futex_signal_waiter_intr;
+static volatile int futex_signal_kill_ok;
 
 static volatile uint32_t *robust_futex_word;
 static volatile uint32_t robust_futex_value;
@@ -115,7 +122,9 @@ static void futex_waker_fiber(void *arg)
 
     (void)arg;
 
-    if (futex_robust_register(0x1FFFFFFF, 0, 0) == -FUTEX_EINVAL &&
+    if (futex_robust_register((int)sched_current_pid(), 0, 0) ==
+            -FUTEX_EINVAL &&
+        futex_robust_register(0x1FFFFFFF, 0, 0) == -FUTEX_EINVAL &&
         futex_robust_add(0x1FFFFFFF, futex_word) == -FUTEX_EINVAL &&
         futex_robust_cleanup(0x1FFFFFFF) == -FUTEX_EINVAL) {
         futex_auth_ok = 1;
@@ -151,6 +160,79 @@ static void futex_waker_fiber(void *arg)
     } else {
         serial_puts("RBOS_L3_FUTEX_WAKE_FAIL\n");
     }
+    serial_flush();
+
+    for (;;) {
+        sched_yield();
+    }
+}
+
+static void futex_signal_waiter_fiber(void *arg)
+{
+    int result;
+
+    (void)arg;
+
+    futex_signal_waiter_tid = sched_current_tid();
+    futex_signal_waiter_pid = sched_current_pid();
+    futex_signal_waiter_ran = 1;
+    serial_puts("RBOS_L3_FUTEX_SIGNAL_WAITER_START\n");
+    serial_flush();
+
+    result = futex_wait(futex_signal_word, 0, FUTEX_BITSET_MATCH_ANY);
+    if (result == -FUTEX_EINTR) {
+        futex_signal_waiter_intr = 1;
+        serial_puts("RBOS_L3_FUTEX_SIGNAL_WAITER_INTR\n");
+    } else {
+        serial_puts("RBOS_L3_FUTEX_SIGNAL_WAITER_FAIL\n");
+    }
+    serial_flush();
+
+    (void)sched_set_priority(sched_current_tid(), SCHED_PRIORITY_LOW);
+
+    for (;;) {
+        sched_yield();
+    }
+}
+
+static void futex_signal_killer_fiber(void *arg)
+{
+    struct signal_process *process;
+
+    (void)arg;
+
+    while (sched_ticks() < demo_deadline) {
+        if (futex_signal_waiter_tid != 0 &&
+            sched_tid_is_blocked(futex_signal_waiter_tid) != 0) {
+            break;
+        }
+        sched_yield();
+    }
+
+    if (futex_signal_waiter_tid == 0 ||
+        sched_tid_is_blocked(futex_signal_waiter_tid) == 0) {
+        serial_puts("RBOS_L3_FUTEX_SIGNAL_KILL_FAIL waiter\n");
+        serial_flush();
+        for (;;) {
+            sched_yield();
+        }
+    }
+
+    process = signal_process_lookup((int)futex_signal_waiter_pid);
+    if (process == 0) {
+        process = signal_process_create((int)futex_signal_waiter_pid);
+    }
+    if (process == 0 ||
+        signal_kill((int)futex_signal_waiter_pid, SIGTERM) != 0) {
+        serial_puts("RBOS_L3_FUTEX_SIGNAL_KILL_FAIL signal\n");
+        serial_flush();
+        for (;;) {
+            sched_yield();
+        }
+    }
+
+    futex_signal_kill_ok = 1;
+    serial_puts("RBOS_L3_FUTEX_SIGNAL_KILL_OK\n");
     serial_flush();
 
     for (;;) {
@@ -270,7 +352,9 @@ static void pi_owner_fiber(void *arg)
     serial_puts("RBOS_L3_FUTEX_PI_OWNER\n");
     serial_flush();
 
-    if (futex_pi_lock(&pi_mutex, tid + 1u, 4, 0) == -FUTEX_EPERM) {
+    if (futex_pi_lock(&pi_mutex, tid + 1u, 4, 0) == -FUTEX_EPERM &&
+        futex_pi_unlock(&pi_mutex, tid + 1u) == -FUTEX_EPERM &&
+        futex_pi_lock(&pi_mutex, tid, 4, 2) == -FUTEX_EINVAL) {
         pi_auth_ok = 1;
         serial_puts("RBOS_L3_FUTEX_PI_AUTH_OK\n");
     } else {
@@ -426,13 +510,18 @@ static void demo_monitor(void *arg)
          stats->context_switches > 0 && fault_victim_ran != 0 &&
          stats->exits > 0 && futex_waiter_ran != 0 &&
          futex_waiter_woken != 0 && futex_wake_ok != 0 &&
-         futex_auth_ok != 0 && robust_owner_exit_ok != 0 &&
+         futex_auth_ok != 0 && futex_signal_waiter_ran != 0 &&
+         futex_signal_waiter_intr != 0 && futex_signal_kill_ok != 0 &&
+         robust_owner_exit_ok != 0 &&
          robust_waiter_ok != 0 && pi_owner_ok != 0 &&
          pi_auth_ok != 0 && pi_writefail_ok != 0 &&
          pi_contender_ok != 0 && pi_mutex.owner_tid == 0;
 
     if (futex_waiter_woken != 0 && futex_wake_ok != 0) {
         serial_puts("RBOS_L3_FUTEX_FIBER_OK WAITER=1 WAKE=1\n");
+    }
+    if (futex_signal_waiter_intr != 0 && futex_signal_kill_ok != 0) {
+        serial_puts("RBOS_L3_FUTEX_SIGNAL_OK INTERRUPT=1 RECLAIM=1\n");
     }
     if (robust_owner_exit_ok != 0 && robust_waiter_ok != 0) {
         serial_puts("RBOS_L3_FUTEX_ROBUST_FIBER_OK OWNER_EXIT=1 WOKEN=1\n");
@@ -538,11 +627,14 @@ int sched_selftest(void)
     futex_word = &words[0];
     pi_word = &words[8];
     robust_futex_word = &words[12];
+    futex_signal_word = &words[16];
     if (copy_to_user((void *)(uintptr_t)futex_word, &zero,
                      sizeof(zero)) != 0 ||
         copy_to_user((void *)(uintptr_t)pi_word, &zero,
                      sizeof(zero)) != 0 ||
         copy_to_user((void *)(uintptr_t)robust_futex_word, &zero,
+                     sizeof(zero)) != 0 ||
+        copy_to_user((void *)(uintptr_t)futex_signal_word, &zero,
                      sizeof(zero)) != 0) {
         serial_puts("RBOS_L3_FUTEX_FIBER_FAIL init\n");
         return -1;
@@ -609,6 +701,26 @@ void sched_demo_start(void)
 
     if (sched_spawn_on("futex_waker", SCHED_PRIORITY_NORMAL, 2,
                        futex_waker_fiber, 0, 0) < 0) {
+        serial_puts("RBOS_L3_SPAWN_FAIL\n");
+        serial_flush();
+        kernel_poweroff();
+        for (;;) {
+            __asm__ volatile("cli; hlt");
+        }
+    }
+
+    if (sched_spawn_on("futex_signal_waiter", SCHED_PRIORITY_HIGH, 2,
+                       futex_signal_waiter_fiber, 0, 0) < 0) {
+        serial_puts("RBOS_L3_SPAWN_FAIL\n");
+        serial_flush();
+        kernel_poweroff();
+        for (;;) {
+            __asm__ volatile("cli; hlt");
+        }
+    }
+
+    if (sched_spawn_on("futex_signal_killer", SCHED_PRIORITY_NORMAL, 2,
+                       futex_signal_killer_fiber, 0, 1) < 0) {
         serial_puts("RBOS_L3_SPAWN_FAIL\n");
         serial_flush();
         kernel_poweroff();

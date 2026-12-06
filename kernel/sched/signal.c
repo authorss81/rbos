@@ -1,5 +1,6 @@
 #include "signal.h"
 
+#include "futex.h"
 #include "memutil.h"
 
 static struct signal_process processes[SIGNAL_MAX_PROCESSES];
@@ -287,6 +288,8 @@ int signal_kill(int pid, int sig)
     process->last_signal = sig;
     stats.raised++;
     stats.killed++;
+
+    (void)futex_interrupt_pid((uint32_t)pid);
 
     return 0;
 }

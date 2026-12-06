@@ -18,6 +18,8 @@ static struct smp_spinlock pi_waiter_pool_lock;
 static struct futex_stats stats;
 static int futex_ready;
 
+#define FUTEX_USER_CAS_RETRIES 16u
+
 static int futex_uaddr_aligned(const volatile uint32_t *uaddr)
 {
     return uaddr != 0 && (((uintptr_t)uaddr & (sizeof(uint32_t) - 1u)) == 0);
@@ -54,43 +56,41 @@ static int futex_pid_authorized(int pid)
     return (uint32_t)pid == sched_current_pid();
 }
 
-static int futex_user_read_u32(volatile uint32_t *uaddr, uint32_t *value)
+static int futex_user_prefault(volatile uint32_t *uaddr, int write)
 {
-    uint64_t lock_flags;
+    if (futex_uaddr_aligned(uaddr) == 0) {
+        return -1;
+    }
+
+    return mmap_user_range(0, (void *)(uintptr_t)uaddr, sizeof(uint32_t),
+                           write, 1);
+}
+
+static int futex_user_load_u32(volatile uint32_t *uaddr, uint32_t *value)
+{
     uint64_t user_flags;
 
     if (value == 0 || futex_uaddr_aligned(uaddr) == 0) {
-        return -1;
-    }
-    if (mmap_user_range_lock(0, (void *)(uintptr_t)uaddr, sizeof(uint32_t), 0,
-                             1, &lock_flags) != 0) {
         return -1;
     }
 
     user_flags = uaccess_user_enter();
     *value = __atomic_load_n(uaddr, __ATOMIC_ACQUIRE);
     uaccess_user_leave(user_flags);
-    mmap_user_range_unlock(lock_flags);
     return 0;
 }
 
-static int futex_user_write_u32(volatile uint32_t *uaddr, uint32_t value)
+static int futex_user_store_u32(volatile uint32_t *uaddr, uint32_t value)
 {
-    uint64_t lock_flags;
     uint64_t user_flags;
 
     if (futex_uaddr_aligned(uaddr) == 0) {
-        return -1;
-    }
-    if (mmap_user_range_lock(0, (void *)(uintptr_t)uaddr, sizeof(uint32_t), 1,
-                             1, &lock_flags) != 0) {
         return -1;
     }
 
     user_flags = uaccess_user_enter();
     __atomic_store_n(uaddr, value, __ATOMIC_RELEASE);
     uaccess_user_leave(user_flags);
-    mmap_user_range_unlock(lock_flags);
     return 0;
 }
 
@@ -110,7 +110,7 @@ static int futex_user_mark_owner_died(volatile uint32_t *uaddr, uint32_t pid)
     }
 
     user_flags = uaccess_user_enter();
-    for (;;) {
+    for (uint32_t retry = 0; retry < FUTEX_USER_CAS_RETRIES; ++retry) {
         uint32_t replacement;
 
         value = __atomic_load_n(uaddr, __ATOMIC_ACQUIRE);
@@ -251,7 +251,8 @@ int futex_init(void)
 uint32_t futex_bucket_depth(volatile uint32_t *uaddr)
 {
     struct futex_bucket *bucket;
-    uint32_t depth;
+    struct futex_waiter *cur;
+    uint32_t depth = 0;
     uint64_t flags;
 
     if (uaddr == 0) {
@@ -260,7 +261,11 @@ uint32_t futex_bucket_depth(volatile uint32_t *uaddr)
 
     bucket = &buckets[futex_hash_index((uintptr_t)uaddr)];
     flags = smp_spin_lock_irqsave(&bucket->lock);
-    depth = bucket->depth;
+    for (cur = bucket->head; cur != 0; cur = cur->next) {
+        if (cur->uaddr == (uintptr_t)uaddr) {
+            depth++;
+        }
+    }
     smp_spin_unlock_irqrestore(&bucket->lock, flags);
 
     return depth;
@@ -313,6 +318,9 @@ int futex_wait_enqueue_in_space(volatile uint32_t *uaddr, uint32_t expected,
         (tid != sched_current_tid() || pid != sched_current_pid())) {
         return -FUTEX_EINVAL;
     }
+    if (futex_user_prefault(uaddr, 0) != 0) {
+        return -FUTEX_EINVAL;
+    }
 
     waiter = waiter_alloc();
     if (waiter == 0) {
@@ -322,7 +330,7 @@ int futex_wait_enqueue_in_space(volatile uint32_t *uaddr, uint32_t expected,
     bucket = &buckets[futex_hash_index((uintptr_t)uaddr)];
     flags = smp_spin_lock_irqsave(&bucket->lock);
 
-    if (futex_user_read_u32(uaddr, &value) != 0) {
+    if (futex_user_load_u32(uaddr, &value) != 0) {
         smp_spin_unlock_irqrestore(&bucket->lock, flags);
         waiter_free(waiter);
         return -FUTEX_EINVAL;
@@ -382,6 +390,10 @@ int futex_wait(volatile uint32_t *uaddr, uint32_t expected, uint32_t bitset)
     }
     space_id = futex_current_space_id();
 
+    if (futex_user_prefault(uaddr, 0) != 0) {
+        return -FUTEX_EINVAL;
+    }
+
     waiter = waiter_alloc();
     if (waiter == 0) {
         return -FUTEX_ENOMEM;
@@ -390,7 +402,7 @@ int futex_wait(volatile uint32_t *uaddr, uint32_t expected, uint32_t bitset)
     bucket = &buckets[futex_hash_index((uintptr_t)uaddr)];
     flags = smp_spin_lock_irqsave(&bucket->lock);
 
-    if (futex_user_read_u32(uaddr, &value) != 0) {
+    if (futex_user_load_u32(uaddr, &value) != 0) {
         smp_spin_unlock_irqrestore(&bucket->lock, flags);
         waiter_free(waiter);
         return -FUTEX_EINVAL;
@@ -548,7 +560,11 @@ int futex_wake_collect(volatile uint32_t *uaddr, uint32_t count,
                        uint32_t bitset, uint32_t *woken_tids,
                        uint32_t capacity)
 {
-    if (woken_tids == 0 && capacity != 0) {
+    if (woken_tids == 0) {
+        if (capacity != 0) {
+            return -FUTEX_EINVAL;
+        }
+    } else if (capacity < count) {
         return -FUTEX_EINVAL;
     }
 
@@ -563,18 +579,16 @@ int futex_robust_register(int pid, uintptr_t head, uint32_t len)
     uint64_t range_flags;
 
     if (futex_ready == 0 || futex_pid_authorized(pid) == 0 ||
-        len > FUTEX_MAX_ROBUST_ENTRIES) {
+        len > FUTEX_MAX_ROBUST_ENTRIES || head == 0) {
         return -FUTEX_EINVAL;
     }
-    if (head != 0 &&
-        ((head & (sizeof(struct futex_robust_entry) - 1u)) != 0)) {
+    if ((head & (sizeof(struct futex_robust_entry) - 1u)) != 0) {
         return -FUTEX_EINVAL;
     }
     if (len != 0) {
         uintptr_t span;
 
-        if (head == 0 ||
-            (uint64_t)len >
+        if ((uint64_t)len >
                 (uint64_t)(UINTPTR_MAX - head) /
                     (uint64_t)sizeof(struct futex_robust_entry)) {
             return -FUTEX_EINVAL;
@@ -633,10 +647,12 @@ int futex_robust_add(int pid, volatile uint32_t *uaddr)
     uintptr_t addr;
     uintptr_t span;
     uintptr_t offset;
-    uint64_t range_flags;
 
     if (futex_ready == 0 || futex_pid_authorized(pid) == 0 ||
         futex_uaddr_aligned(uaddr) == 0) {
+        return -FUTEX_EINVAL;
+    }
+    if (futex_user_prefault(uaddr, 1) != 0) {
         return -FUTEX_EINVAL;
     }
 
@@ -654,6 +670,10 @@ int futex_robust_add(int pid, volatile uint32_t *uaddr)
         return -FUTEX_ESRCH;
     }
     if (list->len == 0 || list->head == 0) {
+        smp_spin_unlock_irqrestore(&robust_lock, flags);
+        return -FUTEX_EINVAL;
+    }
+    if (list->space_id != futex_current_space_id()) {
         smp_spin_unlock_irqrestore(&robust_lock, flags);
         return -FUTEX_EINVAL;
     }
@@ -685,13 +705,6 @@ int futex_robust_add(int pid, volatile uint32_t *uaddr)
         return -FUTEX_EINVAL;
     }
 
-    if (mmap_user_range_lock(0, (void *)addr, sizeof(uint32_t), 1, 1,
-                             &range_flags) != 0) {
-        smp_spin_unlock_irqrestore(&robust_lock, flags);
-        return -FUTEX_EINVAL;
-    }
-    mmap_user_range_unlock(range_flags);
-
     list->entries[list->count].uaddr = addr;
     list->count++;
 
@@ -716,6 +729,10 @@ int futex_robust_cleanup(int pid)
     for (uint32_t index = 0; index < FUTEX_MAX_ROBUST_LISTS; ++index) {
         if (robust_lists[index].used != 0 &&
             robust_lists[index].pid == pid) {
+            if (robust_lists[index].space_id != futex_current_space_id()) {
+                smp_spin_unlock_irqrestore(&robust_lock, flags);
+                return -FUTEX_EINVAL;
+            }
             count = robust_lists[index].count;
             space_id = robust_lists[index].space_id;
             memcpy(entries, robust_lists[index].entries,
@@ -816,6 +833,72 @@ int futex_task_exit(uint32_t pid, uint32_t tid)
 
     futex_purge_tid_waiters(tid);
     return woken;
+}
+
+int futex_interrupt_pid(uint32_t pid)
+{
+    struct futex_waiter *removed[FUTEX_MAX_WAITERS];
+    uint32_t removed_count = 0;
+
+    if (futex_ready == 0 || pid == 0) {
+        return 0;
+    }
+
+    for (uint32_t bucket_index = 0; bucket_index < FUTEX_HASH_BUCKETS;
+         ++bucket_index) {
+        struct futex_bucket *bucket = &buckets[bucket_index];
+        struct futex_waiter *prev = 0;
+        struct futex_waiter *cur;
+        uint64_t flags = smp_spin_lock_irqsave(&bucket->lock);
+
+        cur = bucket->head;
+        while (cur != 0 && removed_count < FUTEX_MAX_WAITERS) {
+            struct futex_waiter *next = cur->next;
+
+            if (cur->pid == pid && cur->blocking != 0) {
+                if (prev != 0) {
+                    prev->next = next;
+                } else {
+                    bucket->head = next;
+                }
+                if (bucket->tail == cur) {
+                    bucket->tail = prev;
+                }
+                if (bucket->depth > 0) {
+                    bucket->depth--;
+                }
+                cur->queued = 0;
+                cur->next = 0;
+                removed[removed_count++] = cur;
+                cur = next;
+            } else {
+                prev = cur;
+                cur = next;
+            }
+        }
+
+        smp_spin_unlock_irqrestore(&bucket->lock, flags);
+    }
+
+    for (uint32_t index = 0; index < removed_count; ++index) {
+        struct futex_waiter *waiter = removed[index];
+
+        if (sched_wake_tid(waiter->tid) != 0 &&
+            sched_tid_is_blocked(waiter->tid) != 0) {
+            struct futex_bucket *bucket =
+                &buckets[futex_hash_index(waiter->uaddr)];
+            uint64_t flags = smp_spin_lock_irqsave(&bucket->lock);
+
+            if (waiter->queued == 0) {
+                waiter->next = 0;
+                waiter->queued = 1;
+                bucket_append_locked(bucket, waiter);
+            }
+            smp_spin_unlock_irqrestore(&bucket->lock, flags);
+        }
+    }
+
+    return (int)removed_count;
 }
 
 static struct futex_pi_waiter *pi_waiter_alloc(void)
@@ -948,6 +1031,12 @@ int futex_pi_lock(struct futex_pi_mutex *mutex, uint32_t tid, int priority,
     if (futex_tid_authorized(tid) == 0) {
         return -FUTEX_EPERM;
     }
+    if (block != 0 && block != 1) {
+        return -FUTEX_EINVAL;
+    }
+    if (futex_user_prefault(mutex->word, 1) != 0) {
+        return -FUTEX_EINVAL;
+    }
 
     waiter = pi_waiter_alloc();
     if (waiter == 0) {
@@ -960,7 +1049,7 @@ int futex_pi_lock(struct futex_pi_mutex *mutex, uint32_t tid, int priority,
         mutex->owner_tid = tid;
         mutex->owner_base_priority = priority;
         mutex->owner_priority = priority;
-        if (futex_user_write_u32(mutex->word, tid) != 0) {
+        if (futex_user_store_u32(mutex->word, tid) != 0) {
             mutex->owner_tid = 0;
             mutex->owner_base_priority = SCHED_PRIORITY_NORMAL;
             mutex->owner_priority = SCHED_PRIORITY_NORMAL;
@@ -1051,6 +1140,9 @@ int futex_pi_unlock(struct futex_pi_mutex *mutex, uint32_t tid)
     if (futex_tid_authorized(tid) == 0) {
         return -FUTEX_EPERM;
     }
+    if (futex_user_prefault(mutex->word, 1) != 0) {
+        return -FUTEX_EINVAL;
+    }
 
     flags = smp_spin_lock_irqsave(&mutex->lock);
 
@@ -1067,7 +1159,7 @@ int futex_pi_unlock(struct futex_pi_mutex *mutex, uint32_t tid)
         struct futex_pi_waiter *next;
 
         if (best == 0) {
-            if (futex_user_write_u32(mutex->word, 0) != 0) {
+            if (futex_user_store_u32(mutex->word, 0) != 0) {
                 smp_spin_unlock_irqrestore(&mutex->lock, flags);
                 return -FUTEX_EINVAL;
             }
@@ -1100,7 +1192,7 @@ int futex_pi_unlock(struct futex_pi_mutex *mutex, uint32_t tid)
             continue;
         }
 
-        if (futex_user_write_u32(mutex->word, best->tid) != 0) {
+        if (futex_user_store_u32(mutex->word, best->tid) != 0) {
             best->next = mutex->waiters;
             mutex->waiters = best;
             best->queued = 1;
@@ -1153,7 +1245,7 @@ int futex_pi_unlock(struct futex_pi_mutex *mutex, uint32_t tid)
             mutex->owner_base_priority = old_base_priority;
             mutex->owner_priority = old_priority;
             (void)sched_set_priority(tid, old_priority);
-            (void)futex_user_write_u32(mutex->word, tid);
+            (void)futex_user_store_u32(mutex->word, tid);
             smp_spin_unlock(&mutex->lock);
             sched_irq_restore(recheck);
 

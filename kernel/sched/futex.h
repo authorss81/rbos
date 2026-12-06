@@ -130,6 +130,7 @@ int futex_robust_register(int pid, uintptr_t head, uint32_t len);
 int futex_robust_add(int pid, volatile uint32_t *uaddr);
 int futex_robust_cleanup(int pid);
 int futex_task_exit(uint32_t pid, uint32_t tid);
+int futex_interrupt_pid(uint32_t pid);
 
 int futex_pi_init(struct futex_pi_mutex *mutex, volatile uint32_t *word);
 int futex_pi_lock(struct futex_pi_mutex *mutex, uint32_t tid, int priority,

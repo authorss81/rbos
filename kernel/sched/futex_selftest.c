@@ -241,6 +241,9 @@ static int futex_test_wait_wake(void)
     if (futex_address_depth(word) != 3) {
         return futex_test_fail("depth_three");
     }
+    if (futex_bucket_depth(word) != 3) {
+        return futex_test_fail("bucket_depth_address");
+    }
 
     if (futex_wake(word, 1, 0x2u) != 1) {
         return futex_test_fail("wake_bitset");
@@ -291,6 +294,10 @@ static int futex_test_wait_wake(void)
         futex_address_depth(second) != 1) {
         return futex_test_fail("collision_depth");
     }
+    if (futex_bucket_depth(first) != 1 ||
+        futex_bucket_depth(second) != 1) {
+        return futex_test_fail("collision_bucket_depth");
+    }
     if (futex_wake(first, 1, 0x2u) != 0) {
         return futex_test_fail("collision_cross_wake");
     }
@@ -323,6 +330,43 @@ static int futex_test_wait_wake(void)
     return 0;
 }
 
+static int futex_test_pool_exhaustion(void)
+{
+    volatile uint32_t *word = &futex_test_words[FUTEX_TEST_WAIT_WORD];
+
+    if (futex_test_set(word, 0) != 0) {
+        return futex_test_fail("pool_word_init");
+    }
+    for (uint32_t index = 0; index < FUTEX_MAX_WAITERS; ++index) {
+        if (futex_wait_enqueue(word, 0, 900u + index, 800,
+                               FUTEX_BITSET_MATCH_ANY) != 0) {
+            return futex_test_fail("pool_enqueue");
+        }
+    }
+    if (futex_address_depth(word) != FUTEX_MAX_WAITERS) {
+        return futex_test_fail("pool_depth_full");
+    }
+    if (futex_wait_enqueue(word, 0, 950, 800, FUTEX_BITSET_MATCH_ANY) !=
+        -FUTEX_ENOMEM) {
+        return futex_test_fail("pool_exhausted");
+    }
+    if (futex_address_depth(word) != FUTEX_MAX_WAITERS) {
+        return futex_test_fail("pool_depth_after_reject");
+    }
+    if (futex_wake(word, FUTEX_MAX_WAITERS, FUTEX_BITSET_MATCH_ANY) !=
+        (int)FUTEX_MAX_WAITERS) {
+        return futex_test_fail("pool_drain");
+    }
+    if (futex_address_depth(word) != 0) {
+        return futex_test_fail("pool_depth_after_drain");
+    }
+
+    serial_puts("RBOS_L3_FUTEX_POOL_OK WAITERS=");
+    serial_write_hex(FUTEX_MAX_WAITERS);
+    serial_puts(" EXHAUSTED=1\n");
+    return 0;
+}
+
 static int futex_test_wake_order(void)
 {
     volatile uint32_t *word = &futex_test_words[FUTEX_TEST_ORDER_WORD];
@@ -341,6 +385,17 @@ static int futex_test_wake_order(void)
     }
     if (futex_address_depth(word) != 3) {
         return futex_test_fail("order_depth_before");
+    }
+    if (futex_wake_collect(word, 3, FUTEX_BITSET_MATCH_ANY, tids, 1) !=
+        -FUTEX_EINVAL) {
+        return futex_test_fail("order_capacity_reject");
+    }
+    if (futex_wake_collect(word, 1, FUTEX_BITSET_MATCH_ANY, 0, 1) !=
+        -FUTEX_EINVAL) {
+        return futex_test_fail("order_capacity_null");
+    }
+    if (futex_address_depth(word) != 3) {
+        return futex_test_fail("order_capacity_side_effect");
     }
 
     if (futex_wake_collect(word, 2, FUTEX_BITSET_MATCH_ANY, tids, 4) != 2) {
@@ -371,50 +426,117 @@ static int futex_test_wake_order(void)
 
 static int futex_test_address_space(void)
 {
+    struct mmap_space *space_a = futex_test_space;
+    struct mmap_space *space_b;
     volatile uint32_t *word = &futex_test_words[FUTEX_TEST_SPACE_WORD];
-    uint32_t space_a;
-    uint32_t space_b;
+    void *page = (void *)((uintptr_t)futex_test_words &
+                          ~(uintptr_t)(MMAP_PAGE_SIZE - 1ULL));
+    void *mapped;
+    uint32_t id_a;
+    uint32_t id_b;
 
-    if (futex_test_space == 0 || futex_test_space->id == 0) {
+    if (space_a == 0 || space_a->id == 0) {
         return futex_test_fail("space_id");
     }
-    space_a = futex_test_space->id + 100u;
-    space_b = futex_test_space->id + 200u;
+    id_a = space_a->id;
 
     if (futex_test_set(word, 0) != 0) {
         return futex_test_fail("space_word_init");
     }
-
     if (futex_wait_enqueue_in_space(word, 0, 231, 431,
-                                    FUTEX_BITSET_MATCH_ANY, space_a) != 0) {
+                                    FUTEX_BITSET_MATCH_ANY, id_a) != 0) {
         return futex_test_fail("space_enqueue_a");
     }
+    if (futex_robust_register(520, (uintptr_t)word, 1) != 0) {
+        return futex_test_fail("space_robust_register");
+    }
+    if (futex_robust_add(520, word) != 0) {
+        return futex_test_fail("space_robust_add");
+    }
+
+    if (mmap_unmap(space_a, page, MMAP_PAGE_SIZE) != 0) {
+        return futex_test_fail("space_unmap_a");
+    }
+    space_b = mmap_space_create();
+    if (space_b == 0) {
+        return futex_test_fail("space_create_b");
+    }
+    mapped = mmap_anon(space_b, MMAP_PAGE_SIZE,
+                       MMAP_PROT_READ | MMAP_PROT_WRITE |
+                           MMAP_MAP_ANONYMOUS | MMAP_MAP_PRIVATE);
+    if (mapped != page) {
+        return futex_test_fail("space_same_va");
+    }
+    if (mmap_set_current_space(space_b) != 0) {
+        return futex_test_fail("space_bind_b");
+    }
+    id_b = space_b->id;
+    if (futex_test_set(word, 0) != 0) {
+        return futex_test_fail("space_word_init_b");
+    }
+
     if (futex_wake(word, 1, FUTEX_BITSET_MATCH_ANY) != 0) {
         return futex_test_fail("space_cross_wake");
     }
-    if (futex_address_depth_in_space(word, space_a) != 1) {
+    if (futex_address_depth_in_space(word, id_a) != 1 ||
+        futex_address_depth_in_space(word, id_b) != 0) {
         return futex_test_fail("space_cross_depth");
     }
 
     if (futex_wait_enqueue_in_space(word, 0, 232, 431,
-                                    FUTEX_BITSET_MATCH_ANY, space_b) != 0) {
+                                    FUTEX_BITSET_MATCH_ANY, id_b) != 0) {
         return futex_test_fail("space_enqueue_b");
     }
-    if (futex_wake_in_space(word, 1, FUTEX_BITSET_MATCH_ANY, space_a) != 1) {
-        return futex_test_fail("space_wake_a");
+    if (futex_address_depth_in_space(word, id_a) != 1 ||
+        futex_address_depth_in_space(word, id_b) != 1) {
+        return futex_test_fail("space_depth_both");
     }
-    if (futex_address_depth_in_space(word, space_a) != 0 ||
-        futex_address_depth_in_space(word, space_b) != 1) {
-        return futex_test_fail("space_isolation");
-    }
-    if (futex_wake_in_space(word, 1, FUTEX_BITSET_MATCH_ANY, space_b) != 1) {
+    if (futex_wake_in_space(word, 1, FUTEX_BITSET_MATCH_ANY, id_b) != 1) {
         return futex_test_fail("space_wake_b");
     }
-    if (futex_address_depth_in_space(word, space_b) != 0) {
+    if (futex_address_depth_in_space(word, id_a) != 1 ||
+        futex_address_depth_in_space(word, id_b) != 0) {
+        return futex_test_fail("space_isolation");
+    }
+    if (futex_wake_in_space(word, 1, FUTEX_BITSET_MATCH_ANY, id_a) != 1) {
+        return futex_test_fail("space_wake_a");
+    }
+    if (futex_address_depth_in_space(word, id_a) != 0) {
         return futex_test_fail("space_depth_after");
     }
 
-    serial_puts("RBOS_L3_FUTEX_SPACE_OK ISOLATED=1\n");
+    if (futex_robust_add(520, word) != -FUTEX_EINVAL) {
+        return futex_test_fail("space_robust_add_cross");
+    }
+    if (futex_robust_cleanup(520) != -FUTEX_EINVAL) {
+        return futex_test_fail("space_robust_cleanup_cross");
+    }
+
+    if (mmap_unmap(space_b, page, MMAP_PAGE_SIZE) != 0) {
+        return futex_test_fail("space_unmap_b");
+    }
+    if (mmap_space_destroy(space_b) != 0) {
+        return futex_test_fail("space_destroy_b");
+    }
+    if (mmap_set_current_space(space_a) != 0) {
+        return futex_test_fail("space_rebind_a");
+    }
+    mapped = mmap_anon(space_a, MMAP_PAGE_SIZE,
+                       MMAP_PROT_READ | MMAP_PROT_WRITE |
+                           MMAP_MAP_ANONYMOUS | MMAP_MAP_PRIVATE);
+    if (mapped != page) {
+        return futex_test_fail("space_restore_a");
+    }
+    futex_test_words = (volatile uint32_t *)mapped;
+    word = &futex_test_words[FUTEX_TEST_SPACE_WORD];
+    if (futex_test_set(word, 0) != 0) {
+        return futex_test_fail("space_word_restore");
+    }
+    if (futex_robust_cleanup(520) != 0) {
+        return futex_test_fail("space_robust_cleanup_a");
+    }
+
+    serial_puts("RBOS_L3_FUTEX_SPACE_OK ISOLATED=1 REAL_SPACES=2 SAME_VA=1\n");
     return 0;
 }
 
@@ -441,6 +563,9 @@ static int futex_test_robust(void)
         futex_test_set(foreign, 0x77u) != 0 ||
         futex_test_set(free_word, 0) != 0) {
         return futex_test_fail("robust_init");
+    }
+    if (futex_robust_register(511, 0, 0) != -FUTEX_EINVAL) {
+        return futex_test_fail("robust_register_null");
     }
 
     if (futex_wait_enqueue(word, 501u | FUTEX_WAITERS, 301, 501,
@@ -646,6 +771,12 @@ static int futex_test_pi(void)
     if (futex_pi_unlock(&mutex, 0) != -FUTEX_EINVAL) {
         return futex_test_fail("pi_unlock_zero_tid");
     }
+    if (futex_pi_lock(&mutex, 601, 4, 2) != -FUTEX_EINVAL) {
+        return futex_test_fail("pi_block_invalid_high");
+    }
+    if (futex_pi_lock(&mutex, 601, 4, -1) != -FUTEX_EINVAL) {
+        return futex_test_fail("pi_block_invalid_negative");
+    }
     if (futex_pi_lock(&mutex, 601, 4, 0) != 0) {
         return futex_test_fail("pi_lock");
     }
@@ -741,6 +872,9 @@ int futex_selftest(void)
     if (futex_test_wait_wake() != 0) {
         return -1;
     }
+    if (futex_test_pool_exhaustion() != 0) {
+        return -1;
+    }
     if (futex_test_wake_order() != 0) {
         return -1;
     }
@@ -773,6 +907,7 @@ int futex_selftest(void)
     serial_puts(" PI_HANDOFFS=");
     serial_write_hex(futex_stats->pi_handoffs);
     serial_puts("\n");
+    serial_puts("RBOS_L3_FUTEX_SCHED_SCOPE=SINGLE\n");
     serial_flush();
 
     return 0;
