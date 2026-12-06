@@ -84,10 +84,23 @@ _start:
     orl $0x00000020, %eax
     movl %eax, %cr4
 
-    /* Enable long mode via EFER.LME. */
+    /* Enable long mode via EFER.LME and NX via EFER.NXE when supported. */
     movl $0xC0000080, %ecx
     rdmsr
     orl $0x00000100, %eax
+    movl %eax, %esi
+    movl $0x80000000, %eax
+    cpuid
+    cmpl $0x80000001, %eax
+    jb .Lnxe_skip
+    movl $0x80000001, %eax
+    cpuid
+    btl $20, %edx
+    jnc .Lnxe_skip
+    orl $0x00000800, %esi
+.Lnxe_skip:
+    movl %esi, %eax
+    movl $0xC0000080, %ecx
     wrmsr
 
     /* Enable protected mode with paging. */

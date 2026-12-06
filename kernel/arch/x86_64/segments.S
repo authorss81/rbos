@@ -38,6 +38,8 @@ ring3_gate:
     movq %rsp, %rdi
     subq $8, %rsp
     call gdt_ring3_gate_c
+    movw $0x10, %ax
+    movw %ax, %ss
     movq gdt_ring3_resume_rsp(%rip), %rsp
     movq gdt_ring3_resume_rip(%rip), %rax
     jmp *%rax

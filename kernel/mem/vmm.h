@@ -15,9 +15,11 @@
 #define VMM_FLAG_NX (1ULL << 63)
 
 int vmm_init(void);
+int vmm_nx_supported(void);
 int vmm_identity_range(uint64_t address, uint64_t length);
 int vmm_map_page(uint64_t virt, uint64_t phys, uint64_t flags);
 int vmm_unmap_page(uint64_t virt);
+int vmm_remap_page(uint64_t virt, uint64_t phys, uint64_t flags);
 int vmm_protect_page(uint64_t virt, uint64_t flags);
 int vmm_translate(uint64_t virt, uint64_t *phys_out);
 int vmm_query_page(uint64_t virt, uint64_t *phys_out, uint64_t *flags_out);

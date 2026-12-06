@@ -52,6 +52,7 @@ struct mmap_stats {
 int mmap_init(void);
 struct mmap_space *mmap_space_create(void);
 int mmap_space_destroy(struct mmap_space *space);
+int mmap_set_current_space(struct mmap_space *space);
 void *mmap_anon(struct mmap_space *space, size_t length, uint32_t flags);
 void *mmap_area_base(const struct mmap_space *space, uint32_t index);
 int mmap_unmap(struct mmap_space *space, void *addr, size_t length);

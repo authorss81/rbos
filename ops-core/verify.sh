@@ -10,6 +10,9 @@ case "$cmd" in
   sim-ipc-pipes)
     rb test sim/tests/sim-ipc-pipes_test.rb
     ;;
+  demand-paging)
+    make test-mmap-demand-headless
+    ;;
   sim-*)
     name="${cmd#sim-}"
     test_file="sim/tests/sim-${name}_test.rb"

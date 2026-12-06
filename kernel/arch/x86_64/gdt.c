@@ -35,6 +35,9 @@ static uint8_t tss_stack[GDT_TSS_STACK_BYTES] __attribute__((aligned(16)));
 static uint64_t tss_stack_top;
 static uint64_t ring3_user_va;
 static uint64_t ring3_user_sp;
+static uint64_t ring3_expected_rip;
+static uint64_t ring3_stack_low;
+static uint64_t ring3_stack_high;
 static volatile uint32_t ring3_ok;
 
 static void gdt_set_entry(int index, uint32_t base, uint32_t limit,
@@ -185,11 +188,10 @@ void gdt_ring3_gate_c(uint64_t *frame)
     if (ss != GDT_RING3_SELECTOR(GDT_USER_DATA_SELECTOR)) {
         ok = 0;
     }
-    if (rip != ring3_user_va + 2U) {
+    if (rip != ring3_expected_rip) {
         ok = 0;
     }
-    if (rsp < ring3_user_va ||
-        rsp > ring3_user_va + VMM_PAGE_SIZE) {
+    if (rsp < ring3_stack_low || rsp > ring3_stack_high) {
         ok = 0;
     }
     if (handler_sp < stack_base || handler_sp >= stack_end) {
@@ -224,6 +226,9 @@ static int gdt_ring3_selftest(void)
 
     ring3_user_va = GDT_RING3_CODE_VIRT;
     ring3_user_sp = GDT_RING3_CODE_VIRT + VMM_PAGE_SIZE - 16U;
+    ring3_expected_rip = GDT_RING3_CODE_VIRT + 2U;
+    ring3_stack_low = GDT_RING3_CODE_VIRT;
+    ring3_stack_high = GDT_RING3_CODE_VIRT + VMM_PAGE_SIZE;
     ring3_ok = 0;
 
     gdt_ring3_enter(GDT_RING3_CODE_VIRT, ring3_user_sp);
@@ -231,6 +236,69 @@ static int gdt_ring3_selftest(void)
     ok = ring3_ok == 1U;
 
     vmm_unmap_page(GDT_RING3_CODE_VIRT);
+    pmm_free_frame(frame);
+
+    return ok == 0 ? -1 : 0;
+}
+
+static void emit_store_imm32(uint8_t *code, size_t *offset, uint64_t address,
+                             uint32_t value)
+{
+    code[(*offset)++] = 0x48;
+    code[(*offset)++] = 0xB8;
+    memcpy(&code[*offset], &address, sizeof(address));
+    *offset += sizeof(address);
+    code[(*offset)++] = 0x48;
+    code[(*offset)++] = 0xC7;
+    code[(*offset)++] = 0x00;
+    memcpy(&code[*offset], &value, sizeof(value));
+    *offset += sizeof(value);
+}
+
+int gdt_ring3_demand_test(uint64_t data_virt)
+{
+    uint64_t frame = pmm_alloc_frame();
+    uint64_t code_virt = GDT_RING3_CODE_VIRT;
+    uint64_t int_offset;
+    uint8_t *code;
+    size_t offset = 0;
+    int ok;
+
+    if (frame == 0) {
+        return -1;
+    }
+
+    if (vmm_map_page(code_virt, frame,
+                     VMM_FLAG_WRITABLE | VMM_FLAG_USER) != 0) {
+        pmm_free_frame(frame);
+        return -1;
+    }
+
+    code = (uint8_t *)(uintptr_t)code_virt;
+    memset(code, 0x90, VMM_PAGE_SIZE);
+
+    emit_store_imm32(code, &offset, data_virt, 0x5A5A5A5AU);
+    emit_store_imm32(code, &offset, data_virt + VMM_PAGE_SIZE,
+                     0x0A5A5A5AU);
+
+    int_offset = offset;
+    code[offset++] = 0xCD;
+    code[offset++] = 0x80;
+    code[offset++] = 0xEB;
+    code[offset++] = 0xFE;
+
+    ring3_user_va = code_virt;
+    ring3_user_sp = code_virt + VMM_PAGE_SIZE - 16U;
+    ring3_expected_rip = code_virt + int_offset + 2U;
+    ring3_stack_low = code_virt;
+    ring3_stack_high = code_virt + VMM_PAGE_SIZE;
+    ring3_ok = 0;
+
+    gdt_ring3_enter(code_virt, ring3_user_sp);
+
+    ok = ring3_ok == 1U;
+
+    vmm_unmap_page(code_virt);
     pmm_free_frame(frame);
 
     return ok == 0 ? -1 : 0;

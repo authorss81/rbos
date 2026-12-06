@@ -15,6 +15,27 @@
 static uint64_t kernel_pml4[512] __attribute__((aligned(4096)));
 static uint64_t kernel_pdpt[512] __attribute__((aligned(4096)));
 static uint64_t kernel_pd[IDENTITY_GIB][512] __attribute__((aligned(4096)));
+static int nx_supported;
+
+static int detect_nx_support(void)
+{
+    uint32_t eax;
+    uint32_t ebx;
+    uint32_t ecx;
+    uint32_t edx;
+
+    __asm__ volatile("cpuid"
+                     : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                     : "a"(0x80000000U), "c"(0));
+    if (eax < 0x80000001U) {
+        return 0;
+    }
+
+    __asm__ volatile("cpuid"
+                     : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                     : "a"(0x80000001U), "c"(0));
+    return (edx & (1U << 20)) != 0;
+}
 
 static inline void write_cr3(uint64_t value)
 {
@@ -61,10 +82,16 @@ int vmm_init(void)
     }
 
     kernel_pml4[0] = ((uint64_t)(uintptr_t)kernel_pdpt) | PTE_PRESENT | PTE_WRITABLE;
+    nx_supported = detect_nx_support();
 
     write_cr3((uint64_t)(uintptr_t)kernel_pml4);
     enable_write_protect();
     return 0;
+}
+
+int vmm_nx_supported(void)
+{
+    return nx_supported;
 }
 
 static uint64_t *next_table(uint64_t *entry, uint64_t flags)
@@ -77,10 +104,11 @@ static uint64_t *next_table(uint64_t *entry, uint64_t flags)
         }
 
         *entry = phys | PTE_PRESENT | PTE_WRITABLE | (flags & PTE_USER);
-    }
-
-    if ((*entry & PTE_HUGE) != 0) {
-        return 0;
+    } else {
+        if ((*entry & PTE_HUGE) != 0) {
+            return 0;
+        }
+        *entry |= (flags & (PTE_WRITABLE | PTE_USER));
     }
 
     return (uint64_t *)(uintptr_t)(*entry & PTE_ADDR_4K);
@@ -158,6 +186,46 @@ int vmm_unmap_page(uint64_t virt)
     }
 
     pt[pt_index] = 0;
+    vmm_invlpg(virt);
+    return 0;
+}
+
+int vmm_remap_page(uint64_t virt, uint64_t phys, uint64_t flags)
+{
+    if ((virt % VMM_PAGE_SIZE) != 0 || (phys % VMM_PAGE_SIZE) != 0) {
+        return -1;
+    }
+
+    uint64_t pml4_index = (virt >> 39) & 0x1FFULL;
+    uint64_t pdpt_index = (virt >> 30) & 0x1FFULL;
+    uint64_t pd_index = (virt >> 21) & 0x1FFULL;
+    uint64_t pt_index = (virt >> 12) & 0x1FFULL;
+
+    uint64_t pml4_entry = kernel_pml4[pml4_index];
+    if ((pml4_entry & PTE_PRESENT) == 0) {
+        return -1;
+    }
+
+    uint64_t *pdpt = (uint64_t *)(uintptr_t)(pml4_entry & PTE_ADDR_4K);
+    uint64_t pdpt_entry = pdpt[pdpt_index];
+    if ((pdpt_entry & PTE_PRESENT) == 0 || (pdpt_entry & PTE_HUGE) != 0) {
+        return -1;
+    }
+
+    uint64_t *pd = (uint64_t *)(uintptr_t)(pdpt_entry & PTE_ADDR_4K);
+    uint64_t pd_entry = pd[pd_index];
+    if ((pd_entry & PTE_PRESENT) == 0 || (pd_entry & PTE_HUGE) != 0) {
+        return -1;
+    }
+
+    uint64_t *pt = (uint64_t *)(uintptr_t)(pd_entry & PTE_ADDR_4K);
+    if ((pt[pt_index] & PTE_PRESENT) == 0) {
+        return -1;
+    }
+
+    pt[pt_index] = (phys & PTE_ADDR_4K) | PTE_PRESENT |
+                   (flags & (PTE_WRITABLE | PTE_USER | VMM_FLAG_PWT |
+                             VMM_FLAG_PCD | VMM_FLAG_NX));
     vmm_invlpg(virt);
     return 0;
 }

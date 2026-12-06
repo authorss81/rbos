@@ -29,5 +29,6 @@ struct gdt_pointer {
 void gdt_init(void);
 void gdt_ap_load(void);
 int gdt_selftest(void);
+int gdt_ring3_demand_test(uint64_t data_virt);
 
 #endif
