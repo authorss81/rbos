@@ -15,12 +15,7 @@ static struct smp_spinlock robust_lock;
 static struct futex_pi_waiter pi_waiter_pool[FUTEX_MAX_PI_MUTEX_WAITERS];
 static struct smp_spinlock pi_waiter_pool_lock;
 
-struct pi_registry_entry {
-    struct futex_pi_mutex *mutex;
-    uint32_t refs;
-};
-
-static struct pi_registry_entry pi_registry[FUTEX_MAX_PI_MUTEXES];
+static struct futex_pi_mutex *pi_mutexes[FUTEX_MAX_PI_MUTEXES];
 static struct smp_spinlock pi_registry_lock;
 
 static struct futex_stats stats;
@@ -28,10 +23,8 @@ static int futex_ready;
 
 static void futex_pi_interrupt_pid(uint32_t pid);
 static void futex_pi_owner_exit(uint32_t tid);
-static void futex_pi_purge_tid_waiters(uint32_t tid);
 
 #define FUTEX_USER_CAS_RETRIES 1024u
-#define FUTEX_WAKE_RETRIES 8u
 
 static int futex_uaddr_aligned(const volatile uint32_t *uaddr)
 {
@@ -43,25 +36,6 @@ static uint32_t futex_current_space_id(void)
     struct mmap_space *space = mmap_current_space_get();
 
     return space == 0 ? 0u : space->id;
-}
-
-static int futex_space_matches(uint32_t space_id)
-{
-    return space_id == 0 || space_id == futex_current_space_id();
-}
-
-static int futex_wake_tid_retry(uint32_t tid)
-{
-    for (uint32_t attempt = 0; attempt < FUTEX_WAKE_RETRIES; ++attempt) {
-        if (sched_wake_tid(tid) == 0) {
-            return 0;
-        }
-        if (sched_tid_is_blocked(tid) == 0) {
-            return 0;
-        }
-    }
-
-    return -1;
 }
 
 static int futex_tid_authorized(uint32_t tid)
@@ -182,37 +156,6 @@ static int futex_user_mark_owner_died(volatile uint32_t *uaddr, uint32_t pid)
     return 0;
 }
 
-static int futex_user_load_u32_in_space(volatile uint32_t *uaddr,
-                                        uint32_t *value, uint32_t space_id)
-{
-    if (futex_space_matches(space_id) == 0) {
-        return -1;
-    }
-
-    return futex_user_load_u32(uaddr, value);
-}
-
-static int futex_user_store_u32_in_space(volatile uint32_t *uaddr,
-                                         uint32_t value, uint32_t space_id)
-{
-    if (futex_space_matches(space_id) == 0) {
-        return -1;
-    }
-
-    return futex_user_store_u32(uaddr, value);
-}
-
-static int futex_user_mark_owner_died_in_space(volatile uint32_t *uaddr,
-                                               uint32_t pid,
-                                               uint32_t space_id)
-{
-    if (futex_space_matches(space_id) == 0) {
-        return -1;
-    }
-
-    return futex_user_mark_owner_died(uaddr, pid);
-}
-
 uint32_t futex_hash_index(uintptr_t uaddr)
 {
     uint64_t key = (uint64_t)uaddr;
@@ -320,7 +263,7 @@ int futex_init(void)
     memset(waiter_pool, 0, sizeof(waiter_pool));
     memset(robust_lists, 0, sizeof(robust_lists));
     memset(pi_waiter_pool, 0, sizeof(pi_waiter_pool));
-    memset(pi_registry, 0, sizeof(pi_registry));
+    memset(pi_mutexes, 0, sizeof(pi_mutexes));
     memset(&stats, 0, sizeof(stats));
     waiter_pool_lock.value = 0;
     robust_lock.value = 0;
