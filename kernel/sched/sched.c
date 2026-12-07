@@ -187,10 +187,100 @@ static void wake_sleepers(void)
     }
 }
 
+static void sched_terminate_tcb(struct sched_tcb *tcb)
+{
+    if (tcb == 0 || tcb == &tasks[0] || tcb->state == SCHED_TERMINATED) {
+        return;
+    }
+
+    (void)futex_task_exit(tcb->pid, tcb->tid);
+    if (tcb->parent_pid > 0) {
+        (void)signal_kill((int)tcb->parent_pid, SIGCHLD);
+    }
+    (void)signal_process_destroy_pid((int)tcb->pid);
+    tcb->state = SCHED_TERMINATED;
+    stats.exits++;
+}
+
+static int sched_deliver_current_signals(void)
+{
+    struct sched_tcb *cur = current;
+    struct signal_process *process;
+    enum signal_delivery delivery;
+
+    if (sched_ready == 0 || cur == 0 || cur == &tasks[0] ||
+        cur->state != SCHED_RUNNING) {
+        return 0;
+    }
+
+    process = signal_process_lookup((int)cur->pid);
+    if (process == 0) {
+        return 0;
+    }
+
+    delivery = signal_deliver(process);
+    switch (delivery) {
+    case SIGNAL_DELIVERY_HANDLED:
+        (void)signal_dispatch_handler(process);
+        break;
+    case SIGNAL_DELIVERY_TERMINATED:
+        sched_terminate_tcb(cur);
+        return 1;
+    case SIGNAL_DELIVERY_STOPPED:
+        cur->state = SCHED_STOPPED;
+        return 1;
+    default:
+        break;
+    }
+
+    return 0;
+}
+
+static void wake_stopped_tasks(void)
+{
+    for (uint32_t index = 1; index < SCHED_MAX_FIBERS; ++index) {
+        struct sched_tcb *tcb = &tasks[index];
+        struct signal_process *process;
+        enum signal_delivery delivery;
+
+        if (tcb->used == 0 || tcb->state != SCHED_STOPPED) {
+            continue;
+        }
+
+        process = signal_process_lookup((int)tcb->pid);
+        if (process == 0) {
+            tcb->state = SCHED_TERMINATED;
+            continue;
+        }
+
+        delivery = signal_deliver(process);
+        if (delivery == SIGNAL_DELIVERY_TERMINATED) {
+            sched_terminate_tcb(tcb);
+            continue;
+        }
+        if (delivery == SIGNAL_DELIVERY_CONTINUED ||
+            (delivery == SIGNAL_DELIVERY_HANDLED &&
+             process->last_signal == SIGCONT)) {
+            if (delivery == SIGNAL_DELIVERY_HANDLED) {
+                (void)signal_dispatch_handler(process);
+            }
+            tcb->state = SCHED_READY;
+            if (runq_push(tcb) == 0) {
+                stats.wakes++;
+            } else {
+                tcb->state = SCHED_STOPPED;
+            }
+        }
+    }
+}
+
 static void schedule(int requeue)
 {
-    struct sched_tcb *prev = current;
+    struct sched_tcb *prev;
     struct sched_tcb *next;
+
+    (void)sched_deliver_current_signals();
+    prev = current;
 
     if (prev != 0 && requeue && prev->state == SCHED_RUNNING) {
         prev->state = SCHED_READY;
@@ -238,6 +328,11 @@ void sched_tick(void)
 
     stats.ticks++;
     signal_tick();
+    wake_stopped_tasks();
+    if (sched_deliver_current_signals()) {
+        schedule(0);
+        return;
+    }
     wake_sleepers();
 
     cur = current;
@@ -306,6 +401,7 @@ int sched_init(void)
     idle->used = 1;
     idle->tid = 0;
     idle->pid = 0;
+    idle->uid = 0;
     idle->priority = SCHED_PRIORITY_LOW;
     idle->quantum = SCHED_DEFAULT_QUANTUM;
     idle->remaining = SCHED_DEFAULT_QUANTUM;
@@ -341,6 +437,14 @@ static int allocate_stack(struct sched_tcb *tcb)
 int sched_spawn_on(const char *name, int priority, uint64_t quantum,
                    void (*entry)(void *arg), void *arg, uint32_t worker)
 {
+    return sched_spawn_cred_on(name, priority, quantum, entry, arg, worker,
+                               signal_current_uid());
+}
+
+int sched_spawn_cred_on(const char *name, int priority, uint64_t quantum,
+                        void (*entry)(void *arg), void *arg, uint32_t worker,
+                        int uid)
+{
     struct sched_tcb *tcb = 0;
     struct signal_process *process;
     uintptr_t reuse_base = 0;
@@ -351,7 +455,7 @@ int sched_spawn_on(const char *name, int priority, uint64_t quantum,
     int tid = -1;
 
     if (entry == 0 || priority < 0 || priority >= SCHED_PRIORITIES ||
-        worker >= SCHED_WORKERS) {
+        worker >= SCHED_WORKERS || uid < 0) {
         return -1;
     }
 
@@ -390,6 +494,7 @@ int sched_spawn_on(const char *name, int priority, uint64_t quantum,
     tcb->pid = next_pid++;
     parent_pid = sched_current_pid();
     tcb->parent_pid = parent_pid;
+    tcb->uid = uid;
     tcb->priority = priority;
     tcb->quantum = quantum == 0 ? SCHED_DEFAULT_QUANTUM : quantum;
     tcb->remaining = tcb->quantum;
@@ -400,7 +505,7 @@ int sched_spawn_on(const char *name, int priority, uint64_t quantum,
 
     process = signal_process_create((int)tcb->pid);
     if (process == 0 ||
-        signal_process_configure(process, 0, (int)parent_pid, 0) != 0) {
+        signal_process_configure(process, uid, (int)parent_pid, 0) != 0) {
         tcb->used = 0;
         sched_irq_restore(flags);
         return -1;
@@ -574,20 +679,39 @@ int sched_get_priority(uint32_t tid)
     return result;
 }
 
+int sched_set_uid(uint32_t tid, int uid)
+{
+    uint64_t flags;
+    int result = -1;
+
+    if (uid < 0) {
+        return -1;
+    }
+
+    flags = sched_irq_save();
+
+    for (uint32_t index = 1; index < SCHED_MAX_FIBERS; ++index) {
+        struct sched_tcb *tcb = &tasks[index];
+
+        if (tcb->used != 0 && tcb->tid == tid) {
+            if (signal_process_set_uid((int)tcb->pid, uid) == 0) {
+                tcb->uid = uid;
+                result = 0;
+            }
+            break;
+        }
+    }
+
+    sched_irq_restore(flags);
+    return result;
+}
+
 void sched_exit(void)
 {
     uint64_t flags = sched_irq_save();
     struct sched_tcb *prev = current;
 
-    if (prev != 0 && prev != &tasks[0]) {
-        (void)futex_task_exit(prev->pid, prev->tid);
-        if (prev->parent_pid > 0) {
-            (void)signal_kill((int)prev->parent_pid, SIGCHLD);
-        }
-        (void)signal_process_destroy_pid((int)prev->pid);
-        prev->state = SCHED_TERMINATED;
-        stats.exits++;
-    }
+    sched_terminate_tcb(prev);
 
     schedule(0);
     sched_irq_restore(flags);
@@ -657,6 +781,7 @@ int sched_user_fault(uint64_t addr, uint64_t error_code)
 {
     struct sched_tcb *victim;
     struct signal_process *process;
+    enum signal_delivery delivery = SIGNAL_DELIVERY_NONE;
 
     if (sched_ready == 0 || current == 0 || current == &tasks[0]) {
         return -1;
@@ -670,7 +795,16 @@ int sched_user_fault(uint64_t addr, uint64_t error_code)
     }
     if (process != 0 && process->used != 0) {
         (void)signal_kill((int)victim->pid, SIGSEGV);
-        (void)signal_deliver(process);
+        delivery = signal_deliver(process);
+        if (delivery == SIGNAL_DELIVERY_HANDLED) {
+            /*
+             * A registered SIGSEGV handler is allowed to observe the fault
+             * before the victim is torn down.  Its saved frame cannot be
+             * resumed safely from the faulting kernel path, so the task is
+             * still terminated after the handler returns.
+             */
+            (void)signal_dispatch_handler(process);
+        }
     }
     if (victim->parent_pid > 0) {
         (void)signal_kill((int)victim->parent_pid, SIGCHLD);

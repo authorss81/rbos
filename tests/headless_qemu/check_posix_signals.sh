@@ -53,6 +53,10 @@ require_marker 'RBOS_L3_SIGNAL_ALARM_OK' 'timer-backed SIGALRM delivery failed'
 require_marker 'RBOS_L3_SIGNAL_SYSCALL_OK' 'signal syscall surface did not match the kernel API'
 require_marker 'RBOS_L3_SIGNAL_AUTH_OK' 'signal syscall authorization (self/EPERM/privilege) failed'
 require_marker 'RBOS_L3_SIGNAL_LIMITS_OK' 'signal syscall null/overflow/EFAULT hardening failed'
+require_marker 'RBOS_L3_SIGNAL_HANDLER_VALIDATION_OK' 'sigaction user/kernel handler validation or old-action immutability failed'
+require_marker 'RBOS_L3_SIGNAL_ALARM_EDGE_OK' 'SIGALRM cancel/overflow/kill-stat edge cases failed'
+require_marker 'RBOS_L3_SIGNAL_DISPATCH_LIFECYCLE_OK' 'signal handler dispatch/destroy lifecycle race handling failed'
+require_marker 'RBOS_L3_SIGNAL_DELIVERY_OK' 'scheduler-backed signal delivery or uid kill authorization failed'
 require_marker 'RBOS_L3_SIGNAL_LASTERROR_OK' 'last_error was not cleared on success or set on failure'
 require_marker 'RBOS_L3_SIGNAL_TASK_LIFECYCLE_OK' 'signal state was not tied to real spawned task lifecycle'
 require_marker 'RBOS_L3_SIGNAL_SELFTEST_OK' 'POSIX signal self-test summary marker missing'
@@ -63,6 +67,7 @@ forbid_marker 'RBOS_L3_SIGNAL_FAIL' 'POSIX signal self-test reported a failure'
 forbid_marker 'RBOS_L3_SIGNAL_INIT_FAIL' 'POSIX signal subsystem failed to initialize'
 forbid_marker 'RBOS_L3_SIGNAL_SELFTEST_FAIL' 'POSIX signal self-test aborted'
 forbid_marker 'RBOS_L3_SIGNAL_TASK_LIFECYCLE_FAIL' 'signal task lifecycle integration failed'
+forbid_marker 'RBOS_L3_SIGNAL_DELIVERY_FAIL' 'scheduler-backed signal delivery or uid kill authorization failed'
 
 if [ "$QEMU_RC" -ne 0 ]; then
     echo "[FAIL] QEMU exited with status $QEMU_RC (expected clean ACPI poweroff)" >&2

@@ -13,6 +13,10 @@ static volatile int handler_did_sigreturn;
 
 static struct mmap_space *signal_space;
 static uint8_t *signal_user;
+static uint8_t *signal_user_exec;
+static void (*signal_user_handler)(int);
+static struct signal_process *dispatch_destroy_target;
+static volatile int dispatch_destroy_calls;
 
 static uint64_t sbit(int sig)
 {
@@ -44,6 +48,26 @@ static int signal_user_setup(void)
     if (signal_user == 0) {
         return signal_test_fail("user_map");
     }
+
+    signal_user_exec = (uint8_t *)mmap_anon(
+        signal_space, MMAP_PAGE_SIZE,
+        MMAP_PROT_READ | MMAP_PROT_WRITE | MMAP_MAP_ANONYMOUS |
+            MMAP_MAP_PRIVATE);
+    if (signal_user_exec == 0) {
+        return signal_test_fail("user_exec_map");
+    }
+    {
+        uint8_t ret = 0xC3;
+
+        if (copy_to_user(signal_user_exec, &ret, sizeof(ret)) != 0) {
+            return signal_test_fail("user_exec_write");
+        }
+    }
+    if (mmap_mprotect(signal_space, signal_user_exec, MMAP_PAGE_SIZE,
+                      MMAP_PROT_READ | MMAP_PROT_EXEC) != 0) {
+        return signal_test_fail("user_exec_prot");
+    }
+    signal_user_handler = (void (*)(int))signal_user_exec;
 
     return 0;
 }
@@ -378,6 +402,7 @@ static int signal_test_syscalls(struct signal_process *controller)
     struct signal_process *foreign = signal_process_create(107);
     struct signal_process *child = signal_process_create(108);
     struct sigaction observed;
+    struct sigaction sentinel;
     uint8_t *u_action = signal_user;
     uint8_t *u_old = signal_user + 64;
     uint8_t *u_mask_old = signal_user + 128;
@@ -395,7 +420,7 @@ static int signal_test_syscalls(struct signal_process *controller)
         return signal_test_fail("syscall_configure");
     }
 
-    if (signal_stage_action(u_action, selftest_handler, 0, 0) != 0) {
+    if (signal_stage_action(u_action, signal_user_handler, 0, 0) != 0) {
         return signal_test_fail("syscall_stage");
     }
 
@@ -426,8 +451,21 @@ static int signal_test_syscalls(struct signal_process *controller)
         copy_from_user(&pending, u_pending, sizeof(pending)) != 0) {
         return signal_test_fail("syscall_pending");
     }
+    if ((pending & sbit(SIGUSR2)) != 0) {
+        return signal_test_fail("syscall_pending_unblocked");
+    }
+    if (signal_procmask(101, SIG_BLOCK, sbit(SIGUSR2), 0) != 0) {
+        return signal_test_fail("syscall_pending_block");
+    }
+    if (signal_syscall(SYS_SIGPENDING, args, 2) != 0 ||
+        copy_from_user(&pending, u_pending, sizeof(pending)) != 0) {
+        return signal_test_fail("syscall_pending_blocked");
+    }
     if ((pending & sbit(SIGUSR2)) == 0) {
         return signal_test_fail("syscall_pending_bits");
+    }
+    if (signal_procmask(101, SIG_UNBLOCK, sbit(SIGUSR2), 0) != 0) {
+        return signal_test_fail("syscall_pending_unblock");
     }
 
     args[0] = (uint64_t)101;
@@ -440,6 +478,34 @@ static int signal_test_syscalls(struct signal_process *controller)
     }
     if (observed.handler != SIG_DFL) {
         return signal_test_fail("syscall_sigaction_old");
+    }
+
+    memset(&sentinel, 0, sizeof(sentinel));
+    sentinel.handler = SIG_IGN;
+    if (copy_to_user(u_old, &sentinel, sizeof(sentinel)) != 0 ||
+        signal_stage_action(u_action, selftest_handler, 0, 0) != 0) {
+        return signal_test_fail("syscall_kernel_handler_stage");
+    }
+    args[0] = (uint64_t)101;
+    args[1] = (uint64_t)SIGUSR1;
+    args[2] = (uint64_t)(uintptr_t)u_action;
+    args[3] = (uint64_t)(uintptr_t)u_old;
+    if (signal_syscall(SYS_SIGACTION, args, 4) != -(int64_t)SIGNAL_EINVAL) {
+        return signal_test_fail("syscall_kernel_handler");
+    }
+    if (copy_from_user(&observed, u_old, sizeof(observed)) != 0 ||
+        observed.handler != SIG_IGN) {
+        return signal_test_fail("syscall_sigaction_failure_mutated_old");
+    }
+
+    if (signal_stage_action(u_action, (void (*)(int))signal_user, 0, 0) != 0) {
+        return signal_test_fail("syscall_nonexec_handler_stage");
+    }
+    if (signal_syscall(SYS_SIGACTION, args, 4) != -(int64_t)SIGNAL_EINVAL) {
+        return signal_test_fail("syscall_nonexec_handler");
+    }
+    if (signal_stage_action(u_action, signal_user_handler, 0, 0) != 0) {
+        return signal_test_fail("syscall_restage");
     }
 
     args[0] = (uint64_t)101;
@@ -573,6 +639,8 @@ static int signal_test_syscalls(struct signal_process *controller)
     serial_puts("RBOS_L3_SIGNAL_AUTH_OK SELF=1 EPERM=1 PARENT=1 "
                 "PRIVILEGED=1\n");
     serial_puts("RBOS_L3_SIGNAL_LIMITS_OK NULL=1 OVERFLOW=1 EFAULT=1\n");
+    serial_puts("RBOS_L3_SIGNAL_HANDLER_VALIDATION_OK USER_EXEC=1 "
+                "KERNEL_REJECT=1 NONEXEC_REJECT=1 IMMUTABLE_OLD=1\n");
     serial_puts("RBOS_L3_SIGNAL_LASTERROR_OK\n");
 
     (void)signal_process_destroy(target);
@@ -633,10 +701,24 @@ static int signal_test_job_control(void)
 static int signal_test_alarm(void)
 {
     struct signal_process *process = signal_process_create(109);
+    const struct signal_stats *stats = signal_get_stats();
+    uint64_t killed_before;
 
     if (process == 0) {
         return signal_test_fail("alarm_create");
     }
+    if (signal_alarm(109, 0) != 0 || process->alarm_armed != 0) {
+        return signal_test_fail("alarm_cancel_zero");
+    }
+    if (signal_alarm(109, UINT64_MAX) != 0 ||
+        process->alarm_armed == 0 || process->alarm_deadline != UINT64_MAX) {
+        return signal_test_fail("alarm_overflow");
+    }
+    if (signal_alarm(109, 0) != 0 || process->alarm_armed != 0) {
+        return signal_test_fail("alarm_cancel_overflow");
+    }
+
+    killed_before = stats->killed;
     if (signal_alarm(109, 2) != 0) {
         return signal_test_fail("alarm_set");
     }
@@ -648,10 +730,58 @@ static int signal_test_alarm(void)
     if ((process->pending & sbit(SIGALRM)) == 0) {
         return signal_test_fail("alarm_missing");
     }
+    if (stats->killed != killed_before) {
+        return signal_test_fail("alarm_kill_stats");
+    }
 
     serial_puts("RBOS_L3_SIGNAL_ALARM_OK SIG=");
     serial_write_hex((uint64_t)SIGALRM);
     serial_puts("\n");
+    serial_puts("RBOS_L3_SIGNAL_ALARM_EDGE_OK ZERO=1 OVERFLOW=1 KILLSTATS=1\n");
+    return 0;
+}
+
+static void dispatch_destroy_handler(int sig)
+{
+    (void)sig;
+    dispatch_destroy_calls++;
+    (void)signal_process_destroy(dispatch_destroy_target);
+}
+
+static int signal_test_dispatch_lifecycle(void)
+{
+    struct signal_process *process = signal_process_create(110);
+    struct sigaction action;
+    enum signal_delivery delivery;
+
+    if (process == 0) {
+        return signal_test_fail("dispatch_create");
+    }
+    memset(&action, 0, sizeof(action));
+    action.handler = dispatch_destroy_handler;
+    if (signal_sigaction(110, SIGUSR1, &action, 0) != 0 ||
+        signal_kill(110, SIGUSR1) != 0) {
+        return signal_test_fail("dispatch_setup");
+    }
+
+    dispatch_destroy_target = process;
+    dispatch_destroy_calls = 0;
+    delivery = signal_deliver(process);
+    if (delivery != SIGNAL_DELIVERY_HANDLED) {
+        return signal_test_fail("dispatch_deliver");
+    }
+    if (signal_dispatch_handler(process) != 0) {
+        return signal_test_fail("dispatch_run");
+    }
+    if (dispatch_destroy_calls != 1) {
+        return signal_test_fail("dispatch_destroy_calls");
+    }
+    if (signal_process_lookup(110) != 0) {
+        return signal_test_fail("dispatch_slot_reused");
+    }
+
+    serial_puts("RBOS_L3_SIGNAL_DISPATCH_LIFECYCLE_OK DESTROY=1 REUSE=0\n");
+    dispatch_destroy_target = 0;
     return 0;
 }
 
@@ -685,6 +815,9 @@ int signal_selftest(void)
         return -1;
     }
     if (signal_test_alarm() != 0) {
+        return -1;
+    }
+    if (signal_test_dispatch_lifecycle() != 0) {
         return -1;
     }
 

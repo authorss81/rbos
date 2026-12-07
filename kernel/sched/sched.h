@@ -19,13 +19,15 @@ enum sched_state {
     SCHED_RUNNING = 1,
     SCHED_BLOCKED = 2,
     SCHED_SLEEPING = 3,
-    SCHED_TERMINATED = 4
+    SCHED_TERMINATED = 4,
+    SCHED_STOPPED = 5
 };
 
 struct sched_tcb {
     uint32_t tid;
     uint32_t pid;
     uint32_t parent_pid;
+    int uid;
     char name[16];
     int priority;
     uint64_t quantum;
@@ -60,6 +62,10 @@ int sched_spawn(const char *name, int priority, uint64_t quantum,
                 void (*entry)(void *arg), void *arg);
 int sched_spawn_on(const char *name, int priority, uint64_t quantum,
                    void (*entry)(void *arg), void *arg, uint32_t worker);
+int sched_spawn_cred_on(const char *name, int priority, uint64_t quantum,
+                        void (*entry)(void *arg), void *arg, uint32_t worker,
+                        int uid);
+int sched_set_uid(uint32_t tid, int uid);
 void sched_start(void) __attribute__((noreturn));
 void sched_yield(void);
 void sched_exit(void) __attribute__((noreturn));

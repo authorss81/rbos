@@ -20,7 +20,7 @@ DYN_CFLAGS := -m64 -march=x86-64 -mtune=generic -std=gnu11 -O2 -ffreestanding \
           -fno-asynchronous-unwind-tables -fno-unwind-tables -mno-red-zone \
           -mgeneral-regs-only -Wall -Wextra -Werror
 ASFLAGS := -m64 -ffreestanding -fno-pie -fno-pic -c
-LDFLAGS := -m elf_x86_64 -nostdlib -z noexecstack -T kernel/boot/linker.ld
+LDFLAGS := -m elf_x86_64 -nostdlib -s -z noexecstack -T kernel/boot/linker.ld
 
 KERNEL_OBJS := \
 	build/kernel/boot/boot.o \

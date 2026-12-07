@@ -61,6 +61,7 @@
 #define SYS_SIGPROCMASK 67
 #define SYS_SIGRETURN 68
 #define SYS_SIGPENDING 69
+#define SYS_ALARM 70
 
 struct signal_context {
     uint64_t rip;
@@ -125,6 +126,8 @@ struct signal_process {
     int active_signal;
     void (*active_handler)(int);
     uint32_t active_flags;
+    uint32_t dispatch_refs;
+    int destroy_pending;
     int stopped;
     int terminated;
     int last_signal;
@@ -176,6 +179,9 @@ int signal_procmask(int pid, int how, uint64_t set, uint64_t *old_set);
 int signal_kill(int pid, int sig);
 int signal_raise(int sig);
 int signal_pending_set(int pid, uint64_t *set);
+int signal_pending_blocked_set(int pid, uint64_t *set);
+int signal_process_set_uid(int pid, int uid);
+int signal_current_uid(void);
 enum signal_delivery signal_deliver(struct signal_process *process);
 int signal_dispatch_handler(struct signal_process *process);
 int signal_sigreturn(struct signal_process *process);

@@ -9,6 +9,9 @@
 #define SIGNAL_INT_MASK 0xFFFFFFFFULL
 #define SIGNAL_VALID_MASK (((1ULL << (SIGNAL_NSIG - 1)) - 1ULL) << 1)
 
+extern char _kernel_start[];
+extern char _kernel_end[];
+
 static struct signal_process processes[SIGNAL_MAX_PROCESSES];
 static struct signal_process *current_process;
 static struct signal_stats stats;
@@ -72,6 +75,9 @@ int signal_handler_valid(const void *handler)
         return 1;
     }
     if (raw == (uintptr_t)SIG_ERR) {
+        return 0;
+    }
+    if (raw >= (uintptr_t)_kernel_start && raw < (uintptr_t)_kernel_end) {
         return 0;
     }
 
@@ -226,6 +232,14 @@ static struct signal_process *signal_lookup_locked(int pid)
     return 0;
 }
 
+static void signal_clear_locked(struct signal_process *process)
+{
+    memset(process, 0, sizeof(*process));
+    if (stats.processes > 0) {
+        stats.processes--;
+    }
+}
+
 static int signal_destroy_locked(struct signal_process *process)
 {
     if (!signal_entry_usable(process)) {
@@ -234,11 +248,18 @@ static int signal_destroy_locked(struct signal_process *process)
     if (current_process == process) {
         current_process = 0;
     }
-
-    memset(process, 0, sizeof(*process));
-    if (stats.processes > 0) {
-        stats.processes--;
+    if (process->dispatch_refs != 0) {
+        /*
+         * A handler is executing on another CPU.  Keep the slot pinned so
+         * its saved frame cannot be reused underneath it; the final unpin
+         * in signal_dispatch_handler() performs the real teardown.
+         */
+        process->terminated = 1;
+        process->destroy_pending = 1;
+        return signal_ok();
     }
+
+    signal_clear_locked(process);
 
     return signal_ok();
 }
@@ -262,7 +283,8 @@ static struct signal_process *signal_create_locked(int pid)
     if (process == 0) {
         for (uint32_t index = 0; index < SIGNAL_MAX_PROCESSES; ++index) {
             if (processes[index].used != 0 &&
-                processes[index].terminated != 0) {
+                processes[index].terminated != 0 &&
+                processes[index].dispatch_refs == 0) {
                 (void)signal_destroy_locked(&processes[index]);
                 process = &processes[index];
                 break;
@@ -429,10 +451,6 @@ static int signal_sigaction_locked(struct signal_process *process, int sig,
         return signal_fail(SIGNAL_ESRCH);
     }
 
-    if (old_action != 0) {
-        *old_action = process->actions[sig];
-    }
-
     if (action != 0) {
         if (!signal_catchable(sig)) {
             return signal_fail(SIGNAL_EINVAL);
@@ -448,7 +466,13 @@ static int signal_sigaction_locked(struct signal_process *process, int sig,
             !signal_handler_valid((const void *)action->restorer)) {
             return signal_fail(SIGNAL_EINVAL);
         }
+    }
 
+    if (old_action != 0) {
+        *old_action = process->actions[sig];
+    }
+
+    if (action != 0) {
         process->actions[sig] = *action;
         process->actions[sig].mask &=
             (uint32_t)~(signal_bit(SIGKILL) | signal_bit(SIGSTOP));
@@ -526,12 +550,12 @@ static int signal_authorize_locked(struct signal_process *caller,
         return 0;
     }
     /*
-     * Unrelated tasks must not be able to signal each other just because the
-     * milestone currently runs every task with uid 0.  A task may signal itself,
-     * its own children (job control/child reaping), or hold the explicit
-     * privileged capability.
+     * POSIX permits a task to signal a peer that shares its real/effective uid.
+     * A task may also signal its own children (job control/child reaping) or
+     * hold the explicit privileged capability.  Dissimilar uids are rejected
+     * with EPERM.
      */
-    if (target->parent_pid == caller->pid) {
+    if (caller->uid == target->uid || target->parent_pid == caller->pid) {
         return 0;
     }
 
@@ -626,6 +650,64 @@ int signal_pending_set(int pid, uint64_t *set)
     smp_spin_unlock_irqrestore(&signal_lock, flags);
 
     return result;
+}
+
+int signal_pending_blocked_set(int pid, uint64_t *set)
+{
+    struct signal_process *process;
+    uint64_t flags;
+    int result;
+
+    flags = smp_spin_lock_irqsave(&signal_lock);
+    process = signal_lookup_locked(pid);
+    if (process == 0 || process->used == 0) {
+        result = signal_fail(SIGNAL_ESRCH);
+    } else {
+        if (set != 0) {
+            *set = process->pending & process->blocked;
+        }
+        result = signal_ok();
+    }
+    smp_spin_unlock_irqrestore(&signal_lock, flags);
+
+    return result;
+}
+
+int signal_process_set_uid(int pid, int uid)
+{
+    struct signal_process *process;
+    uint64_t flags;
+    int result;
+
+    if (uid < 0) {
+        return signal_fail(SIGNAL_EINVAL);
+    }
+
+    flags = smp_spin_lock_irqsave(&signal_lock);
+    process = signal_lookup_locked(pid);
+    if (process == 0 || process->used == 0) {
+        result = signal_fail(SIGNAL_ESRCH);
+    } else {
+        process->uid = uid;
+        result = signal_ok();
+    }
+    smp_spin_unlock_irqrestore(&signal_lock, flags);
+
+    return result;
+}
+
+int signal_current_uid(void)
+{
+    uint64_t flags;
+    int uid = 0;
+
+    flags = smp_spin_lock_irqsave(&signal_lock);
+    if (current_process != 0 && current_process->used != 0) {
+        uid = current_process->uid;
+    }
+    smp_spin_unlock_irqrestore(&signal_lock, flags);
+
+    return uid;
 }
 
 enum signal_delivery signal_deliver(struct signal_process *process)
@@ -766,30 +848,52 @@ int signal_dispatch_handler(struct signal_process *process)
 {
     void (*handler)(int);
     int signo;
+    int depth_before;
+    uint32_t generation;
     uint64_t flags;
     int result;
 
     flags = smp_spin_lock_irqsave(&signal_lock);
-    if (process == 0 || process->used == 0 || process->in_handler == 0) {
+    if (process == 0 || !signal_entry_usable(process) ||
+        process->in_handler == 0) {
         smp_spin_unlock_irqrestore(&signal_lock, flags);
         return signal_fail(SIGNAL_EINVAL);
     }
 
     handler = process->active_handler;
     signo = process->active_signal;
+    depth_before = process->frame_depth;
+    generation = process->generation;
     if (handler == 0 || handler == SIG_DFL || handler == SIG_IGN) {
         smp_spin_unlock_irqrestore(&signal_lock, flags);
         return signal_fail(SIGNAL_EINVAL);
     }
+    process->dispatch_refs++;
     smp_spin_unlock_irqrestore(&signal_lock, flags);
 
     handler(signo);
 
     flags = smp_spin_lock_irqsave(&signal_lock);
-    if (process->in_handler != 0) {
-        result = signal_sigreturn_locked(process);
+    if (signal_entry_usable(process) && process->generation == generation) {
+        if (process->in_handler != 0 &&
+            process->frame_depth == depth_before) {
+            result = signal_sigreturn_locked(process);
+        } else {
+            result = signal_ok();
+        }
+        if (process->dispatch_refs > 0) {
+            process->dispatch_refs--;
+        }
+        if (process->dispatch_refs == 0 && process->destroy_pending != 0) {
+            signal_clear_locked(process);
+        }
     } else {
-        result = signal_ok();
+        /*
+         * The slot was cleared or reused while the handler ran.  Never
+         * touch the saved frame in that case; generation mismatch makes
+         * the stale pointer harmless.
+         */
+        result = signal_fail(SIGNAL_ESRCH);
     }
     smp_spin_unlock_irqrestore(&signal_lock, flags);
 
@@ -798,15 +902,21 @@ int signal_dispatch_handler(struct signal_process *process)
 
 static int signal_sigreturn_locked(struct signal_process *process)
 {
-    if (process == 0 || process->used == 0 || process->in_handler == 0) {
+    struct signal_saved_frame *frame;
+
+    if (process == 0 || process->used == 0 || process->in_handler == 0 ||
+        process->frame_depth <= 0) {
         return signal_fail(SIGNAL_EINVAL);
     }
 
-    process->context = process->saved_context;
-    process->blocked = process->saved_blocked;
-    process->in_handler = 0;
-    process->active_signal = 0;
-    process->active_handler = 0;
+    process->frame_depth--;
+    frame = &process->frames[process->frame_depth];
+    process->context = frame->context;
+    process->blocked = frame->blocked;
+    process->active_signal = frame->signal;
+    process->active_handler = frame->handler;
+    process->active_flags = frame->flags;
+    process->in_handler = process->frame_depth > 0 ? 1 : 0;
     process->sigreturns++;
     stats.sigreturns++;
 
@@ -834,8 +944,17 @@ int signal_alarm(int pid, uint64_t ticks)
     process = signal_lookup_locked(pid);
     if (process == 0 || process->used == 0) {
         result = signal_fail(SIGNAL_ESRCH);
+    } else if (ticks == 0) {
+        /* POSIX alarm(0) cancels a previously armed alarm. */
+        process->alarm_armed = 0;
+        process->alarm_deadline = 0;
+        result = signal_ok();
     } else {
-        process->alarm_deadline = signal_clock + ticks;
+        if (ticks > UINT64_MAX - signal_clock) {
+            process->alarm_deadline = UINT64_MAX;
+        } else {
+            process->alarm_deadline = signal_clock + ticks;
+        }
         process->alarm_armed = 1;
         result = signal_ok();
     }
@@ -869,7 +988,6 @@ void signal_tick(void)
         process->raised++;
         process->last_signal = SIGALRM;
         stats.raised++;
-        stats.killed++;
     }
     smp_spin_unlock_irqrestore(&signal_lock, flags);
 }
@@ -1006,7 +1124,7 @@ int64_t signal_syscall(int number, const uint64_t *args, int argc)
         rc = signal_self_target_locked(args[0], &process);
         if (rc == 0) {
             rc = signal_sigaction_locked(process, sig, action_ptr,
-                                         args[3] != 0 ? &kernel_old : 0);
+                                         args[3] != 0 ? &kernel_old : 0, 1);
         }
         smp_spin_unlock_irqrestore(&signal_lock, flags);
 
@@ -1082,7 +1200,12 @@ int64_t signal_syscall(int number, const uint64_t *args, int argc)
         flags = smp_spin_lock_irqsave(&signal_lock);
         rc = signal_self_target_locked(args[0], &process);
         if (rc == 0) {
-            pending = process->pending;
+            /*
+             * POSIX sigpending() reports only signals that are both pending
+             * and blocked.  signal_pending_set() remains the internal
+             * all-pending observer used by the scheduler lifecycle tests.
+             */
+            pending = process->pending & process->blocked;
         }
         smp_spin_unlock_irqrestore(&signal_lock, flags);
 
@@ -1095,6 +1218,33 @@ int64_t signal_syscall(int number, const uint64_t *args, int argc)
             return signal_fail(SIGNAL_EFAULT);
         }
         return signal_ok();
+    }
+    case SYS_ALARM: {
+        struct signal_process *process;
+        uint64_t flags;
+        int rc;
+
+        if (argc < 2) {
+            return signal_fail(SIGNAL_EINVAL);
+        }
+
+        flags = smp_spin_lock_irqsave(&signal_lock);
+        rc = signal_self_target_locked(args[0], &process);
+        if (rc == 0) {
+            process->alarm_deadline = 0;
+            process->alarm_armed = 0;
+            if (args[1] != 0) {
+                if (args[1] > UINT64_MAX - signal_clock) {
+                    process->alarm_deadline = UINT64_MAX;
+                } else {
+                    process->alarm_deadline = signal_clock + args[1];
+                }
+                process->alarm_armed = 1;
+            }
+            rc = signal_ok();
+        }
+        smp_spin_unlock_irqrestore(&signal_lock, flags);
+        return rc;
     }
     default:
         return signal_fail(SIGNAL_EINVAL);

@@ -2,6 +2,7 @@
 #include "chase_lev.h"
 #include "entropy.h"
 #include "futex.h"
+#include "memutil.h"
 #include "mmap.h"
 #include "sched.h"
 #include "serial.h"
@@ -12,7 +13,7 @@
 extern void kernel_poweroff(void);
 
 #define DEMO_FIBERS 3
-#define DEMO_TICKS 120
+#define DEMO_TICKS 200
 
 static const char *const fiber_markers[DEMO_FIBERS] = {
     "RBOS_L3_FIBER_A ",
@@ -81,6 +82,14 @@ static volatile int signal_lifecycle_controller_ok;
 static volatile int signal_lifecycle_child_started;
 static volatile uint32_t signal_lifecycle_child_pid;
 static volatile int signal_lifecycle_sigchld_ok;
+static volatile int signal_delivery_target_started;
+static volatile uint32_t signal_delivery_target_pid;
+static volatile uint32_t signal_delivery_target_tid;
+static volatile int signal_delivery_target_release;
+static volatile int signal_delivery_handler_calls;
+static volatile int signal_delivery_handler_ok;
+static volatile int signal_delivery_uid_ok;
+static volatile int signal_delivery_controller_ok;
 
 static void futex_test_halt(const char *marker, const char *stage)
     __attribute__((noreturn));
@@ -275,12 +284,22 @@ static void futex_waker_fiber(void *arg)
     }
 }
 
+static void ignore_sigterm_for_self(void)
+{
+    struct sigaction action;
+
+    memset(&action, 0, sizeof(action));
+    action.handler = SIG_IGN;
+    (void)signal_sigaction((int)sched_current_pid(), SIGTERM, &action, 0);
+}
+
 static void futex_signal_waiter_fiber(void *arg)
 {
     int result;
 
     (void)arg;
 
+    ignore_sigterm_for_self();
     futex_signal_waiter_tid = sched_current_tid();
     futex_signal_waiter_pid = sched_current_pid();
     futex_signal_waiter_ran = 1;
@@ -614,6 +633,7 @@ static void pi_contender_fiber(void *arg)
 
     (void)arg;
 
+    ignore_sigterm_for_self();
     pi_contender_tid = tid;
     pi_contender_pid = sched_current_pid();
     while (sched_ticks() < demo_deadline && pi_ready == 0) {
@@ -895,6 +915,94 @@ static void signal_lifecycle_controller(void *arg)
     serial_flush();
 }
 
+
+static void signal_delivery_handler(int sig)
+{
+    if (sig == SIGUSR1) {
+        signal_delivery_handler_calls++;
+    }
+}
+
+static void signal_delivery_target(void *arg)
+{
+    struct sigaction action;
+
+    (void)arg;
+
+    memset(&action, 0, sizeof(action));
+    action.handler = signal_delivery_handler;
+    (void)signal_sigaction((int)sched_current_pid(), SIGUSR1, &action, 0);
+
+    signal_delivery_target_pid = sched_current_pid();
+    signal_delivery_target_tid = sched_current_tid();
+    signal_delivery_target_started = 1;
+
+    while (signal_delivery_target_release == 0) {
+        sched_yield();
+    }
+
+    sched_exit();
+}
+
+static void signal_delivery_controller(void *arg)
+{
+    uint64_t args[2];
+    uint64_t start;
+    uint32_t pid;
+    uint32_t tid;
+    int handler_ok = 0;
+    int uid_ok = 0;
+
+    (void)arg;
+
+    start = sched_ticks();
+    while (signal_delivery_target_started == 0 &&
+           sched_ticks() < start + 60) {
+        sched_yield();
+    }
+
+    pid = signal_delivery_target_pid;
+    tid = signal_delivery_target_tid;
+    if (pid != 0 && tid != 0) {
+        args[0] = (uint64_t)pid;
+        args[1] = (uint64_t)SIGUSR1;
+        if (signal_syscall(SYS_KILL, args, 2) == 0) {
+            start = sched_ticks();
+            while (signal_delivery_handler_calls == 0 &&
+                   sched_ticks() < start + 60) {
+                sched_yield();
+            }
+            if (signal_delivery_handler_calls != 0) {
+                handler_ok = 1;
+            }
+        }
+
+        if (sched_set_uid(tid, 1) == 0 &&
+            signal_syscall(SYS_KILL, args, 2) == -(int64_t)SIGNAL_EPERM) {
+            uid_ok = 1;
+        }
+    }
+
+    signal_delivery_target_release = 1;
+
+    start = sched_ticks();
+    while (pid != 0 && signal_process_lookup((int)pid) != 0 &&
+           sched_ticks() < start + 60) {
+        sched_yield();
+    }
+
+    signal_delivery_handler_ok = handler_ok;
+    signal_delivery_uid_ok = uid_ok;
+    if (handler_ok != 0 && uid_ok != 0 &&
+        signal_process_lookup((int)pid) == 0) {
+        signal_delivery_controller_ok = 1;
+        serial_puts("RBOS_L3_SIGNAL_DELIVERY_OK HANDLER=1 UID_EPERM=1\n");
+    } else {
+        serial_puts("RBOS_L3_SIGNAL_DELIVERY_FAIL\n");
+    }
+    serial_flush();
+}
+
 static void demo_monitor(void *arg)
 {
     const struct sched_stats *stats;
@@ -983,6 +1091,7 @@ static void demo_monitor(void *arg)
          pi_owner_exit_waiter_ok != 0 && pi_owner_exit_ready != 0 &&
          futex_stress_waiter_ok != 0 && futex_stress_waker_ok != 0 &&
          signal_lifecycle_controller_ok != 0 &&
+         signal_delivery_controller_ok != 0 &&
          (entropy_ready() == 0 || entropy_concurrency_ok != 0) &&
          pi_mutex.owner_tid == 0;
 
@@ -1291,6 +1400,26 @@ void sched_demo_start(void)
 
     if (sched_spawn_on("sig_lifecycle_controller", SCHED_PRIORITY_HIGH, 2,
                        signal_lifecycle_controller, 0, 3) < 0) {
+        serial_puts("RBOS_L3_SPAWN_FAIL\n");
+        serial_flush();
+        kernel_poweroff();
+        for (;;) {
+            __asm__ volatile("cli; hlt");
+        }
+    }
+
+    if (sched_spawn_on("sig_delivery_target", SCHED_PRIORITY_HIGH, 2,
+                       signal_delivery_target, 0, 0) < 0) {
+        serial_puts("RBOS_L3_SPAWN_FAIL\n");
+        serial_flush();
+        kernel_poweroff();
+        for (;;) {
+            __asm__ volatile("cli; hlt");
+        }
+    }
+
+    if (sched_spawn_on("sig_delivery_controller", SCHED_PRIORITY_HIGH, 2,
+                       signal_delivery_controller, 0, 3) < 0) {
         serial_puts("RBOS_L3_SPAWN_FAIL\n");
         serial_flush();
         kernel_poweroff();
