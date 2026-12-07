@@ -4,6 +4,7 @@
 #include "desktop.h"
 #include "dynlink_selftest.h"
 #include "elf_selftest.h"
+#include "mmap.h"
 #include "sh.h"
 #include "uaccess.h"
 #include "ulib.h"
@@ -49,10 +50,26 @@ void userland_boot(void)
     }
 
     {
+        struct mmap_space *space = mmap_current_space_get();
+        uint8_t *page = 0;
         uint8_t random_bytes[32];
         uint64_t random_checksum = 0;
-        int random_status = ul_getrandom(random_bytes, sizeof(random_bytes),
-                                         0u);
+        int random_status = -1;
+
+        if (space != 0) {
+            page = (uint8_t *)mmap_anon(
+                space, MMAP_PAGE_SIZE,
+                MMAP_PROT_READ | MMAP_PROT_WRITE | MMAP_MAP_ANONYMOUS |
+                    MMAP_MAP_PRIVATE);
+        }
+        if (page != 0) {
+            random_status = ul_getrandom(page, sizeof(random_bytes), 0u);
+            if (random_status == (int)sizeof(random_bytes) &&
+                copy_from_user(random_bytes, page, sizeof(random_bytes)) != 0) {
+                random_status = -1;
+            }
+            (void)mmap_unmap(space, page, MMAP_PAGE_SIZE);
+        }
 
         if (random_status == (int)sizeof(random_bytes)) {
             for (uint32_t index = 0; index < sizeof(random_bytes); ++index) {

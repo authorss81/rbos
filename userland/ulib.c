@@ -431,11 +431,17 @@ int ul_getc_timeout(uint64_t timeout_ticks)
 
 int ul_getrandom(void *buffer, size_t length, unsigned int flags)
 {
+    uint64_t args[3];
+
     if (flags != 0) {
         return -1;
     }
 
-    return entropy_getrandom(buffer, length);
+    args[0] = (uint64_t)(uintptr_t)buffer;
+    args[1] = (uint64_t)length;
+    args[2] = 0;
+
+    return (int)entropy_syscall_helper(SYS_GETRANDOM, args, 3);
 }
 
 int ul_read_text_file(const char *path, char *buffer, uint32_t capacity,

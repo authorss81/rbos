@@ -79,6 +79,10 @@ static int devfs_write(struct vfs_node *node, uint64_t offset,
         for (uint32_t index = 0; index < length; ++index) {
             serial_putc(bytes[index]);
         }
+    } else if (device != 0 && device->kind == DEVFS_RANDOM) {
+        if (entropy_add_entropy_untrusted(bytes, length) != 0) {
+            return -1;
+        }
     }
 
     *out_length = length;

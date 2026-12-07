@@ -23,6 +23,7 @@ static const char *const fiber_markers[DEMO_FIBERS] = {
 static volatile uint64_t fiber_counts[DEMO_FIBERS];
 static volatile uint64_t entropy_reader_checksums[DEMO_FIBERS];
 static volatile uint64_t entropy_reader_bytes[DEMO_FIBERS];
+static volatile uint64_t entropy_reader_distinct[DEMO_FIBERS];
 static volatile int entropy_concurrency_ok;
 static volatile uint64_t demo_deadline;
 static volatile int fault_victim_ran;
@@ -109,15 +110,28 @@ static void demo_fiber(void *arg)
 
                 if (random_status == (int)sizeof(random_bytes)) {
                     uint64_t checksum = 14695981039346656037ULL;
+                    uint32_t distinct = 0;
 
                     for (uint32_t byte = 0; byte < sizeof(random_bytes);
                          ++byte) {
+                        uint32_t seen = 0;
+
                         checksum =
                             (checksum * 1099511628211ULL) ^ random_bytes[byte];
+                        for (uint32_t prior = 0; prior < byte; ++prior) {
+                            if (random_bytes[prior] == random_bytes[byte]) {
+                                seen = 1;
+                                break;
+                            }
+                        }
+                        if (seen == 0) {
+                            distinct++;
+                        }
                     }
                     entropy_reader_checksums[index] = checksum;
                     entropy_reader_bytes[index] +=
                         (uint64_t)random_status;
+                    entropy_reader_distinct[index] = distinct;
                 }
             }
 
@@ -803,11 +817,15 @@ static void demo_monitor(void *arg)
 
     if (entropy_ready() != 0) {
         uint32_t readers = 0;
+        uint32_t min_distinct = 0xFFFFFFFFu;
         int duplicate = 0;
 
         for (uint32_t left = 0; left < DEMO_FIBERS; ++left) {
             if (entropy_reader_bytes[left] != 0) {
                 readers++;
+                if (entropy_reader_distinct[left] < min_distinct) {
+                    min_distinct = entropy_reader_distinct[left];
+                }
             }
             for (uint32_t right = 0; right < left; ++right) {
                 if (entropy_reader_bytes[left] != 0 &&
@@ -819,7 +837,7 @@ static void demo_monitor(void *arg)
             }
         }
 
-        if (readers == DEMO_FIBERS && duplicate == 0) {
+        if (readers == DEMO_FIBERS && duplicate == 0 && min_distinct >= 16u) {
             entropy_concurrency_ok = 1;
             serial_puts("RBOS_L4_ENTROPY_CONCURRENCY_OK READERS=");
             serial_write_hex(readers);
@@ -827,12 +845,16 @@ static void demo_monitor(void *arg)
             serial_write_hex(entropy_reader_bytes[0] +
                              entropy_reader_bytes[1] +
                              entropy_reader_bytes[2]);
+            serial_puts(" DISTINCT=");
+            serial_write_hex(min_distinct);
             serial_puts("\n");
         } else {
             serial_puts("RBOS_L4_ENTROPY_CONCURRENCY_FAIL READERS=");
             serial_write_hex(readers);
             serial_puts(" DUPLICATE=");
             serial_write_hex(duplicate != 0 ? 1u : 0u);
+            serial_puts(" DISTINCT=");
+            serial_write_hex(min_distinct == 0xFFFFFFFFu ? 0u : min_distinct);
             serial_puts("\n");
         }
     }

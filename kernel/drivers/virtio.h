@@ -68,6 +68,7 @@ struct virtio_dev {
     volatile uint8_t *notify_base;
     volatile uint8_t *isr;
     volatile uint8_t *device_cfg;
+    uint32_t device_cfg_length;
     uint32_t notify_off_multiplier;
     uint16_t num_queues;
     uint8_t status;
@@ -75,6 +76,7 @@ struct virtio_dev {
 };
 
 int virtio_pci_init(struct virtio_dev *dev, const struct pci_device *pci);
+int virtio_capability_selftest(void);
 int virtio_begin(struct virtio_dev *dev);
 int virtio_begin_features(struct virtio_dev *dev, uint64_t extra_features);
 int virtio_finish(struct virtio_dev *dev);

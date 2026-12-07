@@ -9,6 +9,11 @@
 #define ENTROPY_STAGE_BYTES 256u
 #define ENTROPY_MIN_SEED_BYTES 32u
 #define ENTROPY_MAX_REQUEST (32u * 1024u * 1024u)
+#define ENTROPY_LOCK_CHUNK_BYTES 4096u
+#define ENTROPY_MIN_DISTINCT_BYTES 16u
+#define ENTROPY_MAX_SEED_BYTES 512u
+#define ENTROPY_MAX_CONTRIBUTION_BYTES 4096u
+#define ENTROPY_CONTRIBUTION_CHUNK_BYTES 256u
 
 #define SYS_GETRANDOM 318
 
@@ -26,7 +31,9 @@ struct entropy_stats {
 
 int entropy_init(void);
 int entropy_ready(void);
+int entropy_seed_material_is_strong(const void *data, size_t length);
 int entropy_add_entropy(const void *data, size_t length);
+int entropy_add_entropy_untrusted(const void *data, size_t length);
 int entropy_getrandom(void *buffer, size_t length);
 int64_t entropy_syscall_helper(int number, const uint64_t *args, int argc);
 const struct entropy_stats *entropy_get_stats(void);

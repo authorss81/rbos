@@ -144,6 +144,56 @@ static int test_devfs(struct vfs *vfs)
         return fail("devfs_null_read");
     }
 
+    {
+        static const uint8_t contribution[32] = {
+            0x4d, 0xa1, 0x0e, 0xf7, 0x63, 0x9b, 0x28, 0xc5,
+            0x71, 0xd2, 0x36, 0x8a, 0xef, 0x14, 0x59, 0xb7,
+            0x02, 0x9d, 0x46, 0xe3, 0x7c, 0x18, 0xba, 0x55,
+            0xcf, 0x31, 0x86, 0x6e, 0xa9, 0x07, 0xd4, 0x2b
+        };
+        const struct entropy_stats *stats = entropy_get_stats();
+        uint64_t reseeds_before = stats->reseeds;
+
+        if (vfs_write_file(vfs, "/dev/random", contribution,
+                           sizeof(contribution)) != 0 ||
+            vfs_write_file(vfs, "/dev/urandom", contribution,
+                           sizeof(contribution)) != 0 ||
+            stats->reseeds != reseeds_before + 2u) {
+            return fail("devfs_random_write");
+        }
+        serial_puts("RBOS_L5_DEVFS_RANDOM_WRITE_OK RANDOM=1 URANDOM=1 RESEEDS=");
+        serial_write_hex(stats->reseeds);
+        serial_puts("\n");
+    }
+
+    {
+        static uint8_t large_contribution[
+            ENTROPY_MAX_CONTRIBUTION_BYTES +
+            ENTROPY_CONTRIBUTION_CHUNK_BYTES];
+        const struct entropy_stats *stats = entropy_get_stats();
+        uint64_t reseeds_before = stats->reseeds;
+        uint32_t expected_chunks =
+            (ENTROPY_MAX_CONTRIBUTION_BYTES +
+             ENTROPY_CONTRIBUTION_CHUNK_BYTES - 1u) /
+            ENTROPY_CONTRIBUTION_CHUNK_BYTES;
+
+        for (uint32_t index = 0; index < sizeof(large_contribution);
+             ++index) {
+            large_contribution[index] = (uint8_t)(index * 31u + 7u);
+        }
+
+        if (vfs_write_file(vfs, "/dev/random", large_contribution,
+                           sizeof(large_contribution)) != 0 ||
+            stats->reseeds != reseeds_before + expected_chunks) {
+            return fail("devfs_random_write_cap");
+        }
+        serial_puts("RBOS_L5_DEVFS_RANDOM_WRITE_CAP_OK BYTES=");
+        serial_write_hex(sizeof(large_contribution));
+        serial_puts(" CHUNKS=");
+        serial_write_hex(expected_chunks);
+        serial_puts("\n");
+    }
+
     if (entropy_ready() != 0) {
         uint8_t random_bytes[64];
         uint8_t urandom_bytes[64];

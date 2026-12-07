@@ -4,6 +4,7 @@
 #include "nvme.h"
 #include "serial.h"
 #include "usb_hid.h"
+#include "virtio.h"
 #include "virtio_blk.h"
 #include "virtio_gpu.h"
 #include "virtio_input.h"
@@ -35,6 +36,12 @@ int drivers_selftest(void)
     int rng_failed = 0;
 
     serial_puts("RBOS_L4_PCI_SCAN_OK\n");
+
+    if (virtio_capability_selftest() != 0) {
+        serial_puts("RBOS_L4_VIRTIO_CAP_FAIL\n");
+        return -1;
+    }
+    serial_puts("RBOS_L4_VIRTIO_CAP_OK BARS=6\n");
 
     rng_status = virtio_rng_probe();
     if (rng_status == 1) {

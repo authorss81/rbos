@@ -57,6 +57,9 @@ int virtio_rng_probe(void)
         return -1;
     }
 
+    if (rng.device.device_cfg == 0 || rng.device.device_cfg_length < 4u) {
+        return -1;
+    }
     rng.max_bytes = virtio_read32(rng.device.device_cfg, 0);
 
     if (virtio_finish(&rng.device) != 0) {
@@ -149,7 +152,7 @@ int virtio_rng_selftest(void)
 {
     uint8_t first[32];
     uint8_t second[32];
-    uint64_t checksum = 0;
+    uint64_t checksum = 14695981039346656037ULL;
     int first_length;
     int second_length;
     int equal = 1;
@@ -171,11 +174,16 @@ int virtio_rng_selftest(void)
         if (first[index] != second[index]) {
             equal = 0;
         }
-        checksum = (checksum * 1099511628211ULL) ^ (uint64_t)first[index];
+        checksum = (checksum ^ (uint64_t)first[index]) * 1099511628211ULL;
         checksum = (checksum ^ (uint64_t)second[index]) * 1099511628211ULL;
     }
     if (equal != 0) {
         serial_puts("RBOS_L4_VIRTIO_RNG_FAIL repeated\n");
+        return -1;
+    }
+    if (entropy_seed_material_is_strong(first, sizeof(first)) == 0 ||
+        entropy_seed_material_is_strong(second, sizeof(second)) == 0) {
+        serial_puts("RBOS_L4_VIRTIO_RNG_FAIL quality\n");
         return -1;
     }
 
@@ -185,6 +193,11 @@ int virtio_rng_selftest(void)
         return -1;
     }
 
+    checksum = (checksum ^ rng.bytes) * 1099511628211ULL;
+    checksum = (checksum ^ (uint64_t)rng.max_bytes) * 1099511628211ULL;
+    checksum = (checksum ^ (uint64_t)rng.device.device_cfg_length) *
+               1099511628211ULL;
+
     serial_puts("RBOS_L4_VIRTIO_RNG_OK BYTES=");
     serial_write_hex(rng.bytes);
     serial_puts(" MAX_BYTES=");
@@ -193,7 +206,9 @@ int virtio_rng_selftest(void)
     serial_write_hex((uint64_t)(sizeof(first) + sizeof(second)));
     serial_puts(" CHECKSUM=");
     serial_write_hex(checksum);
-    serial_puts("\n");
+    serial_puts(" CFG_LEN=");
+    serial_write_hex((uint64_t)rng.device.device_cfg_length);
+    serial_puts(" QUALITY=1\n");
 
     return 0;
 }

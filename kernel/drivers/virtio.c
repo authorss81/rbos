@@ -26,6 +26,304 @@
 
 static uint64_t next_mmio_window = VIRTIO_MMIO_WINDOW_BASE;
 
+struct virtio_caps {
+    uint8_t common_bar;
+    uint8_t notify_bar;
+    uint8_t isr_bar;
+    uint8_t device_bar;
+    uint32_t common_offset;
+    uint32_t common_length;
+    uint32_t notify_offset;
+    uint32_t notify_length;
+    uint32_t isr_offset;
+    uint32_t isr_length;
+    uint32_t device_offset;
+    uint32_t device_length;
+    uint32_t notify_off_multiplier;
+    int have_common;
+    int have_notify;
+    int have_isr;
+    int have_device;
+};
+
+typedef uint8_t (*virtio_cfg_read_fn)(const void *context, uint8_t offset);
+
+static int virtio_cap_bar_is_valid(uint8_t bar)
+{
+    return bar < 6u;
+}
+
+static int virtio_cap_type_is_known(uint8_t cfg_type)
+{
+    switch (cfg_type) {
+    case VIRTIO_PCI_CAP_COMMON_CFG:
+    case VIRTIO_PCI_CAP_NOTIFY_CFG:
+    case VIRTIO_PCI_CAP_ISR_CFG:
+    case VIRTIO_PCI_CAP_DEVICE_CFG:
+    case VIRTIO_PCI_CAP_PCI_CFG:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static uint32_t virtio_cfg_read32(const void *context,
+                                  virtio_cfg_read_fn read, uint8_t offset)
+{
+    uint32_t value = 0;
+
+    for (uint32_t index = 0; index < 4u; ++index) {
+        value |= (uint32_t)read(context, (uint8_t)(offset + index))
+                 << (index * 8u);
+    }
+
+    return value;
+}
+
+static void virtio_parse_capabilities(const void *context,
+                                      virtio_cfg_read_fn read,
+                                      struct virtio_caps *caps)
+{
+    uint8_t pointer;
+
+    memset(caps, 0, sizeof(*caps));
+    caps->notify_off_multiplier = 1u;
+
+    pointer = (uint8_t)(read(context, 0x34u) & 0xFCu);
+    for (uint32_t guard = 0; guard < 48u; ++guard) {
+        uint8_t cap_id;
+        uint8_t next;
+        uint8_t cap_length;
+
+        if (pointer < 0x40u) {
+            break;
+        }
+        if ((uint16_t)pointer + 4u > 0x100u) {
+            break;
+        }
+
+        cap_id = read(context, pointer);
+        next = read(context, (uint8_t)(pointer + 1u));
+        cap_length = read(context, (uint8_t)(pointer + 2u));
+
+        if (cap_id == VIRTIO_PCI_CAP_VNDR && cap_length >= 16u &&
+            (uint16_t)pointer + 16u <= 0x100u) {
+            uint8_t cfg_type = read(context, (uint8_t)(pointer + 3u));
+            uint8_t bar = read(context, (uint8_t)(pointer + 4u));
+
+            if (virtio_cap_type_is_known(cfg_type) != 0 &&
+                virtio_cap_bar_is_valid(bar) != 0) {
+                uint32_t offset =
+                    virtio_cfg_read32(context, read,
+                                      (uint8_t)(pointer + 8u));
+                uint32_t length =
+                    virtio_cfg_read32(context, read,
+                                      (uint8_t)(pointer + 12u));
+
+                if (cfg_type == VIRTIO_PCI_CAP_COMMON_CFG) {
+                    caps->common_bar = bar;
+                    caps->common_offset = offset;
+                    caps->common_length = length;
+                    caps->have_common = 1;
+                } else if (cfg_type == VIRTIO_PCI_CAP_NOTIFY_CFG) {
+                    caps->notify_bar = bar;
+                    caps->notify_offset = offset;
+                    caps->notify_length = length;
+                    caps->have_notify = 1;
+                    if (cap_length >= 20u &&
+                        (uint16_t)pointer + 20u <= 0x100u) {
+                        caps->notify_off_multiplier =
+                            virtio_cfg_read32(context, read,
+                                              (uint8_t)(pointer + 16u));
+                    }
+                } else if (cfg_type == VIRTIO_PCI_CAP_ISR_CFG) {
+                    caps->isr_bar = bar;
+                    caps->isr_offset = offset;
+                    caps->isr_length = length;
+                    caps->have_isr = 1;
+                } else if (cfg_type == VIRTIO_PCI_CAP_DEVICE_CFG) {
+                    caps->device_bar = bar;
+                    caps->device_offset = offset;
+                    caps->device_length = length;
+                    caps->have_device = 1;
+                }
+            }
+        }
+
+        if (next == 0 || next == pointer) {
+            break;
+        }
+        pointer = (uint8_t)(next & 0xFCu);
+    }
+}
+
+static uint8_t virtio_test_cfg_read(const void *context, uint8_t offset)
+{
+    return ((const uint8_t *)context)[offset];
+}
+
+static void virtio_test_cfg_write32(uint8_t *config, uint8_t offset,
+                                    uint32_t value)
+{
+    for (uint32_t index = 0; index < 4u; ++index) {
+        config[(uint8_t)(offset + index)] =
+            (uint8_t)(value >> (index * 8u));
+    }
+}
+
+static int virtio_capability_parser_selftest(void)
+{
+    uint8_t config[0x100];
+    struct virtio_caps caps;
+
+    memset(config, 0, sizeof(config));
+    config[0x34] = 0x40u;
+    config[0x40] = VIRTIO_PCI_CAP_VNDR;
+    config[0x41] = 0x60u;
+    config[0x42] = 16u;
+    config[0x43] = VIRTIO_PCI_CAP_COMMON_CFG;
+    config[0x44] = 0u;
+    virtio_test_cfg_write32(config, 0x48u, 0x1000u);
+    virtio_test_cfg_write32(config, 0x4Cu, 0x40u);
+    config[0x60] = VIRTIO_PCI_CAP_VNDR;
+    config[0x61] = 0x80u;
+    config[0x62] = 20u;
+    config[0x63] = VIRTIO_PCI_CAP_NOTIFY_CFG;
+    config[0x64] = 1u;
+    virtio_test_cfg_write32(config, 0x68u, 0x2000u);
+    virtio_test_cfg_write32(config, 0x6Cu, 0x100u);
+    virtio_test_cfg_write32(config, 0x70u, 4u);
+    config[0x80] = VIRTIO_PCI_CAP_VNDR;
+    config[0x81] = 0u;
+    config[0x82] = 16u;
+    config[0x83] = VIRTIO_PCI_CAP_DEVICE_CFG;
+    config[0x84] = 2u;
+    virtio_test_cfg_write32(config, 0x88u, 0x3000u);
+    virtio_test_cfg_write32(config, 0x8Cu, 0x20u);
+
+    virtio_parse_capabilities(config, virtio_test_cfg_read, &caps);
+    if (caps.have_common == 0 || caps.common_bar != 0u ||
+        caps.common_offset != 0x1000u || caps.common_length != 0x40u ||
+        caps.have_notify == 0 || caps.notify_bar != 1u ||
+        caps.notify_offset != 0x2000u || caps.notify_length != 0x100u ||
+        caps.notify_off_multiplier != 4u ||
+        caps.have_device == 0 || caps.device_bar != 2u ||
+        caps.device_offset != 0x3000u || caps.device_length != 0x20u) {
+        return -1;
+    }
+
+    memset(config, 0, sizeof(config));
+    config[0x34] = 0xF0u;
+    config[0xF0] = VIRTIO_PCI_CAP_VNDR;
+    config[0xF1] = 0u;
+    config[0xF2] = 16u;
+    config[0xF3] = VIRTIO_PCI_CAP_COMMON_CFG;
+    config[0xF4] = 0u;
+    virtio_test_cfg_write32(config, 0xF8u, 0x1234u);
+    virtio_test_cfg_write32(config, 0xFCu, 0x56u);
+    virtio_parse_capabilities(config, virtio_test_cfg_read, &caps);
+    if (caps.have_common == 0 || caps.common_offset != 0x1234u ||
+        caps.common_length != 0x56u) {
+        return -1;
+    }
+
+    memset(config, 0, sizeof(config));
+    config[0x34] = 0xF8u;
+    config[0xF8] = VIRTIO_PCI_CAP_VNDR;
+    config[0xF9] = 0u;
+    config[0xFA] = 16u;
+    config[0xFB] = VIRTIO_PCI_CAP_COMMON_CFG;
+    config[0xFC] = 0u;
+    virtio_parse_capabilities(config, virtio_test_cfg_read, &caps);
+    if (caps.have_common != 0) {
+        return -1;
+    }
+
+    memset(config, 0, sizeof(config));
+    config[0x34] = 0xFCu;
+    config[0xFC] = VIRTIO_PCI_CAP_VNDR;
+    config[0xFD] = 0u;
+    config[0xFE] = 16u;
+    config[0xFF] = VIRTIO_PCI_CAP_COMMON_CFG;
+    virtio_parse_capabilities(config, virtio_test_cfg_read, &caps);
+    if (caps.have_common != 0) {
+        return -1;
+    }
+
+    memset(config, 0, sizeof(config));
+    config[0x34] = 0x40u;
+    config[0x40] = VIRTIO_PCI_CAP_VNDR;
+    config[0x41] = 0x40u;
+    config[0x42] = 16u;
+    config[0x43] = VIRTIO_PCI_CAP_COMMON_CFG;
+    config[0x44] = 0u;
+    virtio_parse_capabilities(config, virtio_test_cfg_read, &caps);
+    if (caps.have_common == 0) {
+        return -1;
+    }
+
+    memset(config, 0, sizeof(config));
+    config[0x34] = 0x40u;
+    config[0x40] = VIRTIO_PCI_CAP_VNDR;
+    config[0x41] = 0u;
+    config[0x42] = 16u;
+    config[0x43] = VIRTIO_PCI_CAP_COMMON_CFG;
+    config[0x44] = 6u;
+    virtio_parse_capabilities(config, virtio_test_cfg_read, &caps);
+    if (caps.have_common != 0) {
+        return -1;
+    }
+
+    config[0x44] = 0xFFu;
+    virtio_parse_capabilities(config, virtio_test_cfg_read, &caps);
+    if (caps.have_common != 0) {
+        return -1;
+    }
+
+    config[0x44] = 0u;
+    config[0x43] = 99u;
+    virtio_parse_capabilities(config, virtio_test_cfg_read, &caps);
+    if (caps.have_common != 0) {
+        return -1;
+    }
+
+    config[0x43] = VIRTIO_PCI_CAP_COMMON_CFG;
+    config[0x42] = 15u;
+    virtio_parse_capabilities(config, virtio_test_cfg_read, &caps);
+    if (caps.have_common != 0) {
+        return -1;
+    }
+
+    return 0;
+}
+
+int virtio_capability_selftest(void)
+{
+    for (uint32_t bar = 0; bar < 256u; ++bar) {
+        int expected = bar < 6u ? 1 : 0;
+
+        if (virtio_cap_bar_is_valid((uint8_t)bar) != expected) {
+            return -1;
+        }
+    }
+
+    if (virtio_cap_type_is_known(VIRTIO_PCI_CAP_COMMON_CFG) == 0 ||
+        virtio_cap_type_is_known(VIRTIO_PCI_CAP_NOTIFY_CFG) == 0 ||
+        virtio_cap_type_is_known(VIRTIO_PCI_CAP_ISR_CFG) == 0 ||
+        virtio_cap_type_is_known(VIRTIO_PCI_CAP_DEVICE_CFG) == 0 ||
+        virtio_cap_type_is_known(VIRTIO_PCI_CAP_PCI_CFG) == 0 ||
+        virtio_cap_type_is_known(0u) != 0 ||
+        virtio_cap_type_is_known(99u) != 0) {
+        return -1;
+    }
+
+    if (virtio_capability_parser_selftest() != 0) {
+        return -1;
+    }
+
+    return 0;
+}
+
 static void memory_barrier(void)
 {
     __asm__ volatile("mfence" : : : "memory");
@@ -128,29 +426,17 @@ static uint16_t lower_power_of_two(uint16_t value)
     return result;
 }
 
+static uint8_t virtio_pci_cfg_read(const void *context, uint8_t offset)
+{
+    return pci_read8((const struct pci_device *)context, offset);
+}
+
 int virtio_pci_init(struct virtio_dev *dev, const struct pci_device *pci)
 {
-    uint8_t common_bar = 0;
-    uint8_t notify_bar = 0;
-    uint8_t isr_bar = 0;
-    uint8_t device_bar = 0;
-    uint32_t common_offset = 0;
-    uint32_t common_length = 0;
-    uint32_t notify_offset = 0;
-    uint32_t notify_length = 0;
-    uint32_t isr_offset = 0;
-    uint32_t isr_length = 0;
-    uint32_t device_offset = 0;
-    uint32_t device_length = 0;
-    uint32_t multiplier = 1;
-    int have_common = 0;
-    int have_notify = 0;
-    int have_isr = 0;
-    int have_device = 0;
+    struct virtio_caps caps;
     uint64_t bar_base[6] = {0, 0, 0, 0, 0, 0};
     int bar_valid[6] = {0, 0, 0, 0, 0, 0};
     uint16_t status;
-    uint8_t pointer;
 
     if (dev == 0 || pci == 0) {
         return -1;
@@ -168,124 +454,71 @@ int virtio_pci_init(struct virtio_dev *dev, const struct pci_device *pci)
         return -1;
     }
 
-    pointer = (uint8_t)(pci_read8(pci, 0x34) & 0xFCu);
-    for (uint32_t guard = 0; guard < 48; ++guard) {
-        uint8_t cap_id;
-        uint8_t next;
-        uint8_t cfg_type;
-        uint8_t bar;
-        uint8_t cap_length;
-        uint32_t offset;
-        uint32_t length;
+    virtio_parse_capabilities(pci, virtio_pci_cfg_read, &caps);
 
-        if (pointer < 0x40u) {
-            break;
-        }
-
-        cap_id = pci_read8(pci, pointer);
-        next = pci_read8(pci, (uint8_t)(pointer + 1u));
-        cap_length = pci_read8(pci, (uint8_t)(pointer + 2u));
-
-        if (cap_id == VIRTIO_PCI_CAP_VNDR && cap_length >= 16u) {
-            cfg_type = pci_read8(pci, (uint8_t)(pointer + 3u));
-            bar = pci_read8(pci, (uint8_t)(pointer + 4u));
-            offset = pci_read32(pci, (uint8_t)(pointer + 8u));
-            length = pci_read32(pci, (uint8_t)(pointer + 12u));
-
-            if (cfg_type == VIRTIO_PCI_CAP_COMMON_CFG) {
-                common_bar = bar;
-                common_offset = offset;
-                common_length = length;
-                have_common = 1;
-            } else if (cfg_type == VIRTIO_PCI_CAP_NOTIFY_CFG) {
-                notify_bar = bar;
-                notify_offset = offset;
-                notify_length = length;
-                have_notify = 1;
-                if (cap_length >= 20u) {
-                    multiplier = pci_read32(pci, (uint8_t)(pointer + 16u));
-                }
-            } else if (cfg_type == VIRTIO_PCI_CAP_ISR_CFG) {
-                isr_bar = bar;
-                isr_offset = offset;
-                isr_length = length;
-                have_isr = 1;
-            } else if (cfg_type == VIRTIO_PCI_CAP_DEVICE_CFG) {
-                device_bar = bar;
-                device_offset = offset;
-                device_length = length;
-                have_device = 1;
-            }
-        }
-
-        if (next == 0 || next == pointer) {
-            break;
-        }
-        pointer = (uint8_t)(next & 0xFCu);
-    }
-
-    if (!have_common || !have_notify || !have_device) {
+    if (!caps.have_common || !caps.have_notify || !caps.have_device) {
         return -1;
     }
 
-    if (bar_valid[common_bar] == 0) {
+    if (bar_valid[caps.common_bar] == 0) {
         struct pci_bar bar;
 
-        if (pci_get_bar(pci, common_bar, &bar) != 0) {
+        if (pci_get_bar(pci, caps.common_bar, &bar) != 0) {
             return -1;
         }
-        bar_base[common_bar] = bar.base;
-        bar_valid[common_bar] = 1;
+        bar_base[caps.common_bar] = bar.base;
+        bar_valid[caps.common_bar] = 1;
     }
-    if (bar_valid[notify_bar] == 0) {
+    if (bar_valid[caps.notify_bar] == 0) {
         struct pci_bar bar;
 
-        if (pci_get_bar(pci, notify_bar, &bar) != 0) {
+        if (pci_get_bar(pci, caps.notify_bar, &bar) != 0) {
             return -1;
         }
-        bar_base[notify_bar] = bar.base;
-        bar_valid[notify_bar] = 1;
+        bar_base[caps.notify_bar] = bar.base;
+        bar_valid[caps.notify_bar] = 1;
     }
-    if (bar_valid[device_bar] == 0) {
+    if (bar_valid[caps.device_bar] == 0) {
         struct pci_bar bar;
 
-        if (pci_get_bar(pci, device_bar, &bar) != 0) {
+        if (pci_get_bar(pci, caps.device_bar, &bar) != 0) {
             return -1;
         }
-        bar_base[device_bar] = bar.base;
-        bar_valid[device_bar] = 1;
+        bar_base[caps.device_bar] = bar.base;
+        bar_valid[caps.device_bar] = 1;
     }
 
-    if (map_mmio_region(bar_base[common_bar], common_offset, common_length,
-                        &dev->common) != 0) {
+    if (map_mmio_region(bar_base[caps.common_bar], caps.common_offset,
+                        caps.common_length, &dev->common) != 0) {
         return -1;
     }
-    if (map_mmio_region(bar_base[notify_bar], notify_offset, notify_length,
-                        &dev->notify_base) != 0) {
+    if (map_mmio_region(bar_base[caps.notify_bar], caps.notify_offset,
+                        caps.notify_length, &dev->notify_base) != 0) {
         return -1;
     }
-    if (map_mmio_region(bar_base[device_bar], device_offset, device_length,
-                        &dev->device_cfg) != 0) {
+    if (map_mmio_region(bar_base[caps.device_bar], caps.device_offset,
+                        caps.device_length, &dev->device_cfg) != 0) {
         return -1;
     }
 
-    if (have_isr) {
-        if (bar_valid[isr_bar] == 0) {
+    if (caps.have_isr) {
+        if (bar_valid[caps.isr_bar] == 0) {
             struct pci_bar bar;
 
-            if (pci_get_bar(pci, isr_bar, &bar) != 0) {
+            if (pci_get_bar(pci, caps.isr_bar, &bar) != 0) {
                 return -1;
             }
-            bar_base[isr_bar] = bar.base;
-            bar_valid[isr_bar] = 1;
+            bar_base[caps.isr_bar] = bar.base;
+            bar_valid[caps.isr_bar] = 1;
         }
-        if (map_mmio_region(bar_base[isr_bar], isr_offset, isr_length,
-                            &dev->isr) != 0) {
+        if (map_mmio_region(bar_base[caps.isr_bar], caps.isr_offset,
+                            caps.isr_length, &dev->isr) != 0) {
             dev->isr = 0;
         }
     }
 
-    dev->notify_off_multiplier = multiplier;
+    dev->notify_off_multiplier = caps.notify_off_multiplier;
+    dev->device_cfg_length = caps.device_length;
     dev->num_queues = virtio_read16(dev->common, VIRTIO_COMMON_NUM_QUEUES);
     dev->status = 0;
 
@@ -468,9 +701,17 @@ static void virtqueue_release(struct virtqueue *vq, uint16_t head,
 {
     uint16_t index = head;
 
-    for (uint16_t item = 0; item < count; ++item) {
-        uint16_t next = vq->desc[index].next;
+    if (vq == 0 || head >= vq->size || count > vq->size) {
+        return;
+    }
 
+    for (uint16_t item = 0; item < count; ++item) {
+        uint16_t next;
+
+        if (index >= vq->size || vq->num_free >= vq->size) {
+            break;
+        }
+        next = vq->desc[index].next;
         vq->desc[index].next = vq->free_head;
         vq->free_head = index;
         vq->num_free++;
@@ -582,6 +823,10 @@ int virtqueue_poll(struct virtqueue *vq, uint16_t *head_out,
     element = vq->used_ring[slot];
     vq->last_used++;
 
+    if (element.id >= vq->size) {
+        return -1;
+    }
+
     index = (uint16_t)element.id;
     while (count < vq->size) {
         count++;
@@ -589,6 +834,9 @@ int virtqueue_poll(struct virtqueue *vq, uint16_t *head_out,
             break;
         }
         index = vq->desc[index].next;
+        if (index >= vq->size) {
+            return -1;
+        }
     }
 
     virtqueue_release(vq, (uint16_t)element.id, count);
