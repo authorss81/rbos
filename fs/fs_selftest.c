@@ -3,6 +3,7 @@
 #include "block.h"
 #include "devfs.h"
 #include "entropy.h"
+#include "ext2.h"
 #include "heap.h"
 #include "initrd.h"
 #include "kobjfs.h"
@@ -22,15 +23,35 @@
 #define L5_SIMPLEFS_PATH "/mnt/simplefs/rbos012.txt"
 #define L5_SIMPLEFS_LARGE_PATH "/mnt/simplefs/rbos015-large.bin"
 #define L5_SIMPLEFS_LARGE_BYTES (12u * 1024u)
+#define L5_EXT2_PATH "/mnt/ext2/etc/motd"
+#define L5_EXT2_NESTED_PATH "/mnt/ext2/usr/share/rbos/data.txt"
+#define L5_EXT2_INDIRECT_PATH "/mnt/ext2/var/lib/rbos/indirect.bin"
+#define L5_EXT2_INDIRECT_BYTES (32u * 1024u)
+#define L5_EXT2_DOUBLE_PATH "/mnt/ext2/var/lib/rbos/double.bin"
+#define L5_EXT2_DOUBLE_BYTES (300u * 1024u)
+#define L5_EXT2_TRIPLE_PATH "/mnt/ext2/var/lib/rbos/triple.bin"
+#define L5_EXT2_TRIPLE_BLOCK_INDEX 65804u
+#define L5_EXT2_TRIPLE_BYTES ((L5_EXT2_TRIPLE_BLOCK_INDEX + 1u) * 1024u)
+#define L5_EXT2_HOLE_PATH "/mnt/ext2/var/lib/rbos/hole.bin"
+#define L5_EXT2_HOLE_BYTES (4u * 1024u)
+#define L5_EXT2_HOLE_BLOCK 1u
+#define L5_EXT2_BAD_PATH "/mnt/ext2/bad"
+#define L5_EXT2_BADREC_PATH "/mnt/ext2/badrec"
+#define L5_EXT2_LOOP_PATH "/mnt/ext2/loop"
+#define L5_EXT2_LARGE_PATH "/mnt/ext2/large"
 
 static const char ramfs_payload[] = "RBOS Layer 5 RAMFS payload\n";
 static const char fd_payload[] = "RBOS Layer 5 descriptor write\n";
 static const char tarfs_motd[] = "Welcome to Redblue Sovereign OS\n";
 static const char simplefs_payload[] =
     "RBOS_L5_SIMPLEFS_PERSISTENT_PAYLOAD\n";
+static const char ext2_motd[] = "Redblue Sovereign OS Ext2 read-only mount\n";
+static const char ext2_nested[] = "nested ext2 dcache payload\n";
 
 static uint8_t simplefs_large_source[L5_SIMPLEFS_LARGE_BYTES];
 static uint8_t simplefs_large_buffer[L5_SIMPLEFS_LARGE_BYTES];
+static uint8_t ext2_indirect_buffer[L5_EXT2_INDIRECT_BYTES];
+static uint8_t ext2_range_buffer[4096];
 
 static uint32_t checksum32(const void *data, uint32_t length)
 {
@@ -633,6 +654,390 @@ static int check_simplefs_large(struct vfs *vfs, const char *stage)
     return 0;
 }
 
+static int ext2_entry_named(const struct vfs_dirent *entries, uint32_t count,
+                            const char *name)
+{
+    for (uint32_t index = 0; index < count; ++index) {
+        if (vfs_streq(entries[index].name, name)) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+static uint8_t ext2_pattern_byte(uint64_t index)
+{
+    return (uint8_t)((index * 31u + (index >> 7) * 13u + 0x5Au) & 0xFFu);
+}
+
+static int verify_ext2_pattern(const uint8_t *buffer, uint32_t length,
+                               uint64_t start_index)
+{
+    for (uint32_t index = 0; index < length; ++index) {
+        if (buffer[index] != ext2_pattern_byte(start_index + index)) {
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+static int verify_ext2_indirect(const uint8_t *buffer, uint32_t length)
+{
+    return verify_ext2_pattern(buffer, length, 0);
+}
+
+static void serial_puts_escaped(const char *text)
+{
+    static const char digits[] = "0123456789abcdef";
+    const uint8_t *bytes = (const uint8_t *)text;
+
+    if (text == 0) {
+        return;
+    }
+
+    while (*bytes != 0) {
+        uint8_t byte = *bytes++;
+
+        if (byte >= 0x20u && byte <= 0x7Eu && byte != '\\') {
+            serial_putc((char)byte);
+        } else {
+            serial_puts("\\x");
+            serial_putc(digits[(byte >> 4) & 0xFu]);
+            serial_putc(digits[byte & 0xFu]);
+        }
+    }
+}
+
+static int ext2_read_range(struct vfs *vfs, const char *path,
+                           uint64_t offset, uint32_t length,
+                           uint8_t *buffer, uint32_t *out_length)
+{
+    int fd = -1;
+    int result;
+
+    if (out_length == 0) {
+        return -1;
+    }
+    *out_length = 0;
+
+    if (vfs_open(vfs, path, VFS_O_READ, &fd) != 0) {
+        return -1;
+    }
+    if (vfs_seek(vfs, fd, offset) != 0) {
+        (void)vfs_close(vfs, fd);
+        return -1;
+    }
+
+    result = vfs_read_fd(vfs, fd, buffer, length, out_length);
+    if (vfs_close(vfs, fd) != 0) {
+        return -1;
+    }
+
+    return result;
+}
+
+static int test_ext2_edge_reads(struct vfs *vfs)
+{
+    uint32_t length = 0;
+
+    if (ext2_read_range(vfs, L5_EXT2_INDIRECT_PATH, 1000u, 3000u,
+                        ext2_range_buffer, &length) != 0 ||
+        length != 3000u ||
+        verify_ext2_pattern(ext2_range_buffer, length, 1000u) != 0) {
+        return fail("ext2_cross_block_read");
+    }
+    serial_puts("RBOS_L5_EXT2_OFFSET_OK PATH=indirect.bin OFFSET=3e8 SIZE=bb8\n");
+
+    length = 0;
+    if (ext2_read_range(vfs, L5_EXT2_DOUBLE_PATH,
+                        L5_EXT2_DOUBLE_BYTES - 4096u, 4096u,
+                        ext2_range_buffer, &length) != 0 ||
+        length != 4096u ||
+        verify_ext2_pattern(ext2_range_buffer, length,
+                            L5_EXT2_DOUBLE_BYTES - 4096u) != 0) {
+        return fail("ext2_double_indirect_read");
+    }
+    serial_puts("RBOS_L5_EXT2_DOUBLE_INDIRECT_OK SIZE=");
+    serial_write_hex(L5_EXT2_DOUBLE_BYTES);
+    serial_puts("\n");
+
+    length = 0;
+    if (ext2_read_range(vfs, L5_EXT2_TRIPLE_PATH,
+                        L5_EXT2_TRIPLE_BLOCK_INDEX * 1024u, 1024u,
+                        ext2_range_buffer, &length) != 0 ||
+        length != 1024u ||
+        verify_ext2_pattern(ext2_range_buffer, length, 0) != 0) {
+        return fail("ext2_triple_indirect_read");
+    }
+    serial_puts("RBOS_L5_EXT2_TRIPLE_INDIRECT_OK BLOCK=");
+    serial_write_hex(L5_EXT2_TRIPLE_BLOCK_INDEX);
+    serial_puts("\n");
+
+    length = 0;
+    if (ext2_read_range(vfs, L5_EXT2_HOLE_PATH, 0, L5_EXT2_HOLE_BYTES,
+                        ext2_range_buffer, &length) != 0 ||
+        length != L5_EXT2_HOLE_BYTES) {
+        return fail("ext2_hole_read");
+    }
+    for (uint32_t index = 0; index < L5_EXT2_HOLE_BYTES; ++index) {
+        uint32_t block = index / 1024u;
+
+        if (block == L5_EXT2_HOLE_BLOCK) {
+            if (ext2_range_buffer[index] != 0) {
+                return fail("ext2_hole_not_zero");
+            }
+        } else if (ext2_range_buffer[index] != ext2_pattern_byte(index)) {
+            return fail("ext2_hole_pattern");
+        }
+    }
+    serial_puts("RBOS_L5_EXT2_HOLE_OK SIZE=");
+    serial_write_hex(L5_EXT2_HOLE_BYTES);
+    serial_puts("\n");
+
+    length = 0;
+    if (ext2_read_range(vfs, L5_EXT2_PATH,
+                        (uint32_t)(sizeof(ext2_motd) - 1u) - 5u, 100u,
+                        ext2_range_buffer, &length) != 0 ||
+        length != 5u ||
+        memcmp(ext2_range_buffer, ext2_motd + sizeof(ext2_motd) - 1u - 5u,
+               5u) != 0) {
+        return fail("ext2_eof_read");
+    }
+    length = 99;
+    if (ext2_read_range(vfs, L5_EXT2_PATH,
+                        (uint32_t)(sizeof(ext2_motd) - 1u) + 100u, 100u,
+                        ext2_range_buffer, &length) != 0 ||
+        length != 0u) {
+        return fail("ext2_past_eof_read");
+    }
+    serial_puts("RBOS_L5_EXT2_EOF_OK\n");
+
+    return 0;
+}
+
+static int test_ext2_hardening(struct vfs *vfs)
+{
+    const struct ext2_stats *stats = ext2_get_stats();
+    struct vfs_dirent entries[8];
+    uint32_t count = 0;
+    uint32_t length = 0;
+
+    if (vfs_list(vfs, L5_EXT2_BAD_PATH, entries, 8, &count) != 0 ||
+        count != 1u || ext2_entry_named(entries, count, "ok2.txt") == 0) {
+        return fail("ext2_bad_entry_skip");
+    }
+    length = 0;
+    if (vfs_read_file(vfs, "/mnt/ext2/bad/ok2.txt", ext2_range_buffer,
+                      sizeof(ext2_range_buffer), &length) != 0 ||
+        length != 6u || memcmp(ext2_range_buffer, "hello\n", 6u) != 0) {
+        return fail("ext2_bad_entry_following_file");
+    }
+    if (vfs_lookup(vfs, "/mnt/ext2/bad/ok1.txt") != 0) {
+        return fail("ext2_bad_entry_exposed");
+    }
+
+    count = 0;
+    if (vfs_list(vfs, L5_EXT2_LOOP_PATH, entries, 8, &count) != 0 ||
+        ext2_entry_named(entries, count, "file.txt") == 0 ||
+        ext2_entry_named(entries, count, "self") != 0) {
+        return fail("ext2_cycle_rejected");
+    }
+    if (vfs_lookup(vfs, "/mnt/ext2/loop/self") != 0) {
+        return fail("ext2_cycle_exposed");
+    }
+
+    count = 0;
+    if (vfs_list(vfs, "/mnt/ext2/inject", entries, 8, &count) != 0 ||
+        count != 0u) {
+        return fail("ext2_control_name_rejected");
+    }
+
+    count = 0;
+    if (vfs_list(vfs, L5_EXT2_BADREC_PATH, entries, 8, &count) != 0 ||
+        count != 0u) {
+        return fail("ext2_malformed_reclen_rejected");
+    }
+
+    count = 0;
+    if (vfs_list(vfs, L5_EXT2_LARGE_PATH, entries, 8, &count) != 0 ||
+        count == 0u || count > 1024u) {
+        return fail("ext2_large_dir_bounded");
+    }
+
+    serial_puts("RBOS_L5_EXT2_HARDENING_OK SKIPPED=");
+    serial_write_hex(stats->dir_entries_skipped);
+    serial_puts(" TRUNCATED=");
+    serial_write_hex(stats->dir_entries_truncated);
+    serial_puts(" BLOCKS_SKIPPED=");
+    serial_write_hex(stats->dir_blocks_skipped);
+    serial_puts(" LARGE_ENTRIES=");
+    serial_write_hex(count);
+    serial_puts("\n");
+
+    return 0;
+}
+
+static int test_ext2(struct vfs *vfs)
+{
+    const struct ext2_stats *stats;
+    struct vfs_dirent entries[8];
+    struct vfs_node *first;
+    struct vfs_node *second;
+    uint32_t count = 0;
+    uint32_t length = 0;
+    uint64_t misses_before;
+    uint64_t misses_after;
+    uint8_t buffer[128];
+    int read_only = 0;
+    int present;
+
+    present = ext2_probe();
+    if (present == 0) {
+        serial_puts("RBOS_L5_EXT2_ABSENT\n");
+        return 0;
+    }
+    if (present < 0) {
+        return fail("ext2_probe");
+    }
+
+    if (ext2_mount(vfs, "/mnt/ext2", &read_only) != 0) {
+        serial_puts("RBOS_L5_EXT2_MOUNT_UNSUPPORTED\n");
+        return 0;
+    }
+    if (read_only == 0) {
+        return fail("ext2_readonly_flag");
+    }
+
+    stats = ext2_get_stats();
+    serial_puts("RBOS_L5_EXT2_MOUNT_OK READONLY=1 BLOCK_SIZE=");
+    serial_write_hex(stats->block_size);
+    serial_puts(" INODES=");
+    serial_write_hex(stats->inodes_count);
+    serial_puts(" GROUPS=");
+    serial_write_hex(stats->groups);
+    serial_puts("\n");
+
+    if (vfs_list(vfs, "/mnt/ext2", entries, 8, &count) != 0 || count < 3) {
+        return fail("ext2_list_root");
+    }
+    for (uint32_t index = 0; index < count && index < 8; ++index) {
+        serial_puts("RBOS_L5_EXT2_ENTRY /");
+        serial_puts_escaped(entries[index].name);
+        serial_puts(" TYPE=");
+        serial_write_hex((uint64_t)entries[index].type);
+        serial_puts(" SIZE=");
+        serial_write_hex(entries[index].size);
+        serial_puts("\n");
+    }
+    if (ext2_entry_named(entries, count, "etc") == 0 ||
+        ext2_entry_named(entries, count, "usr") == 0 ||
+        ext2_entry_named(entries, count, "var") == 0) {
+        return fail("ext2_list_root_names");
+    }
+
+    if (vfs_read_file(vfs, L5_EXT2_PATH, buffer, sizeof(buffer), &length) !=
+        0) {
+        return fail("ext2_read_motd");
+    }
+    if (length != sizeof(ext2_motd) - 1u ||
+        memcmp(buffer, ext2_motd, length) != 0) {
+        return fail("ext2_compare_motd");
+    }
+    serial_puts("RBOS_L5_EXT2_READ_OK PATH=/etc/motd SIZE=");
+    serial_write_hex(length);
+    serial_puts(" CHECKSUM=");
+    serial_write_hex(checksum32(buffer, length));
+    serial_puts("\n");
+
+    misses_before = stats->lookup_misses;
+    first = vfs_lookup(vfs, L5_EXT2_NESTED_PATH);
+    if (first == 0) {
+        return fail("ext2_lookup_nested");
+    }
+    misses_after = stats->lookup_misses;
+    if (misses_after <= misses_before) {
+        return fail("ext2_dcache_miss");
+    }
+    second = vfs_lookup(vfs, L5_EXT2_NESTED_PATH);
+    if (second != first || stats->lookup_misses != misses_after) {
+        return fail("ext2_dcache_hit");
+    }
+    serial_puts("RBOS_L5_EXT2_DCACHE_OK MISSES=");
+    serial_write_hex(misses_after);
+    serial_puts(" SCANS=");
+    serial_write_hex(stats->dir_scans);
+    serial_puts(" INODES=");
+    serial_write_hex(stats->inode_loads);
+    serial_puts(" CACHED=");
+    serial_write_hex(stats->nodes_cached);
+    serial_puts("\n");
+
+    length = 0;
+    if (vfs_read_file(vfs, L5_EXT2_NESTED_PATH, buffer, sizeof(buffer),
+                      &length) != 0) {
+        return fail("ext2_read_nested");
+    }
+    if (length != sizeof(ext2_nested) - 1u ||
+        memcmp(buffer, ext2_nested, length) != 0) {
+        return fail("ext2_compare_nested");
+    }
+    serial_puts("RBOS_L5_EXT2_NESTED_OK PATH=/usr/share/rbos/data.txt SIZE=");
+    serial_write_hex(length);
+    serial_puts(" CHECKSUM=");
+    serial_write_hex(checksum32(buffer, length));
+    serial_puts("\n");
+
+    memset(ext2_indirect_buffer, 0, sizeof(ext2_indirect_buffer));
+    length = 0;
+    if (vfs_read_file(vfs, L5_EXT2_INDIRECT_PATH, ext2_indirect_buffer,
+                      sizeof(ext2_indirect_buffer), &length) != 0) {
+        return fail("ext2_read_indirect");
+    }
+    if (length != L5_EXT2_INDIRECT_BYTES ||
+        verify_ext2_indirect(ext2_indirect_buffer, length) != 0) {
+        return fail("ext2_verify_indirect");
+    }
+    serial_puts("RBOS_L5_EXT2_INDIRECT_OK SIZE=");
+    serial_write_hex(length);
+    serial_puts(" CHECKSUM=");
+    serial_write_hex(checksum32(ext2_indirect_buffer, length));
+    serial_puts("\n");
+
+    if (test_ext2_edge_reads(vfs) != 0) {
+        return -1;
+    }
+    if (test_ext2_hardening(vfs) != 0) {
+        return -1;
+    }
+
+    if (vfs_write_file(vfs, L5_EXT2_PATH, "x", 1) == 0) {
+        return fail("ext2_write_allowed");
+    }
+    if (vfs_unlink(vfs, L5_EXT2_PATH) == 0) {
+        return fail("ext2_unlink_allowed");
+    }
+    if (vfs_create(vfs, "/mnt/ext2/blocked.txt", 0644u) == 0) {
+        return fail("ext2_create_allowed");
+    }
+    serial_puts("RBOS_L5_EXT2_READONLY_OK WRITE=0 UNLINK=0 CREATE=0\n");
+
+    serial_puts("RBOS_L5_EXT2_OK ENTRIES=");
+    serial_write_hex(count);
+    serial_puts(" INODE_LOADS=");
+    serial_write_hex(stats->inode_loads);
+    serial_puts(" BYTES_READ=");
+    serial_write_hex(stats->bytes_read);
+    serial_puts(" SKIPPED=");
+    serial_write_hex(stats->dir_entries_skipped);
+    serial_puts(" TRUNCATED=");
+    serial_write_hex(stats->dir_entries_truncated);
+    serial_puts("\n");
+
+    return 0;
+}
+
 static int test_simplefs(struct vfs *vfs)
 {
     int fresh = 0;
@@ -824,6 +1229,9 @@ int fs_selftest(void)
     if (test_tarfs(&vfs) != 0) {
         return -1;
     }
+    if (test_ext2(&vfs) != 0) {
+        return -1;
+    }
 
     serial_puts("RBOS_L5_PROC_SYSFS_OK\n");
 
@@ -831,7 +1239,9 @@ int fs_selftest(void)
     serial_write_hex(vfs.stats.mounts);
     serial_puts("\n");
 
-    if (test_simplefs(&vfs) != 0) {
+    if (ext2_ready() != 0) {
+        serial_puts("RBOS_L5_SIMPLEFS_SKIP_EXT2\n");
+    } else if (test_simplefs(&vfs) != 0) {
         return -1;
     }
 

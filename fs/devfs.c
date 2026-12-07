@@ -106,7 +106,9 @@ static const struct vfs_ops devfs_file_ops = {
     devfs_read,
     devfs_write,
     devfs_truncate,
-    devfs_remove
+    devfs_remove,
+    0,
+    0
 };
 
 const struct vfs_ops *devfs_ops(void)

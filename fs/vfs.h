@@ -32,6 +32,8 @@ struct vfs_ops {
                  uint32_t length, uint32_t *out_length);
     int (*truncate)(struct vfs_node *node, uint64_t size);
     int (*remove)(struct vfs_node *node);
+    int (*lookup)(struct vfs_node *directory, const char *name);
+    int (*readdir)(struct vfs_node *directory);
 };
 
 struct vfs_node {

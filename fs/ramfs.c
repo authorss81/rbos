@@ -4,6 +4,8 @@ static const struct vfs_ops ramfs_file_ops = {
     vfs_node_read_data,
     vfs_node_write_data,
     vfs_node_truncate_data,
+    0,
+    0,
     0
 };
 

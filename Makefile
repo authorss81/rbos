@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-mmap-demand-headless test-posix-signals-headless test-futex-wait-queues-headless test-sched-headless test-irq-timer-headless test-smp-apic-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-acpi-power-headless test-virtio-snd-headless test-net-tcpip-headless test-procfs-sysfs-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless test-dyn-linker-headless test-vm-guard-pages-headless test-virtio-rng-entropy-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-mmap-demand-headless test-posix-signals-headless test-futex-wait-queues-headless test-sched-headless test-irq-timer-headless test-smp-apic-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-acpi-power-headless test-virtio-snd-headless test-net-tcpip-headless test-procfs-sysfs-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless test-dyn-linker-headless test-vm-guard-pages-headless test-virtio-rng-entropy-headless test-ext2-readonly-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -78,6 +78,7 @@ KERNEL_OBJS := \
 	build/kernel/fs/sysfs.o \
 	build/kernel/fs/tarfs.o \
 	build/kernel/fs/simplefs.o \
+	build/kernel/fs/ext2.o \
 	build/kernel/fs/fs_selftest.o \
 	build/userland/ulib.o \
 	build/userland/elf.o \
@@ -245,6 +246,7 @@ test-headless: iso
 	bash tests/headless_qemu/check_net_tcpip.sh
 	bash tests/headless_qemu/check_procfs_sysfs.sh
 	bash tests/headless_qemu/check_vfs.sh
+	bash tests/headless_qemu/check_ext2_readonly.sh
 	bash tests/headless_qemu/check_userland.sh
 	bash tests/headless_qemu/check_elf_loader.sh
 	bash tests/headless_qemu/check_dyn_linker.sh
@@ -253,6 +255,9 @@ test-headless: iso
 
 test-vfs-headless: iso
 	bash tests/headless_qemu/check_vfs.sh
+
+test-ext2-readonly-headless: iso
+	bash tests/headless_qemu/check_ext2_readonly.sh
 
 test-userland-headless: iso
 	bash tests/headless_qemu/check_userland.sh

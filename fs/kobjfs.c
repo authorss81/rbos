@@ -145,7 +145,9 @@ static const struct vfs_ops kobjfs_ops = {
     kobjfs_read,
     kobjfs_write,
     kobjfs_truncate,
-    kobjfs_remove
+    kobjfs_remove,
+    0,
+    0
 };
 
 const struct vfs_ops *kobjfs_file_ops(void)

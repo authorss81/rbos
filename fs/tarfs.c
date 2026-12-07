@@ -36,7 +36,9 @@ static const struct vfs_ops tarfs_file_ops = {
     vfs_node_read_data,
     tarfs_write,
     tarfs_truncate,
-    tarfs_remove
+    tarfs_remove,
+    0,
+    0
 };
 
 const struct vfs_ops *tarfs_ops(void)

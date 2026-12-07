@@ -34,6 +34,9 @@ case "$cmd" in
   virtio-rng-entropy)
     make test-virtio-rng-entropy-headless
     ;;
+  ext2-readonly)
+    make test-ext2-readonly-headless
+    ;;
   sim-*)
     name="${cmd#sim-}"
     test_file="sim/tests/sim-${name}_test.rb"

@@ -146,6 +146,8 @@ int virtio_blk_selftest(void)
         __attribute__((aligned(VIRTIO_BLK_SECTOR_SIZE)));
     static uint8_t read_buffer[VIRTIO_BLK_SECTOR_SIZE]
         __attribute__((aligned(VIRTIO_BLK_SECTOR_SIZE)));
+    static uint8_t original_buffer[VIRTIO_BLK_SECTOR_SIZE]
+        __attribute__((aligned(VIRTIO_BLK_SECTOR_SIZE)));
     uint64_t sector;
     uint32_t expected;
     uint32_t actual;
@@ -161,6 +163,12 @@ int virtio_blk_selftest(void)
     for (uint32_t index = 0; index < block.sector_size; ++index) {
         write_buffer[index] = (uint8_t)((index * 37u + 11u) & 0xFFu);
         read_buffer[index] = 0;
+    }
+
+    result = virtio_blk_read(sector, original_buffer, 1);
+    if (result < 0) {
+        serial_puts("RBOS_L4_VIRTIO_BLK_FAIL read_original\n");
+        return -1;
     }
 
     result = virtio_blk_write(sector, write_buffer, 1);
@@ -185,6 +193,19 @@ int virtio_blk_selftest(void)
         serial_puts(" actual=");
         serial_write_hex(actual);
         serial_puts("\n");
+        return -1;
+    }
+
+    result = virtio_blk_write(sector, original_buffer, 1);
+    if (result < 0) {
+        serial_puts("RBOS_L4_VIRTIO_BLK_FAIL restore\n");
+        return -1;
+    }
+    memset(read_buffer, 0, block.sector_size);
+    result = virtio_blk_read(sector, read_buffer, 1);
+    if (result < 0 ||
+        memcmp(original_buffer, read_buffer, block.sector_size) != 0) {
+        serial_puts("RBOS_L4_VIRTIO_BLK_FAIL restore_verify\n");
         return -1;
     }
 

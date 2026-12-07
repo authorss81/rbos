@@ -300,7 +300,17 @@ struct vfs_node *vfs_node_lookup(struct vfs_node *root, const char *path)
         memcpy(segment, normalized + start, length);
         segment[length] = '\0';
 
-        current = vfs_node_find_child(current, segment);
+        {
+            struct vfs_node *directory = current;
+
+            current = vfs_node_find_child(directory, segment);
+            if (current == 0 && directory->ops != 0 &&
+                directory->ops->lookup != 0) {
+                if (directory->ops->lookup(directory, segment) == 0) {
+                    current = vfs_node_find_child(directory, segment);
+                }
+            }
+        }
         if (current == 0) {
             return 0;
         }
@@ -840,6 +850,11 @@ int vfs_list(struct vfs *vfs, const char *path, struct vfs_dirent *entries,
     node = vfs_lookup(vfs, path);
     if (node == 0 || node->type != VFS_NODE_DIR) {
         return -1;
+    }
+    if (node->ops != 0 && node->ops->readdir != 0) {
+        if (node->ops->readdir(node) != 0) {
+            return -1;
+        }
     }
 
     cursor = node->first_child;

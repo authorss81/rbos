@@ -474,7 +474,9 @@ static const struct vfs_ops simplefs_file_ops = {
     simplefs_read,
     simplefs_write,
     simplefs_truncate,
-    simplefs_remove
+    simplefs_remove,
+    0,
+    0
 };
 
 const struct vfs_ops *simplefs_ops(void)
