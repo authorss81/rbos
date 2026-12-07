@@ -3,6 +3,9 @@
 
 #include "vfs.h"
 
+#define EXT2_MAX_DIR_BYTES (16u * 1024u * 1024u)
+#define EXT2_MAX_DIR_ENTRIES 1024u
+
 struct ext2_stats {
     uint32_t block_size;
     uint32_t inodes_count;
@@ -15,6 +18,9 @@ struct ext2_stats {
     uint64_t dir_entries_skipped;
     uint64_t dir_entries_truncated;
     uint64_t dir_blocks_skipped;
+    uint64_t dir_incomplete_scans;
+    uint64_t special_entries_skipped;
+    uint64_t bad_block_reads;
 };
 
 int ext2_probe(void);

@@ -3,17 +3,16 @@
 #include "block.h"
 #include "heap.h"
 #include "memutil.h"
+#include "smp.h"
 
 #define EXT2_MAGIC 0xEF53u
 #define EXT2_MAX_BLOCK_SIZE 4096u
-#define EXT2_MAX_GROUPS 1024u
-#define EXT2_MAX_DIR_BYTES (16u * 1024u * 1024u)
-#define EXT2_MAX_DIR_ENTRIES 1024u
+#define EXT2_MAX_GDT_BYTES (4u * 1024u * 1024u)
+#define EXT2_MAX_GROUPS (EXT2_MAX_GDT_BYTES / 32u)
 #define EXT2_HEAP_RESERVE (64u * 1024u)
 #define EXT2_SECTOR_SIZE 512u
 
-#define EXT2_INCOMPAT_UNSUPPORTED                                              \
-    (0x0001u | 0x0008u | 0x0010u | 0x0040u | 0x0080u | 0x0100u)
+#define EXT2_INCOMPAT_SUPPORTED (0x0002u | 0x0200u)
 #define EXT2_RO_COMPAT_LARGE_FILE 0x0002u
 
 #define EXT2_S_IFMT 0xF000u
@@ -122,7 +121,8 @@ struct ext2_state {
 };
 
 static struct ext2_state ext2;
-static struct ext2_group_desc ext2_groups[EXT2_MAX_GROUPS];
+static struct ext2_group_desc *ext2_groups;
+static uint32_t ext2_groups_capacity;
 static struct vfs_node ext2_root_node;
 static struct ext2_node_info ext2_root_info;
 static uint8_t ext2_io_buf[EXT2_MAX_BLOCK_SIZE]
@@ -130,6 +130,7 @@ static uint8_t ext2_io_buf[EXT2_MAX_BLOCK_SIZE]
 static uint8_t ext2_inode_buf[EXT2_MAX_BLOCK_SIZE]
     __attribute__((aligned(EXT2_MAX_BLOCK_SIZE)));
 static uint32_t ext2_ind_ptrs[3][EXT2_MAX_BLOCK_SIZE / 4];
+static struct smp_spinlock ext2_lock;
 
 static uint32_t read_le32(const uint8_t *data)
 {
@@ -165,6 +166,8 @@ static int ext2_read_superblock(struct ext2_superblock *super)
 static int ext2_load_superblock(void)
 {
     struct ext2_superblock super;
+    uint32_t block_size;
+    uint32_t inode_size;
     uint64_t groups;
 
     if (ext2_read_superblock(&super) != 0) {
@@ -180,26 +183,23 @@ static int ext2_load_superblock(void)
     if (super.log_block_size > 2) {
         return -1;
     }
-    if ((super.feature_incompat & EXT2_INCOMPAT_UNSUPPORTED) != 0) {
-        return -1;
-    }
-    if (super.first_data_block >= super.blocks_count) {
+    if ((super.feature_incompat & ~EXT2_INCOMPAT_SUPPORTED) != 0) {
         return -1;
     }
 
-    ext2.block_size = 1024u << super.log_block_size;
-    ext2.sectors_per_block = ext2.block_size / EXT2_SECTOR_SIZE;
-    ext2.blocks_count = super.blocks_count;
-    ext2.inodes_count = super.inodes_count;
-    ext2.blocks_per_group = super.blocks_per_group;
-    ext2.inodes_per_group = super.inodes_per_group;
-    ext2.first_data_block = super.first_data_block;
-    ext2.inode_size = super.rev_level == 0 ? 128u : super.inode_size;
-    ext2.large_file =
-        (super.feature_ro_compat & EXT2_RO_COMPAT_LARGE_FILE) != 0;
+    block_size = 1024u << super.log_block_size;
+    if (super.first_data_block != (block_size == 1024u ? 1u : 0u) ||
+        super.blocks_count <= super.first_data_block) {
+        return -1;
+    }
+    if (super.blocks_per_group > block_size * 8u ||
+        super.inodes_per_group > block_size * 8u) {
+        return -1;
+    }
 
-    if (ext2.inode_size < 128u || ext2.inode_size > ext2.block_size ||
-        (ext2.block_size % ext2.inode_size) != 0) {
+    inode_size = super.rev_level == 0 ? 128u : super.inode_size;
+    if (inode_size < 128u || inode_size > block_size ||
+        (block_size % inode_size) != 0) {
         return -1;
     }
 
@@ -208,6 +208,25 @@ static int ext2_load_superblock(void)
     if (groups == 0 || groups > EXT2_MAX_GROUPS) {
         return -1;
     }
+    if ((uint64_t)super.inodes_count >
+        groups * (uint64_t)super.inodes_per_group) {
+        return -1;
+    }
+    if ((uint64_t)super.blocks_count * (block_size / EXT2_SECTOR_SIZE) >
+        block_capacity()) {
+        return -1;
+    }
+
+    ext2.block_size = block_size;
+    ext2.sectors_per_block = block_size / EXT2_SECTOR_SIZE;
+    ext2.blocks_count = super.blocks_count;
+    ext2.inodes_count = super.inodes_count;
+    ext2.blocks_per_group = super.blocks_per_group;
+    ext2.inodes_per_group = super.inodes_per_group;
+    ext2.first_data_block = super.first_data_block;
+    ext2.inode_size = inode_size;
+    ext2.large_file =
+        (super.feature_ro_compat & EXT2_RO_COMPAT_LARGE_FILE) != 0;
     ext2.group_count = (uint32_t)groups;
 
     return 0;
@@ -216,11 +235,26 @@ static int ext2_load_superblock(void)
 static int ext2_load_group_descriptors(void)
 {
     uint32_t table_block = ext2.first_data_block + 1u;
-    uint32_t table_bytes = ext2.group_count * sizeof(struct ext2_group_desc);
+    size_t table_bytes = (size_t)ext2.group_count * sizeof(*ext2_groups);
     uint32_t copied = 0;
+    uint64_t inode_table_blocks;
+
+    if (table_bytes == 0 || table_bytes > EXT2_MAX_GDT_BYTES) {
+        return -1;
+    }
+    if (ext2_groups == 0 || ext2_groups_capacity < ext2.group_count) {
+        if (heap_free_space() < EXT2_HEAP_RESERVE + table_bytes) {
+            return -1;
+        }
+        ext2_groups = (struct ext2_group_desc *)kzalloc(table_bytes);
+        if (ext2_groups == 0) {
+            return -1;
+        }
+        ext2_groups_capacity = ext2.group_count;
+    }
 
     while (copied < table_bytes) {
-        uint32_t chunk = table_bytes - copied;
+        uint32_t chunk = (uint32_t)(table_bytes - copied);
 
         if (chunk > ext2.block_size) {
             chunk = ext2.block_size;
@@ -233,6 +267,24 @@ static int ext2_load_group_descriptors(void)
         ++table_block;
     }
 
+    inode_table_blocks =
+        ((uint64_t)ext2.inodes_per_group * ext2.inode_size +
+         ext2.block_size - 1u) /
+        ext2.block_size;
+    for (uint32_t group = 0; group < ext2.group_count; ++group) {
+        struct ext2_group_desc *descriptor = &ext2_groups[group];
+
+        if (descriptor->block_bitmap == 0 ||
+            descriptor->block_bitmap >= ext2.blocks_count ||
+            descriptor->inode_bitmap == 0 ||
+            descriptor->inode_bitmap >= ext2.blocks_count ||
+            descriptor->inode_table == 0 ||
+            (uint64_t)descriptor->inode_table + inode_table_blocks >
+                ext2.blocks_count) {
+            return -1;
+        }
+    }
+
     return 0;
 }
 
@@ -243,9 +295,10 @@ static int ext2_read_inode(uint32_t inode_no, struct ext2_inode *inode)
     uint32_t table_block;
     uint64_t byte_offset;
     uint32_t block_offset;
-    uint32_t block;
+    uint64_t block64;
 
-    if (inode_no == 0 || inode_no > ext2.inodes_count) {
+    if (inode_no == 0 || inode_no > ext2.inodes_count ||
+        ext2_groups == 0) {
         return -1;
     }
 
@@ -261,8 +314,11 @@ static int ext2_read_inode(uint32_t inode_no, struct ext2_inode *inode)
     if (block_offset + sizeof(*inode) > ext2.block_size) {
         return -1;
     }
-    block = table_block + (uint32_t)(byte_offset / ext2.block_size);
-    if (ext2_read_block(block, ext2_inode_buf) != 0) {
+    block64 = (uint64_t)table_block + byte_offset / ext2.block_size;
+    if (block64 >= ext2.blocks_count) {
+        return -1;
+    }
+    if (ext2_read_block((uint32_t)block64, ext2_inode_buf) != 0) {
         return -1;
     }
 
@@ -450,7 +506,11 @@ static int ext2_add_child(struct vfs_node *parent, uint32_t inode_no,
     struct vfs_node *node;
     char child_name[VFS_NAME_MAX];
     enum vfs_node_type type;
+    uint32_t format;
 
+    if (parent == 0 || parent->type != VFS_NODE_DIR) {
+        return -1;
+    }
     if (name_len == 0 || name_len >= VFS_NAME_MAX ||
         ext2_name_is_valid(name, name_len) == 0) {
         ++ext2.stats.dir_entries_skipped;
@@ -458,6 +518,13 @@ static int ext2_add_child(struct vfs_node *parent, uint32_t inode_no,
     }
     if (ext2_read_inode(inode_no, &inode) != 0) {
         ++ext2.stats.dir_entries_skipped;
+        return 0;
+    }
+
+    format = inode.mode & EXT2_S_IFMT;
+    if (format != EXT2_S_IFDIR && format != EXT2_S_IFREG &&
+        format != EXT2_S_IFCHR && format != EXT2_S_IFBLK) {
+        ++ext2.stats.special_entries_skipped;
         return 0;
     }
 
@@ -530,6 +597,7 @@ static int ext2_load_directory(struct vfs_node *directory)
     uint32_t block_size = ext2.block_size;
     uint32_t child_count = 0;
     int stop = 0;
+    int complete = 1;
 
     if (info == 0) {
         return -1;
@@ -568,12 +636,15 @@ static int ext2_load_directory(struct vfs_node *directory)
 
         if (ext2_bmap(&inode, block_index, &physical) != 0) {
             ++ext2.stats.dir_blocks_skipped;
+            complete = 0;
             continue;
         }
         if (physical == 0) {
             memset(ext2_io_buf, 0, block_size);
-        } else if (ext2_read_block(physical, ext2_io_buf) != 0) {
+        } else if (physical >= ext2.blocks_count ||
+                   ext2_read_block(physical, ext2_io_buf) != 0) {
             ++ext2.stats.dir_blocks_skipped;
+            complete = 0;
             continue;
         }
 
@@ -591,6 +662,7 @@ static int ext2_load_directory(struct vfs_node *directory)
             if (rec_len < sizeof(struct ext2_dir_header) ||
                 (rec_len & 3u) != 0 || offset + rec_len > valid) {
                 ++ext2.stats.dir_entries_skipped;
+                complete = 0;
                 break;
             }
             if (inode_no != 0 && name_len != 0) {
@@ -608,6 +680,7 @@ static int ext2_load_directory(struct vfs_node *directory)
 
                     if (child_count >= EXT2_MAX_DIR_ENTRIES) {
                         ++ext2.stats.dir_entries_truncated;
+                        complete = 0;
                         stop = 1;
                         break;
                     }
@@ -617,6 +690,7 @@ static int ext2_load_directory(struct vfs_node *directory)
                         ++child_count;
                     } else if (added < 0) {
                         ++ext2.stats.dir_entries_truncated;
+                        complete = 0;
                         stop = 1;
                         break;
                     }
@@ -631,13 +705,17 @@ static int ext2_load_directory(struct vfs_node *directory)
         }
     }
 
-    info->dir_loaded = 1;
+    if (complete != 0) {
+        info->dir_loaded = 1;
+    } else {
+        ++ext2.stats.dir_incomplete_scans;
+    }
     ++ext2.stats.dir_scans;
 
     return 0;
 }
 
-static int ext2_lookup(struct vfs_node *directory, const char *name)
+static int ext2_lookup_locked(struct vfs_node *directory, const char *name)
 {
     if (name == 0) {
         return -1;
@@ -652,13 +730,13 @@ static int ext2_lookup(struct vfs_node *directory, const char *name)
     return vfs_node_find_child(directory, name) != 0 ? 0 : -1;
 }
 
-static int ext2_readdir(struct vfs_node *directory)
+static int ext2_readdir_locked(struct vfs_node *directory)
 {
     return ext2_load_directory(directory);
 }
 
-static int ext2_read(struct vfs_node *node, uint64_t offset, void *buffer,
-                     uint32_t length, uint32_t *out_length)
+static int ext2_read_locked(struct vfs_node *node, uint64_t offset, void *buffer,
+                            uint32_t length, uint32_t *out_length)
 {
     struct ext2_node_info *info;
     struct ext2_inode inode;
@@ -702,9 +780,12 @@ static int ext2_read(struct vfs_node *node, uint64_t offset, void *buffer,
             chunk = remaining;
         }
         if (ext2_bmap(&inode, file_block, &physical) != 0) {
-            return -1;
-        }
-        if (physical == 0) {
+            ++ext2.stats.bad_block_reads;
+            memset(destination, 0, chunk);
+        } else if (physical == 0) {
+            memset(destination, 0, chunk);
+        } else if (physical >= ext2.blocks_count) {
+            ++ext2.stats.bad_block_reads;
             memset(destination, 0, chunk);
         } else {
             if (ext2_read_block(physical, ext2_io_buf) != 0) {
@@ -752,6 +833,37 @@ static int ext2_remove(struct vfs_node *node)
     return -1;
 }
 
+static int ext2_read(struct vfs_node *node, uint64_t offset, void *buffer,
+                     uint32_t length, uint32_t *out_length)
+{
+    uint64_t flags = smp_spin_lock_irqsave(&ext2_lock);
+    int result = ext2_read_locked(node, offset, buffer, length, out_length);
+
+    smp_spin_unlock_irqrestore(&ext2_lock, flags);
+
+    return result;
+}
+
+static int ext2_lookup(struct vfs_node *directory, const char *name)
+{
+    uint64_t flags = smp_spin_lock_irqsave(&ext2_lock);
+    int result = ext2_lookup_locked(directory, name);
+
+    smp_spin_unlock_irqrestore(&ext2_lock, flags);
+
+    return result;
+}
+
+static int ext2_readdir(struct vfs_node *directory)
+{
+    uint64_t flags = smp_spin_lock_irqsave(&ext2_lock);
+    int result = ext2_readdir_locked(directory);
+
+    smp_spin_unlock_irqrestore(&ext2_lock, flags);
+
+    return result;
+}
+
 static const struct vfs_ops ext2_file_ops = {
     ext2_read,
     ext2_write,
@@ -778,13 +890,17 @@ int ext2_ready(void)
 
 int ext2_probe(void)
 {
+    uint64_t flags;
     int status;
 
     if (block_ready() == 0) {
         return 0;
     }
 
+    flags = smp_spin_lock_irqsave(&ext2_lock);
     status = ext2_load_superblock();
+    smp_spin_unlock_irqrestore(&ext2_lock, flags);
+
     if (status == 0) {
         return 1;
     }
@@ -792,14 +908,15 @@ int ext2_probe(void)
     return 0;
 }
 
-int ext2_mount(struct vfs *vfs, const char *mountpoint, int *out_readonly)
+static int ext2_mount_locked(struct vfs *vfs, const char *mountpoint,
+                             int *out_readonly)
 {
     struct ext2_node_info *info;
     struct ext2_inode root_inode;
     struct vfs_node *root;
     int status;
 
-    if (vfs == 0 || mountpoint == 0) {
+    if (vfs == 0 || mountpoint == 0 || ext2.ready != 0) {
         return -1;
     }
 
@@ -855,4 +972,14 @@ int ext2_mount(struct vfs *vfs, const char *mountpoint, int *out_readonly)
     }
 
     return 0;
+}
+
+int ext2_mount(struct vfs *vfs, const char *mountpoint, int *out_readonly)
+{
+    uint64_t flags = smp_spin_lock_irqsave(&ext2_lock);
+    int result = ext2_mount_locked(vfs, mountpoint, out_readonly);
+
+    smp_spin_unlock_irqrestore(&ext2_lock, flags);
+
+    return result;
 }

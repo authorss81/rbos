@@ -31,7 +31,10 @@ INDIRECT="$WORK/indirect.bin"
 DOUBLE="$WORK/double.bin"
 HOLE="$WORK/hole.bin"
 TRIPLE="$WORK/triple.bin"
+BADBLOCK="$WORK/badblock.bin"
+EMPTY="$WORK/empty.txt"
 SEED="$WORK/seed.txt"
+UNICODE="caf"$'\303\251'".txt"
 
 debugfs_run() {
     local description="$1"
@@ -52,14 +55,13 @@ debugfs_run() {
 }
 
 truncate -s 80M "$IMG"
-mke2fs -q -t ext2 -F -b 1024 -I 128 \
-    -O ^dir_index,^resize_inode,^64bit,^metadata_csum,^extent,^flex_bg,^uninit_bg \
-    "$IMG" >/dev/null 2>&1
+mke2fs -q -t ext2 -F -b 1024 -I 128 "$IMG" >/dev/null 2>&1
 
 printf 'Redblue Sovereign OS Ext2 read-only mount\n' >"$MOTD"
 printf 'nested ext2 dcache payload\n' >"$NESTED"
 printf 'hello\n' >"$SEED"
-python3 - "$INDIRECT" "$DOUBLE" "$HOLE" <<'PY'
+: >"$EMPTY"
+python3 - "$INDIRECT" "$DOUBLE" "$HOLE" "$BADBLOCK" <<'PY'
 import sys
 
 def pattern(count):
@@ -68,13 +70,14 @@ def pattern(count):
 
 for path, size in ((sys.argv[1], 32 * 1024),
                    (sys.argv[2], 300 * 1024),
-                   (sys.argv[3], 4 * 1024)):
+                   (sys.argv[3], 4 * 1024),
+                   (sys.argv[4], 2 * 1024)):
     with open(path, 'wb') as output:
         output.write(pattern(size))
 PY
 
 for directory in /etc /usr /usr/share /usr/share/rbos /var /var/lib \
-    /var/lib/rbos /bad /badrec /loop /inject /large; do
+    /var/lib/rbos /bad /badrec /loop /inject /large /skipdir; do
     debugfs_run "mkdir $directory" -R "mkdir $directory"
 done
 debugfs_run "write /etc/motd" -R "write $MOTD /etc/motd"
@@ -84,6 +87,7 @@ debugfs_run "write indirect file" \
 debugfs_run "write double-indirect file" \
     -R "write $DOUBLE /var/lib/rbos/double.bin"
 debugfs_run "write hole file" -R "write $HOLE /var/lib/rbos/hole.bin"
+debugfs_run "write bad-block file" -R "write $BADBLOCK /badblock.bin"
 debugfs_run "write triple-indirect file" \
     -R "write $SEED /var/lib/rbos/triple.bin"
 debugfs_run "write bad ok1" -R "write $SEED /bad/ok1.txt"
@@ -92,6 +96,10 @@ debugfs_run "write badrec file" -R "write $SEED /badrec/ok.txt"
 debugfs_run "write loop file" -R "write $SEED /loop/file.txt"
 debugfs_run "write loop alias" -R "write $SEED /loop/self"
 debugfs_run "write injected name" -R "write $SEED /inject/evil"
+debugfs_run "write empty file" -R "write $EMPTY /etc/empty"
+debugfs_run "write unicode file" -R "write $MOTD /etc/$UNICODE"
+debugfs_run "create symlink" -R "symlink /link /etc/motd"
+debugfs_run "create fifo" -R "mknod fifo p"
 
 {
     for index in $(seq 0 2999); do
@@ -99,6 +107,13 @@ debugfs_run "write injected name" -R "write $SEED /inject/evil"
     done
 } >"$WORK/large.debugfs"
 debugfs_run "populate large directory" -f "$WORK/large.debugfs"
+
+{
+    for index in $(seq 0 199); do
+        printf 'write %s /skipdir/file%04d\n' "$SEED" "$index"
+    done
+} >"$WORK/skipdir.debugfs"
+debugfs_run "populate skip directory" -f "$WORK/skipdir.debugfs"
 
 debugfs_run "punch hole block" -R "punch /var/lib/rbos/hole.bin 1 1"
 
@@ -221,6 +236,16 @@ with open(path, 'r+b') as image:
     image.seek(physical * block_size)
     image.write(block)
 
+    badblock_inode_no = resolve('/badblock.bin')
+    badblock = read_inode(badblock_inode_no)
+    struct.pack_into('<I', badblock, 40 + 1 * 4, blocks_count)
+    write_inode(badblock_inode_no, badblock)
+
+    skip_inode_no = resolve('/skipdir')
+    skip = read_inode(skip_inode_no)
+    struct.pack_into('<I', skip, 40 + 1 * 4, blocks_count)
+    write_inode(skip_inode_no, skip)
+
     triple_inode_no = resolve('/var/lib/rbos/triple.bin')
     triple = read_inode(triple_inode_no)
     struct.pack_into('<I', triple, 4, 67399680)
@@ -303,7 +328,13 @@ require_regex 'RBOS_L5_EXT2_DOUBLE_INDIRECT_OK SIZE=4b000' 'Ext2 double-indirect
 require_regex 'RBOS_L5_EXT2_TRIPLE_INDIRECT_OK BLOCK=1010c' 'Ext2 triple-indirect read failed'
 require_regex 'RBOS_L5_EXT2_HOLE_OK SIZE=1000' 'Ext2 sparse-hole read failed'
 require_marker 'RBOS_L5_EXT2_EOF_OK' 'Ext2 EOF/read-past-EOF handling failed'
-require_regex 'RBOS_L5_EXT2_HARDENING_OK SKIPPED=[1-9a-f].*TRUNCATED=[1-9a-f].*BLOCKS_SKIPPED=[0-9a-f].*LARGE_ENTRIES=[1-9a-f].*' 'Ext2 malformed-directory/cycle/large-directory hardening failed'
+require_regex 'RBOS_L5_EXT2_LARGE_CAP ENTRIES=400' 'Ext2 large-directory entry cap was not enforced exactly'
+require_regex 'RBOS_L5_EXT2_SKIP_RETRY BLOCKS=[2-9a-f][0-9a-f]* INCOMPLETE=[1-9a-f][0-9a-f]*' 'Ext2 failed-directory-block skip was not retried'
+require_marker 'RBOS_L5_EXT2_SPECIAL_SKIPPED SYMLINK=0 FIFO=0' 'Ext2 exposed an unsupported symlink/FIFO entry'
+require_marker 'RBOS_L5_EXT2_EMPTY_OK' 'Ext2 zero-length file read failed'
+require_marker 'RBOS_L5_EXT2_UNICODE_OK' 'Ext2 non-ASCII file name handling failed'
+require_marker 'RBOS_L5_EXT2_BADBLOCK_HOLE_OK' 'Ext2 invalid block pointer was not treated as a hole'
+require_regex 'RBOS_L5_EXT2_HARDENING_OK SKIPPED=[1-9a-f].*TRUNCATED=[1-9a-f].*BLOCKS_SKIPPED=[1-9a-f].*LARGE_ENTRIES=400.*SPECIAL=[1-9a-f].*INCOMPLETE=[1-9a-f].*' 'Ext2 malformed-directory/cycle/large-directory hardening failed'
 require_marker 'RBOS_L5_EXT2_READONLY_OK WRITE=0 UNLINK=0 CREATE=0' 'Ext2 mount accepted a mutating VFS operation'
 require_regex 'RBOS_L5_EXT2_OK.*INODE_LOADS=[1-9a-f].*BYTES_READ=[1-9a-f].*SKIPPED=[1-9a-f].*TRUNCATED=[1-9a-f].*' 'Ext2 summary marker is missing inode/read/hardening counters'
 require_marker 'RBOS_L5_SIMPLEFS_SKIP_EXT2' 'SimpleFS was not skipped after mounting Ext2'
@@ -446,4 +477,84 @@ if grep -qF -- 'RBOS_L5_SELFTEST_FAIL' "$WORK/qemu-bad-gdt.log"; then
     exit 1
 fi
 
-echo "[PASS] ext2-readonly: Ext2 superblock, group descriptors, inode and dirent parsing, malformed-entry/cycle/name sanitization, direct/single/double/triple indirect reads, sparse holes, offset/EOF handling, VFS dcache lookup, heap-bounded large directories and read-only enforcement verified in headless QEMU"
+run_ext2_case() {
+    local img="$1"
+    local name="$2"
+    local expected="$3"
+    local log="$WORK/qemu-$name.log"
+
+    set +e
+    timeout 60 qemu-system-x86_64 -cdrom rbos.iso -serial stdio \
+        -display none -no-reboot \
+        -drive file="$img",if=none,id=rbdneg,format=raw \
+        -device virtio-blk-pci,drive=rbdneg >"$log" 2>&1
+    local rc=$?
+    set -e
+    if [ "$rc" -ne 0 ]; then
+        echo "[FAIL] QEMU $name run exited with status $rc" >&2
+        cat "$log" >&2
+        exit 1
+    fi
+    if ! grep -qF -- "$expected" "$log"; then
+        echo "[FAIL] $name did not produce $expected" >&2
+        cat "$log" >&2
+        exit 1
+    fi
+    if ! grep -qF -- 'RBOS_L5_BOOT_OK' "$log"; then
+        echo "[FAIL] boot did not continue after $name" >&2
+        cat "$log" >&2
+        exit 1
+    fi
+    if grep -qF -- 'RBOS_L5_SELFTEST_FAIL' "$log"; then
+        echo "[FAIL] $name aborted the Layer 5 self-test" >&2
+        cat "$log" >&2
+        exit 1
+    fi
+}
+
+run_superblock_case() {
+    local name="$1"
+    local offset="$2"
+    local value="$3"
+    local img="$WORK/neg-$name.img"
+
+    ext4_small "$img"
+    python3 - "$img" "$offset" "$value" <<'PY'
+import struct
+import sys
+
+with open(sys.argv[1], 'r+b') as image:
+    image.seek(1024 + int(sys.argv[2], 0))
+    image.write(struct.pack('<I', int(sys.argv[3], 0)))
+PY
+    run_ext2_case "$img" "$name" 'RBOS_L5_EXT2_ABSENT'
+}
+
+run_superblock_case unsupported_recover 96 0x0004
+run_superblock_case unsupported_inline_data 96 0x8000
+run_superblock_case unsupported_largedir 96 0x4000
+run_superblock_case huge_inodes_per_group 40 0x10000
+run_superblock_case huge_blocks_per_group 32 0x10000
+run_superblock_case bad_first_data_block 20 0
+run_superblock_case impossible_inodes_count 0 0xFFFFFF00
+
+INODE_OVERFLOW_IMG="$WORK/neg-inode-table-overflow.img"
+ext4_small "$INODE_OVERFLOW_IMG"
+python3 - "$INODE_OVERFLOW_IMG" <<'PY'
+import struct
+import sys
+
+with open(sys.argv[1], 'r+b') as image:
+    image.seek(1024)
+    superblock = image.read(1024)
+    blocks_count = struct.unpack_from('<I', superblock, 4)[0]
+    first_data_block = struct.unpack_from('<I', superblock, 20)[0]
+    log_block_size = struct.unpack_from('<I', superblock, 24)[0]
+    block_size = 1024 << log_block_size
+    image.seek((first_data_block + 1) * block_size + 8)
+    image.write(struct.pack('<I', blocks_count))
+PY
+run_ext2_case "$INODE_OVERFLOW_IMG" inode_table_overflow \
+    'RBOS_L5_EXT2_MOUNT_UNSUPPORTED'
+
+echo "[PASS] ext2-readonly: Ext2 superblock, feature allowlist, group descriptors, inode and dirent parsing, malformed-entry/cycle/name sanitization, direct/single/double/triple indirect reads, sparse holes, invalid-block holes, empty/unicode entries, unsupported special files, offset/EOF handling, VFS dcache lookup, heap-bounded large directories, retryable partial directory scans and read-only enforcement verified in headless QEMU"

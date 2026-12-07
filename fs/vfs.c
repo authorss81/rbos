@@ -776,18 +776,35 @@ int vfs_create(struct vfs *vfs, const char *path, uint32_t mode)
 int vfs_write_file(struct vfs *vfs, const char *path, const void *data,
                    uint32_t length)
 {
+    char normalized[VFS_PATH_MAX];
     struct vfs_node *node;
+    struct vfs_node *mount_root;
+    const char *relative;
+    const struct vfs_ops *mount_ops;
+    const struct vfs_mount *mount;
     uint32_t written = 0;
 
-    node = vfs_lookup(vfs, path);
+    if (vfs == 0 || vfs_normalize_path(path, normalized) != 0) {
+        return -1;
+    }
+
+    node = vfs_lookup(vfs, normalized);
     if (node == 0) {
-        if (vfs_create(vfs, path, 0644u) != 0) {
+        if (vfs_create(vfs, normalized, 0644u) != 0) {
             return -1;
         }
-        node = vfs_lookup(vfs, path);
+        node = vfs_lookup(vfs, normalized);
     }
     if (node == 0 || node->type == VFS_NODE_DIR) {
         return -1;
+    }
+
+    if (node->type != VFS_NODE_DEV) {
+        mount = resolve_mount(vfs, normalized, &mount_root, &relative,
+                              &mount_ops);
+        if (mount != 0 && mount->writable == 0) {
+            return -1;
+        }
     }
 
     if (node->ops == 0 || node->ops->write == 0) {
@@ -966,6 +983,10 @@ int vfs_open(struct vfs *vfs, const char *path, uint32_t flags, int *out_fd)
 {
     char normalized[VFS_PATH_MAX];
     struct vfs_node *node;
+    struct vfs_node *mount_root;
+    const char *relative;
+    const struct vfs_ops *mount_ops;
+    const struct vfs_mount *mount;
     int slot = -1;
 
     if (vfs == 0 || out_fd == 0) {
@@ -990,6 +1011,14 @@ int vfs_open(struct vfs *vfs, const char *path, uint32_t flags, int *out_fd)
     }
     if (node == 0 || node->type == VFS_NODE_DIR) {
         return -1;
+    }
+
+    if (flags != VFS_O_READ && node->type != VFS_NODE_DEV) {
+        mount = resolve_mount(vfs, normalized, &mount_root, &relative,
+                              &mount_ops);
+        if (mount != 0 && mount->writable == 0) {
+            return -1;
+        }
     }
 
     for (uint32_t index = 0; index < VFS_MAX_FDS; ++index) {
@@ -1061,6 +1090,10 @@ int vfs_write_fd(struct vfs *vfs, int fd, const void *buffer, uint32_t length,
                  uint32_t *out_length)
 {
     struct vfs_node *node;
+    struct vfs_node *mount_root;
+    const char *relative;
+    const struct vfs_ops *mount_ops;
+    const struct vfs_mount *mount;
     uint32_t written = 0;
 
     if (vfs == 0 || out_length == 0 || fd < 0 || fd >= VFS_MAX_FDS) {
@@ -1074,6 +1107,14 @@ int vfs_write_fd(struct vfs *vfs, int fd, const void *buffer, uint32_t length,
     node = vfs_lookup(vfs, vfs->fds[fd].path);
     if (node == 0 || node->ops == 0 || node->ops->write == 0) {
         return -1;
+    }
+
+    if (node->type != VFS_NODE_DEV) {
+        mount = resolve_mount(vfs, vfs->fds[fd].path, &mount_root, &relative,
+                              &mount_ops);
+        if (mount != 0 && mount->writable == 0) {
+            return -1;
+        }
     }
 
     if (vfs->fds[fd].flags == VFS_O_APPEND) {
