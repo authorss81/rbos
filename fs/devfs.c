@@ -1,10 +1,12 @@
 #include "devfs.h"
 
+#include "entropy.h"
 #include "serial.h"
 
 enum devfs_kind {
     DEVFS_UART = 1,
-    DEVFS_NULL = 2
+    DEVFS_NULL = 2,
+    DEVFS_RANDOM = 3
 };
 
 struct devfs_device {
@@ -14,6 +16,8 @@ struct devfs_device {
 
 static const struct devfs_device devfs_uart = { DEVFS_UART, "uart" };
 static const struct devfs_device devfs_null = { DEVFS_NULL, "null" };
+static const struct devfs_device devfs_random = { DEVFS_RANDOM, "random" };
+static const struct devfs_device devfs_urandom = { DEVFS_RANDOM, "urandom" };
 
 static int devfs_read(struct vfs_node *node, uint64_t offset, void *buffer,
                       uint32_t length, uint32_t *out_length)
@@ -41,6 +45,13 @@ static int devfs_read(struct vfs_node *node, uint64_t offset, void *buffer,
             }
             bytes[read++] = (char)value;
         }
+    } else if (device != 0 && device->kind == DEVFS_RANDOM) {
+        int random_length = entropy_getrandom(bytes, length);
+
+        if (random_length < 0 || (uint32_t)random_length != length) {
+            return -1;
+        }
+        read = (uint32_t)random_length;
     }
 
     *out_length = read;
@@ -119,6 +130,8 @@ struct vfs_node *devfs_create(void)
     struct vfs_node *root = vfs_node_create("/", VFS_NODE_DIR, 0755u);
     struct vfs_node *uart;
     struct vfs_node *null_device;
+    struct vfs_node *random_device;
+    struct vfs_node *urandom_device;
 
     if (root == 0) {
         return 0;
@@ -127,10 +140,15 @@ struct vfs_node *devfs_create(void)
 
     uart = make_device("uart", &devfs_uart);
     null_device = make_device("null", &devfs_null);
+    random_device = make_device("random", &devfs_random);
+    urandom_device = make_device("urandom", &devfs_urandom);
 
-    if (uart == 0 || null_device == 0 ||
+    if (uart == 0 || null_device == 0 || random_device == 0 ||
+        urandom_device == 0 ||
         vfs_node_add_child(root, uart) != 0 ||
-        vfs_node_add_child(root, null_device) != 0) {
+        vfs_node_add_child(root, null_device) != 0 ||
+        vfs_node_add_child(root, random_device) != 0 ||
+        vfs_node_add_child(root, urandom_device) != 0) {
         return 0;
     }
 

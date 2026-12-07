@@ -1,6 +1,7 @@
 #include "ulib.h"
 
 #include "devfs.h"
+#include "entropy.h"
 #include "initrd.h"
 #include "sched.h"
 #include "tarfs.h"
@@ -426,6 +427,15 @@ int ul_getc_timeout(uint64_t timeout_ticks)
         }
         ul_idle();
     }
+}
+
+int ul_getrandom(void *buffer, size_t length, unsigned int flags)
+{
+    if (flags != 0) {
+        return -1;
+    }
+
+    return entropy_getrandom(buffer, length);
 }
 
 int ul_read_text_file(const char *path, char *buffer, uint32_t capacity,

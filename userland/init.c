@@ -48,6 +48,28 @@ void userland_boot(void)
         return;
     }
 
+    {
+        uint8_t random_bytes[32];
+        uint64_t random_checksum = 0;
+        int random_status = ul_getrandom(random_bytes, sizeof(random_bytes),
+                                         0u);
+
+        if (random_status == (int)sizeof(random_bytes)) {
+            for (uint32_t index = 0; index < sizeof(random_bytes); ++index) {
+                random_checksum =
+                    (random_checksum * 1099511628211ULL) ^
+                    (uint64_t)random_bytes[index];
+            }
+            ul_out_str("RBOS_L6_GETRANDOM_OK BYTES=");
+            ul_out_size((uint64_t)random_status);
+            ul_out_str(" CHECKSUM=");
+            ul_out_hex(random_checksum);
+            ul_out_line("");
+        } else {
+            ul_out_line("RBOS_L6_GETRANDOM_FAIL");
+        }
+    }
+
     (void)elf_selftest();
     (void)dynlink_selftest();
 

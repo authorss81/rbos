@@ -2,6 +2,7 @@
 
 #include "acpi.h"
 #include "drivers_selftest.h"
+#include "entropy.h"
 #include "fs_selftest.h"
 #include "futex.h"
 #include "futex_selftest.h"
@@ -96,6 +97,15 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info)
     serial_puts("RBOS_L2_BOOT_OK\n");
     serial_flush();
 
+    if (entropy_init() != 0) {
+        serial_puts("RBOS_L4_ENTROPY_INIT_FAIL\n");
+        serial_flush();
+        kernel_poweroff();
+        boot_halt();
+    }
+    serial_puts("RBOS_L4_ENTROPY_INIT_OK SOURCES=tsc+stack\n");
+    serial_flush();
+
     if (gdt_selftest() != 0) {
         serial_puts("RBOS_L1_GDT_SELFTEST_FAIL\n");
         serial_flush();
@@ -115,7 +125,12 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info)
         serial_flush();
     }
 
-    drivers_selftest();
+    if (drivers_selftest() != 0) {
+        serial_puts("RBOS_L4_DRIVERS_SELFTEST_FAIL\n");
+        serial_flush();
+        kernel_poweroff();
+        boot_halt();
+    }
 
     if (net_selftest() != 0) {
         serial_puts("RBOS_L5_NET_SELFTEST_FAIL\n");

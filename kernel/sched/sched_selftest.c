@@ -1,5 +1,6 @@
 #include "sched_selftest.h"
 #include "chase_lev.h"
+#include "entropy.h"
 #include "futex.h"
 #include "mmap.h"
 #include "sched.h"
@@ -20,6 +21,9 @@ static const char *const fiber_markers[DEMO_FIBERS] = {
 };
 
 static volatile uint64_t fiber_counts[DEMO_FIBERS];
+static volatile uint64_t entropy_reader_checksums[DEMO_FIBERS];
+static volatile uint64_t entropy_reader_bytes[DEMO_FIBERS];
+static volatile int entropy_concurrency_ok;
 static volatile uint64_t demo_deadline;
 static volatile int fault_victim_ran;
 static volatile uint32_t *futex_word;
@@ -94,9 +98,30 @@ static void demo_fiber(void *arg)
         uint64_t tick = sched_ticks();
 
         if (tick != last_tick) {
-            uint64_t flags = sched_irq_save();
+            uint64_t flags;
 
             last_tick = tick;
+
+            if (entropy_ready() != 0) {
+                uint8_t random_bytes[ENTROPY_BLOCK_BYTES];
+                int random_status = entropy_getrandom(random_bytes,
+                                                      sizeof(random_bytes));
+
+                if (random_status == (int)sizeof(random_bytes)) {
+                    uint64_t checksum = 14695981039346656037ULL;
+
+                    for (uint32_t byte = 0; byte < sizeof(random_bytes);
+                         ++byte) {
+                        checksum =
+                            (checksum * 1099511628211ULL) ^ random_bytes[byte];
+                    }
+                    entropy_reader_checksums[index] = checksum;
+                    entropy_reader_bytes[index] +=
+                        (uint64_t)random_status;
+                }
+            }
+
+            flags = sched_irq_save();
             serial_puts(fiber_markers[index]);
             serial_write_hex(tick);
             serial_puts("\n");
@@ -776,6 +801,42 @@ static void demo_monitor(void *arg)
     serial_write_hex(stats->context_switches);
     serial_puts("\n");
 
+    if (entropy_ready() != 0) {
+        uint32_t readers = 0;
+        int duplicate = 0;
+
+        for (uint32_t left = 0; left < DEMO_FIBERS; ++left) {
+            if (entropy_reader_bytes[left] != 0) {
+                readers++;
+            }
+            for (uint32_t right = 0; right < left; ++right) {
+                if (entropy_reader_bytes[left] != 0 &&
+                    entropy_reader_bytes[right] != 0 &&
+                    entropy_reader_checksums[left] ==
+                        entropy_reader_checksums[right]) {
+                    duplicate = 1;
+                }
+            }
+        }
+
+        if (readers == DEMO_FIBERS && duplicate == 0) {
+            entropy_concurrency_ok = 1;
+            serial_puts("RBOS_L4_ENTROPY_CONCURRENCY_OK READERS=");
+            serial_write_hex(readers);
+            serial_puts(" BYTES=");
+            serial_write_hex(entropy_reader_bytes[0] +
+                             entropy_reader_bytes[1] +
+                             entropy_reader_bytes[2]);
+            serial_puts("\n");
+        } else {
+            serial_puts("RBOS_L4_ENTROPY_CONCURRENCY_FAIL READERS=");
+            serial_write_hex(readers);
+            serial_puts(" DUPLICATE=");
+            serial_write_hex(duplicate != 0 ? 1u : 0u);
+            serial_puts("\n");
+        }
+    }
+
     ok = fiber_counts[0] > 0 && fiber_counts[1] > 0 && fiber_counts[2] > 0 &&
          stats->preemptions > 0 && stats->steals > 0 &&
          stats->context_switches > 0 && fault_victim_ran != 0 &&
@@ -790,6 +851,7 @@ static void demo_monitor(void *arg)
          pi_signal_owner_ok != 0 && pi_signal_contender_ok != 0 &&
          pi_owner_exit_waiter_ok != 0 && pi_owner_exit_ready != 0 &&
          futex_stress_waiter_ok != 0 && futex_stress_waker_ok != 0 &&
+         (entropy_ready() == 0 || entropy_concurrency_ok != 0) &&
          pi_mutex.owner_tid == 0;
 
     if (futex_waiter_woken != 0 && futex_wake_ok != 0) {

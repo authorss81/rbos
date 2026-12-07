@@ -31,6 +31,9 @@ case "$cmd" in
   futex-wait-queues)
     make test-futex-wait-queues-headless
     ;;
+  virtio-rng-entropy)
+    make test-virtio-rng-entropy-headless
+    ;;
   sim-*)
     name="${cmd#sim-}"
     test_file="sim/tests/sim-${name}_test.rb"

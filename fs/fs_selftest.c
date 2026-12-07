@@ -2,6 +2,7 @@
 
 #include "block.h"
 #include "devfs.h"
+#include "entropy.h"
 #include "heap.h"
 #include "initrd.h"
 #include "kobjfs.h"
@@ -130,7 +131,9 @@ static int test_devfs(struct vfs *vfs)
         return fail("devfs_mount");
     }
     if (vfs_lookup(vfs, "/dev/uart") == 0 ||
-        vfs_lookup(vfs, "/dev/null") == 0) {
+        vfs_lookup(vfs, "/dev/null") == 0 ||
+        vfs_lookup(vfs, "/dev/random") == 0 ||
+        vfs_lookup(vfs, "/dev/urandom") == 0) {
         return fail("devfs_lookup");
     }
     if (vfs_write_file(vfs, "/dev/null", "discard", 7) != 0) {
@@ -141,7 +144,61 @@ static int test_devfs(struct vfs *vfs)
         return fail("devfs_null_read");
     }
 
-    serial_puts("RBOS_L5_DEVFS_OK NODES=2\n");
+    if (entropy_ready() != 0) {
+        uint8_t random_bytes[64];
+        uint8_t urandom_bytes[64];
+        uint8_t seen[256];
+        uint32_t random_length = 0;
+        uint32_t urandom_length = 0;
+        uint32_t distinct = 0;
+        uint32_t checksum = 2166136261u;
+
+        memset(seen, 0, sizeof(seen));
+        if (vfs_read_file(vfs, "/dev/random", random_bytes,
+                          sizeof(random_bytes), &random_length) != 0 ||
+            random_length != sizeof(random_bytes)) {
+            return fail("devfs_random_read");
+        }
+        for (uint32_t index = 0; index < random_length; ++index) {
+            if (seen[random_bytes[index]] == 0) {
+                seen[random_bytes[index]] = 1;
+                ++distinct;
+            }
+            checksum ^= random_bytes[index];
+            checksum *= 16777619u;
+        }
+        if (distinct < 16u) {
+            return fail("devfs_random_entropy");
+        }
+
+        if (vfs_read_file(vfs, "/dev/urandom", urandom_bytes,
+                          sizeof(urandom_bytes), &urandom_length) != 0 ||
+            urandom_length != sizeof(urandom_bytes) ||
+            memcmp(random_bytes, urandom_bytes, sizeof(random_bytes)) == 0) {
+            return fail("devfs_urandom_read");
+        }
+
+        serial_puts("RBOS_L5_DEVFS_RANDOM_OK RANDOM=");
+        serial_write_hex(random_length);
+        serial_puts(" URANDOM=");
+        serial_write_hex(urandom_length);
+        serial_puts(" DISTINCT=");
+        serial_write_hex(distinct);
+        serial_puts(" CHECKSUM=");
+        serial_write_hex(checksum);
+        serial_puts("\n");
+    } else {
+        uint32_t rejected_length = sizeof(buffer);
+
+        if (vfs_read_file(vfs, "/dev/random", buffer, sizeof(buffer),
+                          &rejected_length) == 0 ||
+            rejected_length != 0) {
+            return fail("devfs_random_weak");
+        }
+        serial_puts("RBOS_L5_DEVFS_RANDOM_NOT_READY\n");
+    }
+
+    serial_puts("RBOS_L5_DEVFS_OK NODES=4\n");
     return 0;
 }
 

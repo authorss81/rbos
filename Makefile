@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-mmap-demand-headless test-posix-signals-headless test-futex-wait-queues-headless test-sched-headless test-irq-timer-headless test-smp-apic-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-acpi-power-headless test-virtio-snd-headless test-net-tcpip-headless test-procfs-sysfs-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless test-dyn-linker-headless test-vm-guard-pages-headless clean
+.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-mmap-demand-headless test-posix-signals-headless test-futex-wait-queues-headless test-sched-headless test-irq-timer-headless test-smp-apic-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-acpi-power-headless test-virtio-snd-headless test-net-tcpip-headless test-procfs-sysfs-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless test-dyn-linker-headless test-vm-guard-pages-headless test-virtio-rng-entropy-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -54,7 +54,9 @@ KERNEL_OBJS := \
 	build/kernel/sched/futex.o \
 	build/kernel/sched/futex_selftest.o \
 	build/kernel/drivers/pci.o \
+	build/kernel/drivers/entropy.o \
 	build/kernel/drivers/virtio.o \
+	build/kernel/drivers/virtio_rng.o \
 	build/kernel/drivers/virtio_blk.o \
 	build/kernel/drivers/block.o \
 	build/kernel/drivers/virtio_gpu.o \
@@ -246,6 +248,7 @@ test-headless: iso
 	bash tests/headless_qemu/check_userland.sh
 	bash tests/headless_qemu/check_elf_loader.sh
 	bash tests/headless_qemu/check_dyn_linker.sh
+	bash tests/headless_qemu/check_virtio_rng_entropy.sh
 	bash tests/headless_qemu/check_desktop.sh
 
 test-vfs-headless: iso
@@ -262,6 +265,9 @@ test-elf-loader-headless: iso
 
 test-vm-guard-pages-headless: iso
 	bash tests/headless_qemu/check_vm_guard_pages.sh
+
+test-virtio-rng-entropy-headless: iso
+	bash tests/headless_qemu/check_virtio_rng_entropy.sh
 
 test-dyn-linker-headless: iso
 	bash tests/headless_qemu/check_dyn_linker.sh

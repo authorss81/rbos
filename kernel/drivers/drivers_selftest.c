@@ -1,5 +1,6 @@
 #include "drivers_selftest.h"
 #include "acpi.h"
+#include "entropy.h"
 #include "nvme.h"
 #include "serial.h"
 #include "usb_hid.h"
@@ -7,6 +8,7 @@
 #include "virtio_gpu.h"
 #include "virtio_input.h"
 #include "virtio_net.h"
+#include "virtio_rng.h"
 #include "virtio_snd.h"
 
 int drivers_selftest(void)
@@ -19,6 +21,8 @@ int drivers_selftest(void)
     int acpi_status;
     int usb_status;
     int snd_status;
+    int rng_status;
+    int entropy_status;
     int block_ok = 0;
     int gpu_ok = 0;
     int net_ok = 0;
@@ -27,8 +31,31 @@ int drivers_selftest(void)
     int acpi_ok = 0;
     int usb_ok = 0;
     int snd_ok = 0;
+    int rng_ok = 0;
+    int rng_failed = 0;
 
     serial_puts("RBOS_L4_PCI_SCAN_OK\n");
+
+    rng_status = virtio_rng_probe();
+    if (rng_status == 1) {
+        serial_puts("RBOS_L4_VIRTIO_RNG_ABSENT\n");
+    } else if (rng_status != 0) {
+        serial_puts("RBOS_L4_VIRTIO_RNG_FAIL probe\n");
+        rng_failed = 1;
+    } else {
+        serial_puts("RBOS_L4_VIRTIO_RNG_DRIVER_OK\n");
+        if (virtio_rng_selftest() == 0) {
+            rng_ok = 1;
+            serial_puts("RBOS_L4_ENTROPY_SEEDED SOURCE=virtio-rng BYTES=");
+            serial_write_hex(virtio_rng_bytes());
+            serial_puts(" EVENTS=");
+            serial_write_hex(entropy_get_stats()->seed_events);
+            serial_puts("\n");
+        } else {
+            serial_puts("RBOS_L4_VIRTIO_RNG_FAIL selftest\n");
+            rng_failed = 1;
+        }
+    }
 
     block_status = virtio_blk_probe();
     if (block_status == 1) {
@@ -161,6 +188,20 @@ int drivers_selftest(void)
     } else {
         serial_puts("RBOS_L4_AUDIO_ABSENT SND=0\n");
     }
+
+    if (rng_ok != 0) {
+        serial_puts("RBOS_L4_ENTROPY_VIRTIO_OK RNG=1\n");
+    }
+
+    entropy_status = entropy_selftest();
+    if (entropy_status != 0 || rng_failed != 0) {
+        if (entropy_status != 0) {
+            serial_puts("RBOS_L4_ENTROPY_SELFTEST_FAIL\n");
+        }
+        serial_flush();
+        return -1;
+    }
+    serial_puts("RBOS_L4_ENTROPY_BOOT_OK\n");
 
     serial_puts("RBOS_L4_BOOT_OK\n");
     serial_flush();
