@@ -1169,6 +1169,41 @@ int mmap_user_range(struct mmap_space *space, void *addr, size_t length,
     return 0;
 }
 
+int mmap_user_address(const void *addr)
+{
+    uint64_t raw = (uint64_t)(uintptr_t)addr;
+
+    return raw >= MMAP_VIRTUAL_BASE && raw < MMAP_VIRTUAL_LIMIT;
+}
+
+int mmap_user_executable(const void *addr)
+{
+    uint64_t raw = (uint64_t)(uintptr_t)addr;
+    uint64_t lock_flags;
+    struct mmap_area *area = 0;
+    uint32_t page_index = 0;
+    uint32_t prot;
+    int result = 0;
+
+    if (raw < MMAP_VIRTUAL_BASE || raw >= MMAP_VIRTUAL_LIMIT) {
+        return 0;
+    }
+
+    lock_flags = mmap_lock_acquire();
+    if (current_space != 0 && current_space->used != 0 &&
+        resolve_in_space(current_space, raw, &area, &page_index) != 0) {
+        struct mmap_page *page = &area->pages[page_index];
+
+        if (page->state != MMAP_PAGE_RETIRED) {
+            prot = page->prot;
+            result = (prot & MMAP_PROT_EXEC) != 0 ? 1 : 0;
+        }
+    }
+    mmap_lock_release(lock_flags);
+
+    return result;
+}
+
 int mmap_unmap(struct mmap_space *space, void *addr, size_t length)
 {
     uint64_t raw;

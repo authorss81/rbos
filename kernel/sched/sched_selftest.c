@@ -73,6 +73,15 @@ static volatile uint32_t futex_stress_waiter_done;
 static volatile int futex_stress_waiter_ok;
 static volatile int futex_stress_waker_ok;
 
+static volatile int signal_lifecycle_target_started;
+static volatile uint32_t signal_lifecycle_target_pid;
+static volatile int signal_lifecycle_target_release;
+static volatile int signal_lifecycle_current_ok;
+static volatile int signal_lifecycle_controller_ok;
+static volatile int signal_lifecycle_child_started;
+static volatile uint32_t signal_lifecycle_child_pid;
+static volatile int signal_lifecycle_sigchld_ok;
+
 static void futex_test_halt(const char *marker, const char *stage)
     __attribute__((noreturn));
 
@@ -786,6 +795,106 @@ static void futex_stress_waker_fiber(void *arg)
     }
 }
 
+static void signal_lifecycle_child(void *arg)
+{
+    (void)arg;
+    signal_lifecycle_child_pid = sched_current_pid();
+    signal_lifecycle_child_started = 1;
+}
+
+static void signal_lifecycle_target(void *arg)
+{
+    struct signal_process *self;
+    uint32_t pid = sched_current_pid();
+
+    (void)arg;
+    signal_lifecycle_target_pid = pid;
+    self = signal_current();
+    if (self != 0 && self->pid == (int)pid) {
+        signal_lifecycle_current_ok = 1;
+    }
+    signal_lifecycle_target_started = 1;
+
+    while (signal_lifecycle_target_release == 0) {
+        sched_yield();
+    }
+}
+
+static void signal_lifecycle_controller(void *arg)
+{
+    struct signal_process *self;
+    uint64_t start;
+    uint64_t pending = 0;
+    uint32_t pid;
+    uint32_t self_pid;
+    int created = 0;
+    int gone = 0;
+
+    (void)arg;
+
+    start = sched_ticks();
+    while (signal_lifecycle_target_started == 0 &&
+           sched_ticks() < start + 40) {
+        sched_yield();
+    }
+
+    pid = signal_lifecycle_target_pid;
+    self = signal_current();
+    self_pid = sched_current_pid();
+    if (self != 0 && self->pid == (int)self_pid && pid != 0 &&
+        signal_process_lookup((int)pid) != 0) {
+        created = 1;
+    }
+
+    signal_lifecycle_target_release = 1;
+
+    start = sched_ticks();
+    while (signal_process_lookup((int)pid) != 0 &&
+           sched_ticks() < start + 40) {
+        sched_yield();
+    }
+    gone = signal_process_lookup((int)pid) == 0;
+
+    if (created && gone &&
+        sched_spawn_on("sig_lifecycle_child", SCHED_PRIORITY_HIGH, 2,
+                       signal_lifecycle_child, 0, 0) >= 0) {
+        start = sched_ticks();
+        while (signal_lifecycle_child_started == 0 &&
+               sched_ticks() < start + 40) {
+            sched_yield();
+        }
+        start = sched_ticks();
+        while (signal_lifecycle_child_pid != 0 &&
+               signal_process_lookup((int)signal_lifecycle_child_pid) != 0 &&
+               sched_ticks() < start + 40) {
+            sched_yield();
+        }
+        if (signal_pending_set((int)self_pid, &pending) == 0 &&
+            (pending & (1ULL << SIGCHLD)) != 0) {
+            signal_lifecycle_sigchld_ok = 1;
+        }
+    }
+
+    if (created && gone && signal_lifecycle_current_ok != 0 &&
+        signal_lifecycle_sigchld_ok != 0) {
+        signal_lifecycle_controller_ok = 1;
+        serial_puts("RBOS_L3_SIGNAL_TASK_LIFECYCLE_OK PID=");
+        serial_write_hex((uint64_t)pid);
+        serial_puts(" SIGCHLD=1\n");
+    } else {
+        serial_puts("RBOS_L3_SIGNAL_TASK_LIFECYCLE_FAIL CREATED=");
+        serial_write_hex((uint64_t)created);
+        serial_puts(" GONE=");
+        serial_write_hex((uint64_t)gone);
+        serial_puts(" CURRENT=");
+        serial_write_hex((uint64_t)signal_lifecycle_current_ok);
+        serial_puts(" SIGCHLD=");
+        serial_write_hex((uint64_t)signal_lifecycle_sigchld_ok);
+        serial_puts("\n");
+    }
+    serial_flush();
+}
+
 static void demo_monitor(void *arg)
 {
     const struct sched_stats *stats;
@@ -873,6 +982,7 @@ static void demo_monitor(void *arg)
          pi_signal_owner_ok != 0 && pi_signal_contender_ok != 0 &&
          pi_owner_exit_waiter_ok != 0 && pi_owner_exit_ready != 0 &&
          futex_stress_waiter_ok != 0 && futex_stress_waker_ok != 0 &&
+         signal_lifecycle_controller_ok != 0 &&
          (entropy_ready() == 0 || entropy_concurrency_ok != 0) &&
          pi_mutex.owner_tid == 0;
 
@@ -1161,6 +1271,26 @@ void sched_demo_start(void)
 
     if (sched_spawn_on("futex_stress_waker", SCHED_PRIORITY_NORMAL, 2,
                        futex_stress_waker_fiber, 0, 1) < 0) {
+        serial_puts("RBOS_L3_SPAWN_FAIL\n");
+        serial_flush();
+        kernel_poweroff();
+        for (;;) {
+            __asm__ volatile("cli; hlt");
+        }
+    }
+
+    if (sched_spawn_on("sig_lifecycle_target", SCHED_PRIORITY_HIGH, 2,
+                       signal_lifecycle_target, 0, 2) < 0) {
+        serial_puts("RBOS_L3_SPAWN_FAIL\n");
+        serial_flush();
+        kernel_poweroff();
+        for (;;) {
+            __asm__ volatile("cli; hlt");
+        }
+    }
+
+    if (sched_spawn_on("sig_lifecycle_controller", SCHED_PRIORITY_HIGH, 2,
+                       signal_lifecycle_controller, 0, 3) < 0) {
         serial_puts("RBOS_L3_SPAWN_FAIL\n");
         serial_flush();
         kernel_poweroff();

@@ -226,6 +226,7 @@ static void schedule(int requeue)
     current = next;
     stats.context_switches++;
     stats.current_tid = next->tid;
+    (void)signal_set_current_pid((int)next->pid);
 
     sched_switch_context(&prev->rsp, &next->rsp);
 }
@@ -236,6 +237,7 @@ void sched_tick(void)
     int need_resched = 0;
 
     stats.ticks++;
+    signal_tick();
     wake_sleepers();
 
     cur = current;
@@ -287,6 +289,7 @@ int sched_init(void)
     memset(&stats, 0, sizeof(stats));
     memset(tasks, 0, sizeof(tasks));
     current = 0;
+    (void)signal_set_current_pid(0);
     current_worker = 0;
     steal_cursor = 0;
     next_pid = 1;
@@ -339,7 +342,12 @@ int sched_spawn_on(const char *name, int priority, uint64_t quantum,
                    void (*entry)(void *arg), void *arg, uint32_t worker)
 {
     struct sched_tcb *tcb = 0;
+    struct signal_process *process;
+    uintptr_t reuse_base = 0;
+    size_t reuse_size = 0;
     uint64_t flags;
+    uint32_t parent_pid;
+    int reuse_stack = 0;
     int tid = -1;
 
     if (entry == 0 || priority < 0 || priority >= SCHED_PRIORITIES ||
@@ -350,10 +358,24 @@ int sched_spawn_on(const char *name, int priority, uint64_t quantum,
     flags = sched_irq_save();
 
     for (uint32_t index = 1; index < SCHED_MAX_FIBERS; ++index) {
-        if (tasks[index].used == 0) {
+        if (tasks[index].used != 0 &&
+            tasks[index].state == SCHED_TERMINATED) {
             tcb = &tasks[index];
+            reuse_base = tcb->stack_base;
+            reuse_size = tcb->stack_size;
+            reuse_stack = 1;
             tid = (int)index;
             break;
+        }
+    }
+
+    if (tcb == 0) {
+        for (uint32_t index = 1; index < SCHED_MAX_FIBERS; ++index) {
+            if (tasks[index].used == 0) {
+                tcb = &tasks[index];
+                tid = (int)index;
+                break;
+            }
         }
     }
 
@@ -366,6 +388,8 @@ int sched_spawn_on(const char *name, int priority, uint64_t quantum,
     tcb->used = 1;
     tcb->tid = (uint32_t)tid;
     tcb->pid = next_pid++;
+    parent_pid = sched_current_pid();
+    tcb->parent_pid = parent_pid;
     tcb->priority = priority;
     tcb->quantum = quantum == 0 ? SCHED_DEFAULT_QUANTUM : quantum;
     tcb->remaining = tcb->quantum;
@@ -373,6 +397,14 @@ int sched_spawn_on(const char *name, int priority, uint64_t quantum,
     tcb->worker = worker;
     tcb->entry = entry;
     tcb->arg = arg;
+
+    process = signal_process_create((int)tcb->pid);
+    if (process == 0 ||
+        signal_process_configure(process, 0, (int)parent_pid, 0) != 0) {
+        tcb->used = 0;
+        sched_irq_restore(flags);
+        return -1;
+    }
 
     if (name != 0) {
         size_t index = 0;
@@ -384,14 +416,20 @@ int sched_spawn_on(const char *name, int priority, uint64_t quantum,
         tcb->name[index] = '\0';
     }
 
-    if (allocate_stack(tcb) != 0) {
+    if (reuse_stack != 0) {
+        tcb->stack_base = reuse_base;
+        tcb->stack_size = reuse_size;
+        setup_initial_stack(tcb);
+    } else if (allocate_stack(tcb) != 0) {
         tcb->used = 0;
+        (void)signal_process_destroy_pid((int)tcb->pid);
         sched_irq_restore(flags);
         return -1;
     }
 
     if (runq_push(tcb) != 0) {
         tcb->used = 0;
+        (void)signal_process_destroy_pid((int)tcb->pid);
         sched_irq_restore(flags);
         return -1;
     }
@@ -543,6 +581,10 @@ void sched_exit(void)
 
     if (prev != 0 && prev != &tasks[0]) {
         (void)futex_task_exit(prev->pid, prev->tid);
+        if (prev->parent_pid > 0) {
+            (void)signal_kill((int)prev->parent_pid, SIGCHLD);
+        }
+        (void)signal_process_destroy_pid((int)prev->pid);
         prev->state = SCHED_TERMINATED;
         stats.exits++;
     }
@@ -577,6 +619,7 @@ void sched_start(void)
     current = next;
     stats.context_switches++;
     stats.current_tid = next->tid;
+    (void)signal_set_current_pid((int)next->pid);
 
     sched_switch_context(&bootstrap_rsp, &next->rsp);
 
@@ -629,6 +672,10 @@ int sched_user_fault(uint64_t addr, uint64_t error_code)
         (void)signal_kill((int)victim->pid, SIGSEGV);
         (void)signal_deliver(process);
     }
+    if (victim->parent_pid > 0) {
+        (void)signal_kill((int)victim->parent_pid, SIGCHLD);
+    }
+    (void)signal_process_destroy_pid((int)victim->pid);
 
     serial_puts("RBOS_L3_USER_FAULT_TERMINATED PID=");
     serial_write_hex((uint64_t)victim->pid);

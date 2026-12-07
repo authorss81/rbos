@@ -5,7 +5,9 @@
 #include <stddef.h>
 
 #define SIGNAL_NSIG 32
-#define SIGNAL_MAX_PROCESSES 16
+#define SIGNAL_MAX_PROCESSES 64
+#define SIGNAL_PID_MAX 0x7FFFFFFF
+#define SIGNAL_HANDLER_DEPTH 4
 
 #define SIGHUP 1
 #define SIGINT 2
@@ -97,23 +99,38 @@ enum signal_delivery {
     SIGNAL_DELIVERY_CONTINUED = 5
 };
 
+struct signal_saved_frame {
+    struct signal_context context;
+    uint64_t blocked;
+    int signal;
+    void (*handler)(int);
+    uint32_t flags;
+};
+
 struct signal_process {
     int used;
     int pid;
+    uint32_t generation;
+    int uid;
+    int parent_pid;
+    int privileged;
     struct sigaction actions[SIGNAL_NSIG];
     uint64_t pending;
     uint64_t blocked;
     uint32_t pending_count;
     struct signal_context context;
-    struct signal_context saved_context;
-    uint64_t saved_blocked;
+    struct signal_saved_frame frames[SIGNAL_HANDLER_DEPTH];
+    int frame_depth;
     int in_handler;
     int active_signal;
     void (*active_handler)(int);
+    uint32_t active_flags;
     int stopped;
     int terminated;
     int last_signal;
     enum signal_delivery last_delivery;
+    uint64_t alarm_deadline;
+    int alarm_armed;
     uint32_t raised;
     uint32_t handled;
     uint32_t ignored;
@@ -139,11 +156,18 @@ int signal_init(void);
 struct signal_process *signal_process_create(int pid);
 int signal_process_destroy(struct signal_process *process);
 struct signal_process *signal_process_lookup(int pid);
+int signal_process_destroy_pid(int pid);
+int signal_process_configure(struct signal_process *process, int uid,
+                             int parent_pid, int privileged);
+uint32_t signal_process_generation(struct signal_process *process);
 struct signal_process *signal_current(void);
 int signal_set_current(struct signal_process *process);
+int signal_set_current_pid(int pid);
 
 int signal_valid(int sig);
 int signal_catchable(int sig);
+int signal_handler_valid(const void *handler);
+int signal_handler_is_user(const void *handler);
 const char *signal_name(int sig);
 
 int signal_sigaction(int pid, int sig, const struct sigaction *action,
@@ -155,6 +179,8 @@ int signal_pending_set(int pid, uint64_t *set);
 enum signal_delivery signal_deliver(struct signal_process *process);
 int signal_dispatch_handler(struct signal_process *process);
 int signal_sigreturn(struct signal_process *process);
+int signal_alarm(int pid, uint64_t ticks);
+void signal_tick(void);
 
 int64_t signal_syscall(int number, const uint64_t *args, int argc);
 const struct signal_stats *signal_get_stats(void);

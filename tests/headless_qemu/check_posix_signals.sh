@@ -29,6 +29,16 @@ require_marker() {
     fi
 }
 
+forbid_marker() {
+    local marker="$1"
+    local description="$2"
+    if grep -qF "$marker" "$LOG"; then
+        echo "[FAIL] $description ($marker present)" >&2
+        cat "$LOG" >&2
+        exit 1
+    fi
+}
+
 require_marker 'RBOS_L3_SIGNAL_INIT_OK' 'POSIX signal subsystem did not initialize'
 require_marker 'RBOS_L3_SIGNAL_MASK_OK' 'pending/blocked signal masks were not tracked'
 require_marker 'RBOS_L3_SIGNAL_UNBLOCK_OK' 'unblocking a pending signal failed'
@@ -38,15 +48,21 @@ require_marker 'RBOS_L3_SIGNAL_DEFAULT_OK' 'default signal actions did not termi
 require_marker 'RBOS_L3_SIGNAL_KILL_OK' 'kill syscall did not queue a signal for another process'
 require_marker 'RBOS_L3_SIGNAL_RAISE_OK' 'raise syscall did not deliver to the current process'
 require_marker 'RBOS_L3_SIGNAL_JOB_OK' 'SIGSTOP/SIGCONT job-control transitions failed'
+require_marker 'RBOS_L3_SIGNAL_NODEFER_OK' 'SA_NODEFER handler masking failed'
+require_marker 'RBOS_L3_SIGNAL_ALARM_OK' 'timer-backed SIGALRM delivery failed'
+require_marker 'RBOS_L3_SIGNAL_SYSCALL_OK' 'signal syscall surface did not match the kernel API'
+require_marker 'RBOS_L3_SIGNAL_AUTH_OK' 'signal syscall authorization (self/EPERM/privilege) failed'
+require_marker 'RBOS_L3_SIGNAL_LIMITS_OK' 'signal syscall null/overflow/EFAULT hardening failed'
+require_marker 'RBOS_L3_SIGNAL_LASTERROR_OK' 'last_error was not cleared on success or set on failure'
+require_marker 'RBOS_L3_SIGNAL_TASK_LIFECYCLE_OK' 'signal state was not tied to real spawned task lifecycle'
 require_marker 'RBOS_L3_SIGNAL_SELFTEST_OK' 'POSIX signal self-test summary marker missing'
 require_marker 'RBOS_L3_SIGNAL_BOOT_OK' 'POSIX signal boot marker missing'
 require_marker 'RBOS_L3_BOOT_OK' 'Layer 3 scheduler boot marker missing'
 
-if grep -q 'RBOS_L3_SIGNAL_FAIL' "$LOG"; then
-    echo "[FAIL] POSIX signal self-test reported a failure" >&2
-    cat "$LOG" >&2
-    exit 1
-fi
+forbid_marker 'RBOS_L3_SIGNAL_FAIL' 'POSIX signal self-test reported a failure'
+forbid_marker 'RBOS_L3_SIGNAL_INIT_FAIL' 'POSIX signal subsystem failed to initialize'
+forbid_marker 'RBOS_L3_SIGNAL_SELFTEST_FAIL' 'POSIX signal self-test aborted'
+forbid_marker 'RBOS_L3_SIGNAL_TASK_LIFECYCLE_FAIL' 'signal task lifecycle integration failed'
 
 if [ "$QEMU_RC" -ne 0 ]; then
     echo "[FAIL] QEMU exited with status $QEMU_RC (expected clean ACPI poweroff)" >&2
@@ -54,4 +70,4 @@ if [ "$QEMU_RC" -ne 0 ]; then
     exit 1
 fi
 
-echo "[PASS] posix-signals: pending masks, handlers, sigreturn, kill/raise syscalls and job control verified in headless QEMU"
+echo "[PASS] posix-signals: masks, handlers, full-context sigreturn, job control, SA_NODEFER, SIGALRM, self/EPERM/privilege syscall authorization, null/overflow/EFAULT hardening and real-task signal lifecycle verified in headless QEMU"

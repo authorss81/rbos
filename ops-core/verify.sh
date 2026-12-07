@@ -31,6 +31,9 @@ case "$cmd" in
   futex-wait-queues)
     make test-futex-wait-queues-headless
     ;;
+  posix-signals)
+    make test-posix-signals-headless
+    ;;
   virtio-rng-entropy)
     make test-virtio-rng-entropy-headless
     ;;

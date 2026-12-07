@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define SCHED_MAX_FIBERS 16
+#define SCHED_MAX_FIBERS 24
 #define SCHED_WORKERS 4
 #define SCHED_PRIORITIES 8
 #define SCHED_DEFAULT_QUANTUM 2
@@ -25,6 +25,7 @@ enum sched_state {
 struct sched_tcb {
     uint32_t tid;
     uint32_t pid;
+    uint32_t parent_pid;
     char name[16];
     int priority;
     uint64_t quantum;
