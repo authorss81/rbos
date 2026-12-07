@@ -67,7 +67,8 @@ int signal_handler_is_user(const void *handler)
     return mmap_user_address(handler);
 }
 
-int signal_handler_valid(const void *handler)
+int signal_handler_valid_in_space(struct mmap_space *space,
+                                  const void *handler)
 {
     uintptr_t raw = (uintptr_t)handler;
 
@@ -81,7 +82,66 @@ int signal_handler_valid(const void *handler)
         return 0;
     }
 
-    return mmap_user_executable(handler);
+    return mmap_user_executable_in_space(space, handler);
+}
+
+int signal_handler_valid(const void *handler)
+{
+    return signal_handler_valid_in_space(mmap_current_space_get(), handler);
+}
+
+static int signal_handler_valid_for(struct signal_process *process,
+                                    const void *handler)
+{
+    struct mmap_space *space;
+
+    if (process == 0 || process->space == 0) {
+        return signal_handler_valid(handler);
+    }
+
+    space = process->space;
+    return signal_handler_valid_in_space(space, handler);
+}
+
+int signal_process_bind_space(struct signal_process *process,
+                              struct mmap_space *space)
+{
+    uint64_t flags;
+
+    if (space != 0 && space->used == 0) {
+        return signal_fail(SIGNAL_EINVAL);
+    }
+
+    flags = smp_spin_lock_irqsave(&signal_lock);
+    if (!signal_entry_usable(process)) {
+        smp_spin_unlock_irqrestore(&signal_lock, flags);
+        return signal_fail(SIGNAL_ESRCH);
+    }
+    process->space = space;
+    smp_spin_unlock_irqrestore(&signal_lock, flags);
+
+    return signal_ok();
+}
+
+int signal_process_use_real_context(struct signal_process *process,
+                                    const struct signal_context *context)
+{
+    uint64_t flags;
+
+    if (context == 0) {
+        return signal_fail(SIGNAL_EINVAL);
+    }
+
+    flags = smp_spin_lock_irqsave(&signal_lock);
+    if (!signal_entry_usable(process)) {
+        smp_spin_unlock_irqrestore(&signal_lock, flags);
+        return signal_fail(SIGNAL_ESRCH);
+    }
+    process->context = *context;
+    process->real_context = 1;
+    smp_spin_unlock_irqrestore(&signal_lock, flags);
+
+    return signal_ok();
 }
 
 static int signal_arg_pid(uint64_t raw)
@@ -102,7 +162,8 @@ static int signal_arg_signal(uint64_t raw)
     return (int)raw;
 }
 
-static int signal_sigreturn_locked(struct signal_process *process);
+static int signal_sigreturn_locked(struct signal_process *process,
+                                   int *live_out);
 
 static uint64_t signal_bit(int sig)
 {
@@ -299,6 +360,7 @@ static struct signal_process *signal_create_locked(int pid)
     memset(process, 0, sizeof(*process));
     process->used = 1;
     process->pid = pid;
+    process->space = mmap_current_space_get();
     process->generation = ++next_generation;
     if (process->generation == 0) {
         process->generation = ++next_generation;
@@ -440,9 +502,10 @@ int signal_set_current_pid(int pid)
     return signal_ok();
 }
 
-static int signal_sigaction_locked(struct signal_process *process, int sig,
-                                   const struct sigaction *action,
-                                   struct sigaction *old_action, int from_user)
+static int signal_sigaction_validate_locked(struct signal_process *process,
+                                            int sig,
+                                            const struct sigaction *action,
+                                            int from_user)
 {
     if (!signal_valid(sig)) {
         return signal_fail(SIGNAL_EINVAL);
@@ -458,25 +521,51 @@ static int signal_sigaction_locked(struct signal_process *process, int sig,
         if (action->handler == SIG_ERR) {
             return signal_fail(SIGNAL_EINVAL);
         }
+        if ((action->flags & ~SIGNAL_SA_SUPPORTED_MASK) != 0) {
+            return signal_fail(SIGNAL_EINVAL);
+        }
         if (from_user != 0 &&
-            !signal_handler_valid((const void *)action->handler)) {
+            !signal_handler_valid_for(process,
+                                      (const void *)action->handler)) {
             return signal_fail(SIGNAL_EINVAL);
         }
         if (from_user != 0 && action->restorer != 0 &&
-            !signal_handler_valid((const void *)action->restorer)) {
+            !signal_handler_valid_for(process,
+                                      (const void *)action->restorer)) {
             return signal_fail(SIGNAL_EINVAL);
         }
     }
 
+    return signal_ok();
+}
+
+static void signal_sigaction_apply_locked(struct signal_process *process,
+                                          int sig,
+                                          const struct sigaction *action)
+{
+    if (action == 0) {
+        return;
+    }
+
+    process->actions[sig] = *action;
+    process->actions[sig].mask &=
+        (uint32_t)~(signal_bit(SIGKILL) | signal_bit(SIGSTOP));
+}
+
+static int signal_sigaction_locked(struct signal_process *process, int sig,
+                                   const struct sigaction *action,
+                                   struct sigaction *old_action, int from_user)
+{
+    int result = signal_sigaction_validate_locked(process, sig, action,
+                                                  from_user);
+
+    if (result != 0) {
+        return result;
+    }
     if (old_action != 0) {
         *old_action = process->actions[sig];
     }
-
-    if (action != 0) {
-        process->actions[sig] = *action;
-        process->actions[sig].mask &=
-            (uint32_t)~(signal_bit(SIGKILL) | signal_bit(SIGSTOP));
-    }
+    signal_sigaction_apply_locked(process, sig, action);
 
     return signal_ok();
 }
@@ -495,10 +584,12 @@ int signal_sigaction(int pid, int sig, const struct sigaction *action,
     return result;
 }
 
-static int signal_procmask_locked(struct signal_process *process, int how,
-                                  uint64_t set, uint64_t *old_set)
+static int signal_procmask_compute_locked(struct signal_process *process,
+                                          int how, uint64_t set,
+                                          uint64_t *new_set)
 {
     uint64_t reject = signal_bit(SIGKILL) | signal_bit(SIGSTOP);
+    uint64_t value;
 
     if (how != SIG_BLOCK && how != SIG_UNBLOCK && how != SIG_SETMASK) {
         return signal_fail(SIGNAL_EINVAL);
@@ -507,19 +598,34 @@ static int signal_procmask_locked(struct signal_process *process, int how,
         return signal_fail(SIGNAL_ESRCH);
     }
 
+    set &= ~reject;
+    value = process->blocked;
+    if (how == SIG_BLOCK) {
+        value |= set;
+    } else if (how == SIG_UNBLOCK) {
+        value &= ~set;
+    } else {
+        value = set;
+    }
+    value &= ~reject;
+    *new_set = value;
+
+    return signal_ok();
+}
+
+static int signal_procmask_locked(struct signal_process *process, int how,
+                                  uint64_t set, uint64_t *old_set)
+{
+    uint64_t new_set = 0;
+    int result = signal_procmask_compute_locked(process, how, set, &new_set);
+
+    if (result != 0) {
+        return result;
+    }
     if (old_set != 0) {
         *old_set = process->blocked;
     }
-
-    set &= ~reject;
-    if (how == SIG_BLOCK) {
-        process->blocked |= set;
-    } else if (how == SIG_UNBLOCK) {
-        process->blocked &= ~set;
-    } else {
-        process->blocked = set;
-    }
-    process->blocked &= ~reject;
+    process->blocked = new_set;
 
     return signal_ok();
 }
@@ -799,8 +905,32 @@ enum signal_delivery signal_deliver(struct signal_process *process)
         frame->signal = process->active_signal;
         frame->handler = process->active_handler;
         frame->flags = process->active_flags;
+        frame->live_context = process->real_context;
+        process->real_context = 0;
+
+        process->siginfo.si_signo = sig;
+        process->siginfo.si_errno = 0;
+        process->siginfo.si_code = 0;
+        process->siginfo.si_pad = 0;
+        process->siginfo.si_addr = 0;
+        process->ucontext.uc_flags = 0;
+        process->ucontext.uc_context = frame->context;
+        process->ucontext.uc_sigmask = frame->blocked;
+
+        {
+            uintptr_t stack_top =
+                ((uintptr_t)process->handler_stack +
+                 sizeof(process->handler_stack)) & ~(uintptr_t)0xF;
+
+            stack_top -= sizeof(uint64_t);
+            *(uint64_t *)stack_top =
+                (uint64_t)(uintptr_t)signal_handler_restorer;
+            process->context.rsp = stack_top;
+        }
 
         process->context.rdi = (uint64_t)(uint32_t)sig;
+        process->context.rsi = (uint64_t)(uintptr_t)&process->siginfo;
+        process->context.rdx = (uint64_t)(uintptr_t)&process->ucontext;
         process->context.rip = (uint64_t)(uintptr_t)action->handler;
         if ((action->flags & SA_NODEFER) == 0) {
             process->blocked |= signal_bit(sig);
@@ -849,6 +979,7 @@ int signal_dispatch_handler(struct signal_process *process)
     void (*handler)(int);
     int signo;
     int depth_before;
+    int live_context;
     uint32_t generation;
     uint64_t flags;
     int result;
@@ -864,20 +995,46 @@ int signal_dispatch_handler(struct signal_process *process)
     signo = process->active_signal;
     depth_before = process->frame_depth;
     generation = process->generation;
+    live_context = depth_before > 0 &&
+                   process->frames[depth_before - 1].live_context != 0;
     if (handler == 0 || handler == SIG_DFL || handler == SIG_IGN) {
         smp_spin_unlock_irqrestore(&signal_lock, flags);
         return signal_fail(SIGNAL_EINVAL);
     }
     process->dispatch_refs++;
+
+    if (live_context != 0 &&
+        signal_handler_is_user((const void *)handler) != 0) {
+        struct signal_context context = process->context;
+
+        /*
+         * Run the user handler on its real CPU context.  The return address
+         * on the handler stack points at signal_handler_restorer, which
+         * unwinds through sigreturn and restores the captured interrupt
+         * context.  This call never returns.
+         */
+        smp_spin_unlock_irqrestore(&signal_lock, flags);
+        signal_context_restore(&context);
+    }
     smp_spin_unlock_irqrestore(&signal_lock, flags);
 
-    handler(signo);
+    if ((process->active_flags & SA_SIGINFO) != 0) {
+        void (*siginfo_handler)(int, struct signal_siginfo *, void *);
+
+        siginfo_handler = (void (*)(int, struct signal_siginfo *, void *))
+            (uintptr_t)handler;
+        siginfo_handler(signo, &process->siginfo, &process->ucontext);
+    } else {
+        handler(signo);
+    }
 
     flags = smp_spin_lock_irqsave(&signal_lock);
     if (signal_entry_usable(process) && process->generation == generation) {
+        int live = 0;
+
         if (process->in_handler != 0 &&
             process->frame_depth == depth_before) {
-            result = signal_sigreturn_locked(process);
+            result = signal_sigreturn_locked(process, &live);
         } else {
             result = signal_ok();
         }
@@ -900,9 +1057,11 @@ int signal_dispatch_handler(struct signal_process *process)
     return result;
 }
 
-static int signal_sigreturn_locked(struct signal_process *process)
+static int signal_sigreturn_locked(struct signal_process *process,
+                                   int *live_out)
 {
     struct signal_saved_frame *frame;
+    int live_context = 0;
 
     if (process == 0 || process->used == 0 || process->in_handler == 0 ||
         process->frame_depth <= 0) {
@@ -911,6 +1070,7 @@ static int signal_sigreturn_locked(struct signal_process *process)
 
     process->frame_depth--;
     frame = &process->frames[process->frame_depth];
+    live_context = frame->live_context;
     process->context = frame->context;
     process->blocked = frame->blocked;
     process->active_signal = frame->signal;
@@ -919,51 +1079,114 @@ static int signal_sigreturn_locked(struct signal_process *process)
     process->in_handler = process->frame_depth > 0 ? 1 : 0;
     process->sigreturns++;
     stats.sigreturns++;
+    if (live_out != 0) {
+        *live_out = live_context;
+    }
 
     return signal_ok();
 }
 
+void signal_handler_restorer_c(void)
+{
+    (void)signal_sigreturn(signal_current());
+
+    for (;;) {
+        __asm__ volatile("cli; hlt");
+    }
+}
+
 int signal_sigreturn(struct signal_process *process)
 {
+    struct signal_context context;
     uint64_t flags;
+    int live = 0;
     int result;
 
     flags = smp_spin_lock_irqsave(&signal_lock);
-    result = signal_sigreturn_locked(process);
+    result = signal_sigreturn_locked(process, &live);
+    if (result == 0 && live != 0) {
+        context = process->context;
+        if (process->dispatch_refs > 0) {
+            process->dispatch_refs--;
+        }
+        if (process->dispatch_refs == 0 && process->destroy_pending != 0) {
+            signal_clear_locked(process);
+        }
+    }
     smp_spin_unlock_irqrestore(&signal_lock, flags);
+
+    if (result != 0) {
+        return result;
+    }
+    if (live != 0) {
+        signal_context_restore(&context);
+    }
+
     return result;
 }
 
-int signal_alarm(int pid, uint64_t ticks)
+static uint64_t signal_alarm_remaining_locked(
+    const struct signal_process *process)
+{
+    if (process->alarm_armed == 0) {
+        return 0;
+    }
+    if (process->alarm_deadline <= signal_clock) {
+        return 0;
+    }
+
+    return process->alarm_deadline - signal_clock;
+}
+
+static int64_t signal_alarm_result(uint64_t remaining)
+{
+    if (remaining > (uint64_t)INT64_MAX) {
+        return INT64_MAX;
+    }
+
+    return (int64_t)remaining;
+}
+
+int64_t signal_alarm(int pid, uint64_t ticks)
 {
     struct signal_process *process;
     uint64_t flags;
+    uint64_t remaining = 0;
     int result;
 
     flags = smp_spin_lock_irqsave(&signal_lock);
     process = signal_lookup_locked(pid);
     if (process == 0 || process->used == 0) {
         result = signal_fail(SIGNAL_ESRCH);
-    } else if (ticks == 0) {
-        /* POSIX alarm(0) cancels a previously armed alarm. */
-        process->alarm_armed = 0;
-        process->alarm_deadline = 0;
-        result = signal_ok();
     } else {
-        if (ticks > UINT64_MAX - signal_clock) {
-            process->alarm_deadline = UINT64_MAX;
+        remaining = signal_alarm_remaining_locked(process);
+        if (ticks == 0) {
+            /* POSIX alarm(0) cancels a previously armed alarm. */
+            process->alarm_armed = 0;
+            process->alarm_deadline = 0;
+            result = signal_ok();
         } else {
-            process->alarm_deadline = signal_clock + ticks;
+            if (ticks > UINT64_MAX - signal_clock) {
+                process->alarm_deadline = UINT64_MAX;
+            } else {
+                process->alarm_deadline = signal_clock + ticks;
+            }
+            process->alarm_armed = 1;
+            result = signal_ok();
         }
-        process->alarm_armed = 1;
-        result = signal_ok();
     }
     smp_spin_unlock_irqrestore(&signal_lock, flags);
-    return result;
+
+    if (result != 0) {
+        return (int64_t)result;
+    }
+    return signal_alarm_result(remaining);
 }
 
 void signal_tick(void)
 {
+    uint32_t interrupted[SIGNAL_MAX_PROCESSES];
+    uint32_t interrupted_count = 0;
     uint64_t flags;
 
     flags = smp_spin_lock_irqsave(&signal_lock);
@@ -978,6 +1201,7 @@ void signal_tick(void)
             continue;
         }
         process->alarm_armed = 0;
+        process->alarm_deadline = 0;
         if (process->terminated != 0) {
             continue;
         }
@@ -988,8 +1212,20 @@ void signal_tick(void)
         process->raised++;
         process->last_signal = SIGALRM;
         stats.raised++;
+        if (interrupted_count < SIGNAL_MAX_PROCESSES) {
+            interrupted[interrupted_count++] = (uint32_t)process->pid;
+        }
     }
     smp_spin_unlock_irqrestore(&signal_lock, flags);
+
+    /*
+     * SIGALRM must be able to break a blocking wait.  The target is not the
+     * current task, so the normal tick delivery path cannot reach it; wake
+     * any futex wait it is parked on, exactly as kill()/raise() do.
+     */
+    for (uint32_t index = 0; index < interrupted_count; ++index) {
+        (void)futex_interrupt_pid(interrupted[index]);
+    }
 }
 
 static int signal_self_target_locked(uint64_t raw_pid,
@@ -1120,11 +1356,19 @@ int64_t signal_syscall(int number, const uint64_t *args, int argc)
             action_ptr = &kernel_action;
         }
 
+        /*
+         * POSIX requires that a failed syscall leave the disposition
+         * untouched.  Validate the new action and snapshot the old one
+         * first, copy the old action out (which may fault), and only then
+         * commit the new disposition.
+         */
         flags = smp_spin_lock_irqsave(&signal_lock);
         rc = signal_self_target_locked(args[0], &process);
         if (rc == 0) {
-            rc = signal_sigaction_locked(process, sig, action_ptr,
-                                         args[3] != 0 ? &kernel_old : 0, 1);
+            rc = signal_sigaction_validate_locked(process, sig, action_ptr, 1);
+        }
+        if (rc == 0 && args[3] != 0) {
+            kernel_old = process->actions[sig];
         }
         smp_spin_unlock_irqrestore(&signal_lock, flags);
 
@@ -1136,10 +1380,22 @@ int64_t signal_syscall(int number, const uint64_t *args, int argc)
                          sizeof(kernel_old)) != 0) {
             return signal_fail(SIGNAL_EFAULT);
         }
+        if (action_ptr != 0) {
+            flags = smp_spin_lock_irqsave(&signal_lock);
+            rc = signal_self_target_locked(args[0], &process);
+            if (rc == 0) {
+                signal_sigaction_apply_locked(process, sig, action_ptr);
+            }
+            smp_spin_unlock_irqrestore(&signal_lock, flags);
+            if (rc != 0) {
+                return rc;
+            }
+        }
         return signal_ok();
     }
     case SYS_SIGPROCMASK: {
         struct signal_process *process;
+        uint64_t new_set = 0;
         uint64_t kernel_old = 0;
         uint64_t flags;
         int rc;
@@ -1151,12 +1407,17 @@ int64_t signal_syscall(int number, const uint64_t *args, int argc)
             return signal_fail(SIGNAL_EINVAL);
         }
 
+        /*
+         * Compute the prospective mask and snapshot the old one without
+         * committing.  The commit happens only after any copy_to_user of
+         * the old mask has succeeded, so EFAULT cannot mutate the mask.
+         */
         flags = smp_spin_lock_irqsave(&signal_lock);
         rc = signal_self_target_locked(args[0], &process);
         if (rc == 0) {
-            rc = signal_procmask_locked(process, (int)args[1],
-                                        args[2] & SIGNAL_VALID_MASK,
-                                        args[3] != 0 ? &kernel_old : 0);
+            kernel_old = process->blocked;
+            rc = signal_procmask_compute_locked(
+                process, (int)args[1], args[2] & SIGNAL_VALID_MASK, &new_set);
         }
         smp_spin_unlock_irqrestore(&signal_lock, flags);
 
@@ -1168,11 +1429,20 @@ int64_t signal_syscall(int number, const uint64_t *args, int argc)
                          sizeof(kernel_old)) != 0) {
             return signal_fail(SIGNAL_EFAULT);
         }
-        return signal_ok();
+
+        flags = smp_spin_lock_irqsave(&signal_lock);
+        rc = signal_self_target_locked(args[0], &process);
+        if (rc == 0) {
+            process->blocked = new_set;
+        }
+        smp_spin_unlock_irqrestore(&signal_lock, flags);
+        return rc;
     }
     case SYS_SIGRETURN: {
         struct signal_process *process;
+        struct signal_context context;
         uint64_t flags;
+        int live = 0;
         int rc;
 
         if (argc < 1) {
@@ -1182,9 +1452,26 @@ int64_t signal_syscall(int number, const uint64_t *args, int argc)
         flags = smp_spin_lock_irqsave(&signal_lock);
         rc = signal_self_target_locked(args[0], &process);
         if (rc == 0) {
-            rc = signal_sigreturn_locked(process);
+            rc = signal_sigreturn_locked(process, &live);
+        }
+        if (rc == 0 && live != 0) {
+            context = process->context;
+            if (process->dispatch_refs > 0) {
+                process->dispatch_refs--;
+            }
+            if (process->dispatch_refs == 0 &&
+                process->destroy_pending != 0) {
+                signal_clear_locked(process);
+            }
         }
         smp_spin_unlock_irqrestore(&signal_lock, flags);
+
+        if (rc != 0) {
+            return rc;
+        }
+        if (live != 0) {
+            signal_context_restore(&context);
+        }
         return rc;
     }
     case SYS_SIGPENDING: {
@@ -1221,6 +1508,7 @@ int64_t signal_syscall(int number, const uint64_t *args, int argc)
     }
     case SYS_ALARM: {
         struct signal_process *process;
+        uint64_t remaining = 0;
         uint64_t flags;
         int rc;
 
@@ -1231,6 +1519,7 @@ int64_t signal_syscall(int number, const uint64_t *args, int argc)
         flags = smp_spin_lock_irqsave(&signal_lock);
         rc = signal_self_target_locked(args[0], &process);
         if (rc == 0) {
+            remaining = signal_alarm_remaining_locked(process);
             process->alarm_deadline = 0;
             process->alarm_armed = 0;
             if (args[1] != 0) {
@@ -1244,7 +1533,12 @@ int64_t signal_syscall(int number, const uint64_t *args, int argc)
             rc = signal_ok();
         }
         smp_spin_unlock_irqrestore(&signal_lock, flags);
-        return rc;
+
+        if (rc != 0) {
+            return rc;
+        }
+        /* POSIX alarm() returns the number of ticks left on the old alarm. */
+        return signal_alarm_result(remaining);
     }
     default:
         return signal_fail(SIGNAL_EINVAL);

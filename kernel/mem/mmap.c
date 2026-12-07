@@ -1176,7 +1176,7 @@ int mmap_user_address(const void *addr)
     return raw >= MMAP_VIRTUAL_BASE && raw < MMAP_VIRTUAL_LIMIT;
 }
 
-int mmap_user_executable(const void *addr)
+int mmap_user_executable_in_space(struct mmap_space *space, const void *addr)
 {
     uint64_t raw = (uint64_t)(uintptr_t)addr;
     uint64_t lock_flags;
@@ -1190,8 +1190,8 @@ int mmap_user_executable(const void *addr)
     }
 
     lock_flags = mmap_lock_acquire();
-    if (current_space != 0 && current_space->used != 0 &&
-        resolve_in_space(current_space, raw, &area, &page_index) != 0) {
+    if (space != 0 && space->used != 0 &&
+        resolve_in_space(space, raw, &area, &page_index) != 0) {
         struct mmap_page *page = &area->pages[page_index];
 
         if (page->state != MMAP_PAGE_RETIRED) {
@@ -1202,6 +1202,11 @@ int mmap_user_executable(const void *addr)
     mmap_lock_release(lock_flags);
 
     return result;
+}
+
+int mmap_user_executable(const void *addr)
+{
+    return mmap_user_executable_in_space(current_space, addr);
 }
 
 int mmap_unmap(struct mmap_space *space, void *addr, size_t length)

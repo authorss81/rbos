@@ -74,6 +74,7 @@ int mmap_user_range_lock(struct mmap_space *space, void *addr, size_t length,
 void mmap_user_range_unlock(uint64_t lock_flags);
 int mmap_user_address(const void *addr);
 int mmap_user_executable(const void *addr);
+int mmap_user_executable_in_space(struct mmap_space *space, const void *addr);
 int mmap_fork(struct mmap_space *parent, struct mmap_space *child);
 int mmap_reclaim(struct mmap_space *space, void *addr,
                  uint32_t *swap_slot_out);

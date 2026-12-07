@@ -8,6 +8,9 @@
 #define SIGNAL_MAX_PROCESSES 64
 #define SIGNAL_PID_MAX 0x7FFFFFFF
 #define SIGNAL_HANDLER_DEPTH 4
+#define SIGNAL_HANDLER_STACK_BYTES 2048
+
+struct mmap_space;
 
 #define SIGHUP 1
 #define SIGINT 2
@@ -50,6 +53,10 @@
 #define SA_RESETHAND (1u << 6)
 #define SA_RESTORER (1u << 7)
 
+#define SIGNAL_SA_SUPPORTED_MASK                                              \
+    (SA_NOCLDSTOP | SA_NOCLDWAIT | SA_SIGINFO | SA_ONSTACK | SA_RESTART |     \
+     SA_NODEFER | SA_RESETHAND | SA_RESTORER)
+
 #define SIGNAL_EPERM 1
 #define SIGNAL_ESRCH 3
 #define SIGNAL_EFAULT 14
@@ -91,6 +98,20 @@ struct sigaction {
     void (*restorer)(void);
 };
 
+struct signal_siginfo {
+    int32_t si_signo;
+    int32_t si_errno;
+    int32_t si_code;
+    int32_t si_pad;
+    uint64_t si_addr;
+};
+
+struct signal_ucontext {
+    uint64_t uc_flags;
+    struct signal_context uc_context;
+    uint64_t uc_sigmask;
+};
+
 enum signal_delivery {
     SIGNAL_DELIVERY_NONE = 0,
     SIGNAL_DELIVERY_HANDLED = 1,
@@ -106,6 +127,7 @@ struct signal_saved_frame {
     int signal;
     void (*handler)(int);
     uint32_t flags;
+    int live_context;
 };
 
 struct signal_process {
@@ -115,12 +137,17 @@ struct signal_process {
     int uid;
     int parent_pid;
     int privileged;
+    struct mmap_space *space;
     struct sigaction actions[SIGNAL_NSIG];
     uint64_t pending;
     uint64_t blocked;
     uint32_t pending_count;
     struct signal_context context;
+    struct signal_siginfo siginfo;
+    struct signal_ucontext ucontext;
     struct signal_saved_frame frames[SIGNAL_HANDLER_DEPTH];
+    uint8_t handler_stack[SIGNAL_HANDLER_STACK_BYTES];
+    int real_context;
     int frame_depth;
     int in_handler;
     int active_signal;
@@ -170,8 +197,14 @@ int signal_set_current_pid(int pid);
 int signal_valid(int sig);
 int signal_catchable(int sig);
 int signal_handler_valid(const void *handler);
+int signal_handler_valid_in_space(struct mmap_space *space,
+                                  const void *handler);
 int signal_handler_is_user(const void *handler);
 const char *signal_name(int sig);
+int signal_process_bind_space(struct signal_process *process,
+                              struct mmap_space *space);
+int signal_process_use_real_context(struct signal_process *process,
+                                    const struct signal_context *context);
 
 int signal_sigaction(int pid, int sig, const struct sigaction *action,
                      struct sigaction *old_action);
@@ -185,8 +218,13 @@ int signal_current_uid(void);
 enum signal_delivery signal_deliver(struct signal_process *process);
 int signal_dispatch_handler(struct signal_process *process);
 int signal_sigreturn(struct signal_process *process);
-int signal_alarm(int pid, uint64_t ticks);
+int64_t signal_alarm(int pid, uint64_t ticks);
 void signal_tick(void);
+
+void signal_context_capture(struct signal_context *context);
+void signal_context_restore(const struct signal_context *context);
+void signal_handler_restorer(void);
+void signal_handler_restorer_c(void);
 
 int64_t signal_syscall(int number, const uint64_t *args, int argc);
 const struct signal_stats *signal_get_stats(void);
