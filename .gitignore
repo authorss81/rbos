@@ -1,6 +1,29 @@
-target/
+# Build output
+/build/
+/target/
+
+# Compiled objects and dependency metadata
+*.o
+*.obj
+*.d
+*.a
+*.lib
+
+# Executables and generated binary artifacts
 *.bin
+*.elf
+*.so
+*.dll
+*.exe
+*.img
 *.iso
+
+# Generated and temporary files
 *.lock
 *.log
 *.rbc
+*.tmp
+
+# OS / Editor
+.DS_Store
+Thumbs.db

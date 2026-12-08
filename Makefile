@@ -213,10 +213,13 @@ rbos.iso: rbos.bin kernel/boot/grub.cfg tools/mkiso.py
 	mkdir -p build/iso/boot/grub
 	cp rbos.bin build/iso/boot/rbos.bin
 	cp kernel/boot/grub.cfg build/iso/boot/grub/grub.cfg
-	if [ -n "$(XORRISO)" ] && [ -n "$(MFORMAT)" ]; then \
+	if [ -n "$(XORRISO)" ] && [ -n "$(MFORMAT)" ] && command -v "$(GRUB_MKRESCUE)" >/dev/null 2>&1; then \
 		$(GRUB_MKRESCUE) -o rbos.iso build/iso; \
 	else \
+		set -eu; \
+		command -v "$(GRUB_MKSTANDALONE)" >/dev/null 2>&1 || { echo "error: $(GRUB_MKSTANDALONE) not found" >&2; exit 1; }; \
 		mkdir -p build/fallback; \
+		rm -f build/fallback/eltorito.img rbos.iso; \
 		$(GRUB_MKSTANDALONE) -O i386-pc-eltorito \
 			--fonts="" --locales="" --themes="" \
 			--install-modules="multiboot2 normal" \
@@ -224,6 +227,7 @@ rbos.iso: rbos.bin kernel/boot/grub.cfg tools/mkiso.py
 			-o build/fallback/eltorito.img \
 			/boot/grub/grub.cfg=kernel/boot/grub.cfg \
 			/boot/rbos.bin=rbos.bin; \
+		test -s build/fallback/eltorito.img; \
 		python3 tools/mkiso.py build/fallback/eltorito.img rbos.iso; \
 	fi
 
