@@ -2,7 +2,9 @@ module SimKpipe
     constant KPIPE_DEFAULT_CAPACITY to 4096
     constant KPIPE_BUF to 4096
     constant KPIPE_MAX_PIPES to 64
+    constant KPIPE_DEFAULT_TABLE_CAPACITY to 16
     constant KPIPE_MAX_CAPACITY to 65536
+    constant KPIPE_RING_CHUNK to 256
     constant KPIPE_MAX_WAITERS to 256
     constant KPIPE_MAX_COMPLETIONS to 256
     constant KPIPE_MAX_WAITER_BYTES to 1048576
@@ -85,7 +87,7 @@ module SimKpipe
     end
 
     to kp_clamp_table_capacity(kp004_value)
-        set kp004_size to kp_clamp_positive(kp004_value, KPIPE_MAX_PIPES)
+        set kp004_size to kp_clamp_positive(kp004_value, KPIPE_DEFAULT_TABLE_CAPACITY)
         if kp004_size > KPIPE_MAX_PIPES then
             give back KPIPE_MAX_PIPES
         end
@@ -110,11 +112,17 @@ module SimKpipe
     end
 
     to kp_zero_list(kp005_count)
+        set kp005_remaining to kp_ensure_count(kp005_count)
         set kp005_out to []
-        set kp005_i to 0
-        while kp005_i < kp005_count
-            set kp005_out to push(kp005_out, 0)
-            set kp005_i to kp005_i + 1
+        set kp005_block to [0]
+        while kp005_remaining > 0
+            if kp005_remaining mod 2 is 1 then
+                set kp005_out to chain(kp005_out, kp005_block)
+            end
+            set kp005_remaining to floor(kp005_remaining / 2)
+            if kp005_remaining > 0 then
+                set kp005_block to chain(kp005_block, kp005_block)
+            end
         end
         give back kp005_out
     end
@@ -123,23 +131,62 @@ module SimKpipe
         if is_list(kp006_data) is no then
             give back no
         end
-        for each kp006_byte in kp006_data
+        give back kp_bytes_valid_prefix(kp006_data, length(kp006_data))
+    end
+
+    to kp_bytes_valid_prefix(kp006_data, kp006_count)
+        give back kp_bytes_valid_range(kp006_data, 0, kp006_count)
+    end
+
+    to kp_bytes_valid_range(kp006_data, kp006_start, kp006_count)
+        if is_list(kp006_data) is no then
+            give back no
+        end
+        set kp006_begin to kp_ensure_count(kp006_start)
+        if kp006_begin > length(kp006_data) then
+            set kp006_begin to length(kp006_data)
+        end
+        set kp006_limit to kp_ensure_count(kp006_count)
+        if kp006_begin + kp006_limit > length(kp006_data) then
+            set kp006_limit to length(kp006_data) - kp006_begin
+        end
+        set kp006_i to 0
+        while kp006_i < kp006_limit
+            set kp006_byte to kp006_data[kp006_begin + kp006_i]
             if kp_is_integer(kp006_byte) is no then
                 give back no
             end
             if kp006_byte < 0 or kp006_byte > 255 then
                 give back no
             end
+            set kp006_i to kp006_i + 1
         end
         give back yes
     end
 
     to kpipe_ring_new(kp010_capacity)
         set kp010_size to kp_clamp_capacity(kp010_capacity)
+        set kp010_chunked to no
+        set kp010_chunks to []
+        if kp010_size > KPIPE_BUF then
+            set kp010_chunked to yes
+            set kp010_chunk_count to floor((kp010_size + KPIPE_RING_CHUNK - 1) / KPIPE_RING_CHUNK)
+            set kp010_chunks to map(enumerate(kp_zero_list(kp010_chunk_count)), to (kp010_pair)
+                set kp010_chunk_index to kp010_pair[0]
+                set kp010_chunk_len to KPIPE_RING_CHUNK
+                if kp010_chunk_index is kp010_chunk_count - 1 then
+                    set kp010_chunk_len to kp010_size - kp010_chunk_index * KPIPE_RING_CHUNK
+                end
+                give back kp_zero_list(kp010_chunk_len)
+            end)
+        end
         give back {
             kind: "kpipe_ring",
             capacity: kp010_size,
             buffer: kp_zero_list(kp010_size),
+            chunked: kp010_chunked,
+            chunk_size: KPIPE_RING_CHUNK,
+            chunks: kp010_chunks,
             head: 0,
             tail: 0,
             count: 0,
@@ -189,7 +236,7 @@ module SimKpipe
         give back no
     end
 
-    to kpipe_ring_write(kp020_ring, kp020_data)
+    to kp_ring_write_at(kp020_ring, kp020_data, kp020_start)
         if is_list(kp020_data) is no then
             give back {
                 ok: no,
@@ -199,31 +246,71 @@ module SimKpipe
                 reason: "bad_data"
             }
         end
-        if kp_bytes_valid(kp020_data) is no then
-            give back {
-                ok: no,
-                ring: kp020_ring,
-                written: 0,
-                remaining: length(kp020_data),
-                reason: "bad_byte"
-            }
+        set kp020_begin to kp_ensure_count(kp020_start)
+        if kp020_begin > length(kp020_data) then
+            set kp020_begin to length(kp020_data)
         end
-        set kp020_total to length(kp020_data)
+        set kp020_total to length(kp020_data) - kp020_begin
         set kp020_free to kpipe_ring_free(kp020_ring)
         set kp020_take to kp020_total
         if kp020_take > kp020_free then
             set kp020_take to kp020_free
         end
-        set kp020_i to 0
-        while kp020_i < kp020_take
-            set kp020_slot to kp020_ring.tail
-            set kp020_ring.buffer to kp_list_set(kp020_ring.buffer, kp020_slot, kp020_data[kp020_i])
-            set kp020_next to (kp020_slot + 1) mod kp020_ring.capacity
-            set kp020_ring.tail to kp020_next
-            if kp020_next is 0 then
-                set kp020_ring.write_wraps to kp020_ring.write_wraps + 1
+        if kp_bytes_valid_range(kp020_data, kp020_begin, kp020_take) is no then
+            give back {
+                ok: no,
+                ring: kp020_ring,
+                written: 0,
+                remaining: kp020_total,
+                reason: "bad_byte"
+            }
+        end
+        set kp020_end to kp020_ring.tail + kp020_take
+        if kp020_ring.chunked is no then
+            set kp020_new_buffer to map(enumerate(kp020_ring.buffer), to (kp020_pair)
+                set kp020_index to kp020_pair[0]
+                set kp020_value to kp020_pair[1]
+                if kp020_take > 0 then
+                    if kp020_index >= kp020_ring.tail and kp020_index < kp020_end then
+                        set kp020_value to kp020_data[kp020_begin + kp020_index - kp020_ring.tail]
+                    else if kp020_end > kp020_ring.capacity and kp020_index < kp020_end - kp020_ring.capacity then
+                        set kp020_value to kp020_data[kp020_begin + kp020_ring.capacity - kp020_ring.tail + kp020_index]
+                    end
+                end
+                give back kp020_value
+            end)
+            set kp020_ring.buffer to kp020_new_buffer
+        else
+            set kp020_remaining to kp020_take
+            set kp020_offset to 0
+            while kp020_remaining > 0
+                set kp020_slot to (kp020_ring.tail + kp020_offset) mod kp020_ring.capacity
+                set kp020_chunk_index to floor(kp020_slot / kp020_ring.chunk_size)
+                set kp020_chunk_start to kp020_chunk_index * kp020_ring.chunk_size
+                set kp020_old_chunk to kp020_ring.chunks[kp020_chunk_index]
+                set kp020_chunk_len to length(kp020_old_chunk)
+                set kp020_within to kp020_slot - kp020_chunk_start
+                set kp020_seg to kp020_remaining
+                if kp020_seg > kp020_chunk_len - kp020_within then
+                    set kp020_seg to kp020_chunk_len - kp020_within
+                end
+                set kp020_new_chunk to map(enumerate(kp020_old_chunk), to (kp020_pair)
+                    set kp020_local to kp020_pair[0]
+                    set kp020_value to kp020_pair[1]
+                    if kp020_local >= kp020_within and kp020_local < kp020_within + kp020_seg then
+                        set kp020_value to kp020_data[kp020_begin + kp020_offset + kp020_local - kp020_within]
+                    end
+                    give back kp020_value
+                end)
+                set kp020_ring.chunks to kp_list_set(kp020_ring.chunks, kp020_chunk_index, kp020_new_chunk)
+                set kp020_offset to kp020_offset + kp020_seg
+                set kp020_remaining to kp020_remaining - kp020_seg
             end
-            set kp020_i to kp020_i + 1
+        end
+        set kp020_next to (kp020_ring.tail + kp020_take) mod kp020_ring.capacity
+        set kp020_ring.tail to kp020_next
+        if kp020_take > 0 and kp020_end >= kp020_ring.capacity then
+            set kp020_ring.write_wraps to kp020_ring.write_wraps + 1
         end
         set kp020_ring.count to kp020_ring.count + kp020_take
         if kp020_ring.count > kp020_ring.high_water then
@@ -255,23 +342,33 @@ module SimKpipe
         }
     end
 
+    to kpipe_ring_write(kp020_ring, kp020_data)
+        give back kp_ring_write_at(kp020_ring, kp020_data, 0)
+    end
+
+    to kp_ring_slot_value(kp021_ring, kp021_slot)
+        if kp021_ring.chunked is no then
+            give back kp021_ring.buffer[kp021_slot]
+        end
+        set kp021_chunk_index to floor(kp021_slot / kp021_ring.chunk_size)
+        set kp021_local to kp021_slot - kp021_chunk_index * kp021_ring.chunk_size
+        give back kp021_ring.chunks[kp021_chunk_index][kp021_local]
+    end
+
     to kpipe_ring_read(kp021_ring, kp021_count)
         set kp021_want to kp_ensure_count(kp021_count)
         set kp021_take to kp021_want
         if kp021_take > kp021_ring.count then
             set kp021_take to kp021_ring.count
         end
-        set kp021_data to []
-        set kp021_i to 0
-        while kp021_i < kp021_take
-            set kp021_slot to kp021_ring.head
-            set kp021_data to push(kp021_data, kp021_ring.buffer[kp021_slot])
-            set kp021_next to (kp021_slot + 1) mod kp021_ring.capacity
-            set kp021_ring.head to kp021_next
-            if kp021_next is 0 then
-                set kp021_ring.read_wraps to kp021_ring.read_wraps + 1
-            end
-            set kp021_i to kp021_i + 1
+        set kp021_data to map(enumerate(kp_zero_list(kp021_take)), to (kp021_pair)
+            set kp021_slot to (kp021_ring.head + kp021_pair[0]) mod kp021_ring.capacity
+            give back kp_ring_slot_value(kp021_ring, kp021_slot)
+        end)
+        set kp021_wrap to kp021_ring.head + kp021_take
+        set kp021_ring.head to kp021_wrap mod kp021_ring.capacity
+        if kp021_take > 0 and kp021_wrap >= kp021_ring.capacity then
+            set kp021_ring.read_wraps to kp021_ring.read_wraps + 1
         end
         set kp021_ring.count to kp021_ring.count - kp021_take
         set kp021_ring.bytes_read to kp021_ring.bytes_read + kp021_take
@@ -305,13 +402,10 @@ module SimKpipe
         if kp022_take > kp022_ring.count then
             set kp022_take to kp022_ring.count
         end
-        set kp022_data to []
-        set kp022_i to 0
-        while kp022_i < kp022_take
-            set kp022_slot to (kp022_ring.head + kp022_i) mod kp022_ring.capacity
-            set kp022_data to push(kp022_data, kp022_ring.buffer[kp022_slot])
-            set kp022_i to kp022_i + 1
-        end
+        set kp022_data to map(enumerate(kp_zero_list(kp022_take)), to (kp022_pair)
+            set kp022_slot to (kp022_ring.head + kp022_pair[0]) mod kp022_ring.capacity
+            give back kp_ring_slot_value(kp022_ring, kp022_slot)
+        end)
         give back {
             ok: yes,
             ring: kp022_ring,
@@ -329,6 +423,11 @@ module SimKpipe
 
     to kpipe_ring_clear(kp024_ring)
         set kp024_ring.buffer to kp_zero_list(kp024_ring.capacity)
+        if kp024_ring.chunked is yes then
+            set kp024_ring.chunks to map(enumerate(kp024_ring.chunks), to (kp024_pair)
+                give back kp_zero_list(length(kp024_pair[1]))
+            end)
+        end
         set kp024_ring.head to 0
         set kp024_ring.tail to 0
         set kp024_ring.count to 0
@@ -467,13 +566,20 @@ module SimKpipe
         }
     end
 
+    to kp_completions_full(kp045_pipe)
+        if length(kp045_pipe.completions) >= KPIPE_MAX_COMPLETIONS then
+            give back yes
+        end
+        give back no
+    end
+
     to kpipe_add_completion(kp045_pipe, kp045_completion)
         if is_list(kp045_pipe.completions) is no then
             set kp045_pipe.completions to []
         end
-        while length(kp045_pipe.completions) >= KPIPE_MAX_COMPLETIONS
-            set kp045_pipe.completions to kp_list_remove_at(kp045_pipe.completions, 0)
+        if kp_completions_full(kp045_pipe) is yes then
             set kp045_pipe.completions_dropped to kp045_pipe.completions_dropped + 1
+            give back kp045_pipe
         end
         set kp045_pipe.completions to push(kp045_pipe.completions, kp045_completion)
         give back kp045_pipe
@@ -483,27 +589,31 @@ module SimKpipe
         set kp050_progress to yes
         while kp050_progress is yes and length(kp050_pipe.read_waiters) > 0 and kp050_pipe.buffer.count > 0
             set kp050_progress to no
-            set kp050_waiter to kp050_pipe.read_waiters[0]
-            set kp050_pipe.read_waiters to kp_list_remove_at(kp050_pipe.read_waiters, 0)
-            set kp050_result to kpipe_ring_read(kp050_pipe.buffer, kp050_waiter.count)
-            set kp050_pipe.buffer to kp050_result.ring
-            if kp050_result.count > 0 then
-                set kp050_pipe.reads to kp050_pipe.reads + 1
-                set kp050_pipe.bytes_read to kp050_pipe.bytes_read + kp050_result.count
-                set kp050_pipe.woken_readers to kp050_pipe.woken_readers + 1
+            if kp_completions_full(kp050_pipe) is yes then
+                set kp050_progress to no
+            else
+                set kp050_waiter to kp050_pipe.read_waiters[0]
+                set kp050_pipe.read_waiters to kp_list_remove_at(kp050_pipe.read_waiters, 0)
+                set kp050_result to kpipe_ring_read(kp050_pipe.buffer, kp050_waiter.count)
+                set kp050_pipe.buffer to kp050_result.ring
+                if kp050_result.count > 0 then
+                    set kp050_pipe.reads to kp050_pipe.reads + 1
+                    set kp050_pipe.bytes_read to kp050_pipe.bytes_read + kp050_result.count
+                    set kp050_pipe.woken_readers to kp050_pipe.woken_readers + 1
+                end
+                set kp050_pipe.last_reason to "ok"
+                set kp050_pipe to kpipe_add_completion(kp050_pipe, {
+                    tid: kp050_waiter.tid,
+                    kind: READ_END,
+                    ok: yes,
+                    data: kp050_result.data,
+                    count: kp050_result.count,
+                    remaining: kp050_result.remaining,
+                    eof: no,
+                    reason: "ok"
+                })
+                set kp050_progress to yes
             end
-            set kp050_pipe.last_reason to "ok"
-            set kp050_pipe to kpipe_add_completion(kp050_pipe, {
-                tid: kp050_waiter.tid,
-                kind: READ_END,
-                ok: yes,
-                data: kp050_result.data,
-                count: kp050_result.count,
-                remaining: kp050_result.remaining,
-                eof: no,
-                reason: "ok"
-            })
-            set kp050_progress to yes
         end
         give back kp050_pipe
     end
@@ -512,42 +622,22 @@ module SimKpipe
         set kp051_progress to yes
         while kp051_progress is yes and length(kp051_pipe.write_waiters) > 0
             set kp051_progress to no
-            set kp051_waiter to kp051_pipe.write_waiters[0]
-            set kp051_total to length(kp051_waiter.data)
-            if kp051_total is 0 then
-                set kp051_pipe.write_waiters to kp_list_remove_at(kp051_pipe.write_waiters, 0)
-                set kp051_pipe.woken_writers to kp051_pipe.woken_writers + 1
-                set kp051_pipe to kpipe_add_completion(kp051_pipe, {
-                    tid: kp051_waiter.tid,
-                    kind: WRITE_END,
-                    ok: yes,
-                    written: kp051_waiter.written,
-                    remaining: 0,
-                    reason: "ok",
-                    signal: 0
-                })
-                set kp051_progress to yes
-            else if kp051_total <= KPIPE_BUF and kp051_total > kpipe_ring_free(kp051_pipe.buffer) then
-                set kp051_progress to no
-            else if kpipe_ring_free(kp051_pipe.buffer) <= 0 then
+            if kp_completions_full(kp051_pipe) is yes then
                 set kp051_progress to no
             else
-                set kp051_result to kpipe_ring_write(kp051_pipe.buffer, kp051_waiter.data)
-                set kp051_pipe.buffer to kp051_result.ring
-                if kp051_result.written > 0 then
-                    set kp051_pipe.writes to kp051_pipe.writes + 1
-                    set kp051_pipe.bytes_written to kp051_pipe.bytes_written + kp051_result.written
-                    if kp051_total <= KPIPE_BUF then
-                        set kp051_pipe.atomic_writes to kp051_pipe.atomic_writes + 1
-                    else if kp051_result.written < kp051_total then
-                        set kp051_pipe.partial_writes to kp051_pipe.partial_writes + 1
-                    end
+                set kp051_waiter to kp051_pipe.write_waiters[0]
+                set kp051_offset to kp051_waiter.offset
+                if kp051_offset is nothing then
+                    set kp051_offset to 0
                 end
-                set kp051_waiter.written to kp051_waiter.written + kp051_result.written
-                if kp051_result.remaining is 0 then
+                set kp051_total to length(kp051_waiter.data) - kp051_offset
+                set kp051_limit to KPIPE_BUF
+                if kp051_pipe.capacity < kp051_limit then
+                    set kp051_limit to kp051_pipe.capacity
+                end
+                if kp051_total is 0 then
                     set kp051_pipe.write_waiters to kp_list_remove_at(kp051_pipe.write_waiters, 0)
                     set kp051_pipe.woken_writers to kp051_pipe.woken_writers + 1
-                    set kp051_pipe.last_reason to "ok"
                     set kp051_pipe to kpipe_add_completion(kp051_pipe, {
                         tid: kp051_waiter.tid,
                         kind: WRITE_END,
@@ -558,15 +648,139 @@ module SimKpipe
                         signal: 0
                     })
                     set kp051_progress to yes
-                else
-                    set kp051_waiter.data to kp_list_slice_from(kp051_waiter.data, kp051_result.written)
-                    set kp051_pipe.write_waiters to kp_list_set(kp051_pipe.write_waiters, 0, kp051_waiter)
+                else if kp051_total <= kp051_limit and kp051_total > kpipe_ring_free(kp051_pipe.buffer) then
                     set kp051_progress to no
+                else if kpipe_ring_free(kp051_pipe.buffer) <= 0 then
+                    set kp051_progress to no
+                else
+                    set kp051_result to kp_ring_write_at(kp051_pipe.buffer, kp051_waiter.data, kp051_offset)
+                    set kp051_pipe.buffer to kp051_result.ring
+                    if kp051_result.reason is "bad_byte" then
+                        set kp051_pipe.write_waiters to kp_list_remove_at(kp051_pipe.write_waiters, 0)
+                        set kp051_pipe.woken_writers to kp051_pipe.woken_writers + 1
+                        set kp051_pipe.last_reason to "bad_byte"
+                        set kp051_pipe to kpipe_add_completion(kp051_pipe, {
+                            tid: kp051_waiter.tid,
+                            kind: WRITE_END,
+                            ok: no,
+                            written: kp051_waiter.written,
+                            remaining: kp051_total,
+                            reason: "bad_byte",
+                            signal: 0
+                        })
+                        set kp051_progress to yes
+                    else
+                        if kp051_result.written > 0 then
+                            set kp051_pipe.writes to kp051_pipe.writes + 1
+                            set kp051_pipe.bytes_written to kp051_pipe.bytes_written + kp051_result.written
+                            if kp051_total <= kp051_limit then
+                                set kp051_pipe.atomic_writes to kp051_pipe.atomic_writes + 1
+                            else if kp051_result.written < kp051_total then
+                                set kp051_pipe.partial_writes to kp051_pipe.partial_writes + 1
+                            end
+                        end
+                        set kp051_waiter.written to kp051_waiter.written + kp051_result.written
+                        if kp051_result.remaining is 0 then
+                            set kp051_pipe.write_waiters to kp_list_remove_at(kp051_pipe.write_waiters, 0)
+                            set kp051_pipe.woken_writers to kp051_pipe.woken_writers + 1
+                            set kp051_pipe.last_reason to "ok"
+                            set kp051_pipe to kpipe_add_completion(kp051_pipe, {
+                                tid: kp051_waiter.tid,
+                                kind: WRITE_END,
+                                ok: yes,
+                                written: kp051_waiter.written,
+                                remaining: 0,
+                                reason: "ok",
+                                signal: 0
+                            })
+                            set kp051_progress to yes
+                        else
+                            set kp051_waiter.offset to kp051_offset + kp051_result.written
+                            set kp051_pipe.write_waiters to kp_list_set(kp051_pipe.write_waiters, 0, kp051_waiter)
+                            set kp051_progress to no
+                        end
+                    end
                 end
             end
         end
         set kp051_pipe to kpipe_service_readers(kp051_pipe)
         give back kp051_pipe
+    end
+
+    to kpipe_service_closed(kp049_pipe)
+        if kp049_pipe.read_open is no then
+            while length(kp049_pipe.read_waiters) > 0 and kp_completions_full(kp049_pipe) is no
+                set kp049_reader to kp049_pipe.read_waiters[0]
+                set kp049_pipe.read_waiters to kp_list_remove_at(kp049_pipe.read_waiters, 0)
+                set kp049_pipe to kpipe_add_completion(kp049_pipe, {
+                    tid: kp049_reader.tid,
+                    kind: READ_END,
+                    ok: no,
+                    data: [],
+                    count: 0,
+                    remaining: 0,
+                    eof: no,
+                    reason: "bad_fd"
+                })
+            end
+            while length(kp049_pipe.write_waiters) > 0 and kp_completions_full(kp049_pipe) is no
+                set kp049_writer to kp049_pipe.write_waiters[0]
+                set kp049_pipe.write_waiters to kp_list_remove_at(kp049_pipe.write_waiters, 0)
+                set kp049_pipe.epipes to kp049_pipe.epipes + 1
+                set kp049_pipe.sigpipe_pending to kp049_pipe.sigpipe_pending + 1
+                set kp049_pipe to kpipe_add_completion(kp049_pipe, {
+                    tid: kp049_writer.tid,
+                    kind: WRITE_END,
+                    ok: no,
+                    written: kp049_writer.written,
+                    remaining: length(kp049_writer.data),
+                    reason: "broken_pipe",
+                    signal: SIGPIPE
+                })
+            end
+        end
+        if kp049_pipe.write_open is no then
+            while length(kp049_pipe.write_waiters) > 0 and kp_completions_full(kp049_pipe) is no
+                set kp049_closing_writer to kp049_pipe.write_waiters[0]
+                set kp049_pipe.write_waiters to kp_list_remove_at(kp049_pipe.write_waiters, 0)
+                set kp049_pipe to kpipe_add_completion(kp049_pipe, {
+                    tid: kp049_closing_writer.tid,
+                    kind: WRITE_END,
+                    ok: no,
+                    written: kp049_closing_writer.written,
+                    remaining: length(kp049_closing_writer.data),
+                    reason: "bad_fd",
+                    signal: 0
+                })
+            end
+            set kp049_pipe to kpipe_service_readers(kp049_pipe)
+            while length(kp049_pipe.read_waiters) > 0 and kp_completions_full(kp049_pipe) is no
+                set kp049_waiter to kp049_pipe.read_waiters[0]
+                set kp049_pipe.read_waiters to kp_list_remove_at(kp049_pipe.read_waiters, 0)
+                set kp049_pipe.eofs to kp049_pipe.eofs + 1
+                set kp049_pipe.woken_readers to kp049_pipe.woken_readers + 1
+                set kp049_pipe to kpipe_add_completion(kp049_pipe, {
+                    tid: kp049_waiter.tid,
+                    kind: READ_END,
+                    ok: yes,
+                    data: [],
+                    count: 0,
+                    remaining: 0,
+                    eof: yes,
+                    reason: "eof"
+                })
+            end
+        end
+        give back kp049_pipe
+    end
+
+    to kpipe_service_pending(kp049b_pipe)
+        if kp049b_pipe.read_open is yes and kp049b_pipe.write_open is yes then
+            set kp049b_pipe to kpipe_service_writers(kp049b_pipe)
+        else
+            set kp049b_pipe to kpipe_service_closed(kp049b_pipe)
+        end
+        give back kp049b_pipe
     end
 
     to kpipe_write(kp052_pipe, kp052_data)
@@ -583,13 +797,25 @@ module SimKpipe
                 signal: 0
             }
         end
-        if kp_bytes_valid(kp052_data) is no then
+        set kp052_total to length(kp052_data)
+        set kp052_free to kpipe_ring_free(kp052_pipe.buffer)
+        set kp052_limit to KPIPE_BUF
+        if kp052_pipe.capacity < kp052_limit then
+            set kp052_limit to kp052_pipe.capacity
+        end
+        set kp052_validate to kp052_total
+        if kp052_total <= kp052_limit and kp052_total > kp052_free then
+            set kp052_validate to 0
+        else if kp052_validate > kp052_free then
+            set kp052_validate to kp052_free
+        end
+        if kp_bytes_valid_prefix(kp052_data, kp052_validate) is no then
             set kp052_pipe.last_reason to "bad_byte"
             give back {
                 ok: no,
                 pipe: kp052_pipe,
                 written: 0,
-                remaining: length(kp052_data),
+                remaining: kp052_total,
                 reason: "bad_byte",
                 eof: no,
                 blocked: no,
@@ -625,7 +851,7 @@ module SimKpipe
             }
         end
         set kp052_total to length(kp052_data)
-        if kp052_total <= KPIPE_BUF and kp052_total > kpipe_ring_free(kp052_pipe.buffer) then
+        if kp052_total <= kp052_limit and kp052_total > kpipe_ring_free(kp052_pipe.buffer) then
             set kp052_pipe.blocked_writes to kp052_pipe.blocked_writes + 1
             set kp052_pipe.last_reason to "would_block"
             give back {
@@ -646,7 +872,7 @@ module SimKpipe
         end
         set kp052_pipe.bytes_written to kp052_pipe.bytes_written + kp052_result.written
         if kp052_result.written > 0 then
-            if kp052_total <= KPIPE_BUF then
+            if kp052_total <= kp052_limit then
                 if kp052_result.written < kp052_total then
                     set kp052_pipe.partial_writes to kp052_pipe.partial_writes + 1
                 else
@@ -828,7 +1054,8 @@ module SimKpipe
             set kp057_pipe.write_waiters to push(kp057_pipe.write_waiters, {
                 tid: kp057_tid,
                 data: kp057_data,
-                written: 0
+                written: 0,
+                offset: 0
             })
             set kp057_pipe.last_reason to "would_block"
             give back {
@@ -866,6 +1093,7 @@ module SimKpipe
         end
         set kp058_completion to kp058_pipe.completions[kp058_found]
         set kp058_pipe.completions to kp_list_remove_at(kp058_pipe.completions, kp058_found)
+        set kp058_pipe to kpipe_service_pending(kp058_pipe)
         give back {
             ok: yes,
             pipe: kp058_pipe,
@@ -879,35 +1107,7 @@ module SimKpipe
             give back {ok: no, pipe: kp059_pipe, endpoint: READ_END, reason: "already_closed"}
         end
         set kp059_pipe.read_open to no
-        while length(kp059_pipe.read_waiters) > 0
-            set kp059_waiter to kp059_pipe.read_waiters[0]
-            set kp059_pipe.read_waiters to kp_list_remove_at(kp059_pipe.read_waiters, 0)
-            set kp059_pipe to kpipe_add_completion(kp059_pipe, {
-                tid: kp059_waiter.tid,
-                kind: READ_END,
-                ok: no,
-                data: [],
-                count: 0,
-                remaining: 0,
-                eof: no,
-                reason: "bad_fd"
-            })
-        end
-        while length(kp059_pipe.write_waiters) > 0
-            set kp059_writer to kp059_pipe.write_waiters[0]
-            set kp059_pipe.write_waiters to kp_list_remove_at(kp059_pipe.write_waiters, 0)
-            set kp059_pipe.epipes to kp059_pipe.epipes + 1
-            set kp059_pipe.sigpipe_pending to kp059_pipe.sigpipe_pending + 1
-            set kp059_pipe to kpipe_add_completion(kp059_pipe, {
-                tid: kp059_writer.tid,
-                kind: WRITE_END,
-                ok: no,
-                written: kp059_writer.written,
-                remaining: length(kp059_writer.data),
-                reason: "broken_pipe",
-                signal: SIGPIPE
-            })
-        end
+        set kp059_pipe to kpipe_service_closed(kp059_pipe)
         if kp059_pipe.write_open is no then
             set kp059_pipe.closed to yes
         end
@@ -919,36 +1119,7 @@ module SimKpipe
             give back {ok: no, pipe: kp060_pipe, endpoint: WRITE_END, reason: "already_closed"}
         end
         set kp060_pipe.write_open to no
-        while length(kp060_pipe.write_waiters) > 0
-            set kp060_writer to kp060_pipe.write_waiters[0]
-            set kp060_pipe.write_waiters to kp_list_remove_at(kp060_pipe.write_waiters, 0)
-            set kp060_pipe to kpipe_add_completion(kp060_pipe, {
-                tid: kp060_writer.tid,
-                kind: WRITE_END,
-                ok: no,
-                written: kp060_writer.written,
-                remaining: length(kp060_writer.data),
-                reason: "bad_fd",
-                signal: 0
-            })
-        end
-        set kp060_pipe to kpipe_service_readers(kp060_pipe)
-        while length(kp060_pipe.read_waiters) > 0
-            set kp060_waiter to kp060_pipe.read_waiters[0]
-            set kp060_pipe.read_waiters to kp_list_remove_at(kp060_pipe.read_waiters, 0)
-            set kp060_pipe.eofs to kp060_pipe.eofs + 1
-            set kp060_pipe.woken_readers to kp060_pipe.woken_readers + 1
-            set kp060_pipe to kpipe_add_completion(kp060_pipe, {
-                tid: kp060_waiter.tid,
-                kind: READ_END,
-                ok: yes,
-                data: [],
-                count: 0,
-                remaining: 0,
-                eof: yes,
-                reason: "eof"
-            })
-        end
+        set kp060_pipe to kpipe_service_closed(kp060_pipe)
         if kp060_pipe.read_open is no then
             set kp060_pipe.closed to yes
         end
@@ -1030,7 +1201,7 @@ module SimKpipe
             set kp073_table.free_fds to kp_list_remove_at(kp073_table.free_fds, 0)
             set kp073_table.free_fds to kp_list_remove_at(kp073_table.free_fds, 0)
         else if length(kp073_table.free_fds) is 1 then
-            if kp073_table.next_fd > KPIPE_FD_MAX then
+            if kp073_table.next_fd >= KPIPE_FD_MAX then
                 give back {
                     ok: no,
                     table: kp073_table,
@@ -1060,6 +1231,9 @@ module SimKpipe
             set kp073_read_fd to kp073_table.next_fd
             set kp073_write_fd to kp073_table.next_fd + 1
             set kp073_table.next_fd to kp073_table.next_fd + 2
+            if kp073_table.next_fd > KPIPE_FD_MAX then
+                set kp073_table.next_fd to KPIPE_FD_MAX
+            end
         end
         set kp073_pipe to kpipe_new_with_fds(kp073_capacity, kp073_read_fd, kp073_write_fd)
         set kp073_table.pipes to push(kp073_table.pipes, kp073_pipe)

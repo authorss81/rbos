@@ -620,7 +620,8 @@ test "kpipe-ringbuf: capacity rejects non-integers and caps huge requests"
     expect SimKpipe.kpipe_new(nothing).capacity to be KPIPE_DEFAULT_CAPACITY
     expect SimKpipe.kpipe_new(1000000000).capacity to be KPIPE_MAX_CAPACITY
     expect SimKpipe.kpipe_table_new(1000000000).capacity to be KPIPE_MAX_PIPES
-    expect SimKpipe.kpipe_table_new(2.5).capacity to be KPIPE_MAX_PIPES
+    expect SimKpipe.kpipe_table_new(2.5).capacity to be KPIPE_DEFAULT_TABLE_CAPACITY
+    expect SimKpipe.kpipe_table_new(nothing).capacity to be KPIPE_DEFAULT_TABLE_CAPACITY
 end
 
 test "kpipe-ringbuf: payload validation rejects non-lists and non-integer bytes"
@@ -895,4 +896,283 @@ test "kpipe-ringbuf: take completion and double-close on missing fds are clean e
     set c2 to SimKpipe.kpipe_table_close(table, opened.read_fd)
     expect c2.ok to be no
     expect c2.reason to be "bad_fd"
+end
+
+test "kpipe-ringbuf: blocking writes in the capacity-plus-one to KPIPE_BUF band make progress"
+    import SimKpipe
+    set pipe to SimKpipe.kpipe_new(4)
+    set filled to SimKpipe.kpipe_write(pipe, [10, 11, 12, 13])
+    set pipe to filled.pipe
+    set waiting to SimKpipe.kpipe_write_block(pipe, [1, 2, 3, 4, 5], 21)
+    expect waiting.blocked to be yes
+    expect waiting.remaining to be 5
+    set pipe to waiting.pipe
+    expect SimKpipe.kpipe_write_waiters(pipe) to be 1
+
+    set read1 to SimKpipe.kpipe_read(pipe, 4)
+    expect read1.data to be [10, 11, 12, 13]
+    set pipe to read1.pipe
+    expect SimKpipe.kpipe_write_waiters(pipe) to be 1
+    expect SimKpipe.kpipe_buffered(pipe) to be 4
+
+    set read2 to SimKpipe.kpipe_read(pipe, 4)
+    expect read2.data to be [1, 2, 3, 4]
+    set pipe to read2.pipe
+    expect SimKpipe.kpipe_write_waiters(pipe) to be 0
+    expect SimKpipe.kpipe_buffered(pipe) to be 1
+    set taken to SimKpipe.kpipe_take_completion(pipe, 21)
+    expect taken.ok to be yes
+    expect taken.completion.written to be 5
+    expect taken.completion.remaining to be 0
+    set tail to SimKpipe.kpipe_read(taken.pipe, 4)
+    expect tail.data to be [5]
+
+    set band to SimKpipe.kpipe_new(4)
+    set fill to SimKpipe.kpipe_write(band, [1, 2, 3, 4])
+    set band to fill.pipe
+    set big to []
+    set i to 0
+    while i < KPIPE_BUF
+        set big to push(big, 7)
+        set i to i + 1
+    end
+    set queued to SimKpipe.kpipe_write_block(band, big, 22)
+    expect queued.blocked to be yes
+    expect queued.remaining to be KPIPE_BUF
+    set band to queued.pipe
+    set guard to 0
+    while SimKpipe.kpipe_write_waiters(band) > 0 and guard < KPIPE_BUF * 2
+        set drain to SimKpipe.kpipe_read(band, 4)
+        expect drain.ok to be yes
+        set band to drain.pipe
+        set guard to guard + 1
+    end
+    expect SimKpipe.kpipe_write_waiters(band) to be 0
+    set done to SimKpipe.kpipe_take_completion(band, 22)
+    expect done.ok to be yes
+    expect done.completion.written to be KPIPE_BUF
+    expect done.completion.remaining to be 0
+end
+
+test "kpipe-ringbuf: full-capacity ring writes batch slots without losing order"
+    import SimKpipe
+    set ring to SimKpipe.kpipe_ring_new(KPIPE_MAX_CAPACITY)
+    set data to []
+    set i to 0
+    while i < KPIPE_MAX_CAPACITY
+        set data to push(data, i mod 256)
+        set i to i + 1
+    end
+    set written to SimKpipe.kpipe_ring_write(ring, data)
+    expect written.ok to be yes
+    expect written.written to be KPIPE_MAX_CAPACITY
+    expect written.remaining to be 0
+    expect SimKpipe.kpipe_ring_count(written.ring) to be KPIPE_MAX_CAPACITY
+    set peeked to SimKpipe.kpipe_ring_peek(written.ring, 4)
+    expect peeked.data to be [0, 1, 2, 3]
+    set read to SimKpipe.kpipe_ring_read(written.ring, KPIPE_MAX_CAPACITY)
+    expect read.ok to be yes
+    expect read.count to be KPIPE_MAX_CAPACITY
+    expect read.data[0] to be 0
+    expect read.data[KPIPE_MAX_CAPACITY - 1] to be 255
+    expect SimKpipe.kpipe_ring_count(read.ring) to be 0
+end
+
+test "kpipe-ringbuf: payload validation covers only the writable prefix"
+    import SimKpipe
+    set ring to SimKpipe.kpipe_ring_new(4)
+    set first to SimKpipe.kpipe_ring_write(ring, [1, 2])
+    set ring to first.ring
+    set second to SimKpipe.kpipe_ring_write(ring, [3, 4, 300, 9])
+    expect second.ok to be yes
+    expect second.written to be 2
+    expect second.remaining to be 2
+    expect second.reason to be "partial"
+    expect SimKpipe.kpipe_ring_to_list(second.ring) to be [1, 2, 3, 4]
+
+    set pipe to SimKpipe.kpipe_new(4)
+    set filled to SimKpipe.kpipe_write(pipe, [1, 2])
+    set pipe to filled.pipe
+    set partial to SimKpipe.kpipe_write(pipe, [3, 4, 300, 9, 10])
+    expect partial.ok to be yes
+    expect partial.written to be 2
+    expect partial.remaining to be 3
+    expect partial.reason to be "partial"
+    expect partial.pipe.buffer.count to be 4
+
+    set bad to SimKpipe.kpipe_ring_write(SimKpipe.kpipe_ring_new(4), [1, 256, 3])
+    expect bad.ok to be no
+    expect bad.reason to be "bad_byte"
+    expect bad.written to be 0
+end
+
+test "kpipe-ringbuf: completion overflow backpressures readers instead of dropping results"
+    import SimKpipe
+    set pipe to SimKpipe.kpipe_new(4)
+    set c to 0
+    while c < KPIPE_MAX_COMPLETIONS
+        set pipe to SimKpipe.kpipe_add_completion(pipe, {
+            tid: 1000 + c,
+            kind: READ_END,
+            ok: yes,
+            data: [],
+            count: 0,
+            remaining: 0,
+            eof: no,
+            reason: "ok"
+        })
+        set c to c + 1
+    end
+    set waiting to SimKpipe.kpipe_read_block(pipe, 2, 55)
+    expect waiting.blocked to be yes
+    set pipe to waiting.pipe
+    set written to SimKpipe.kpipe_write(pipe, [1, 2])
+    set pipe to written.pipe
+    expect SimKpipe.kpipe_read_waiters(pipe) to be 1
+    expect SimKpipe.kpipe_buffered(pipe) to be 2
+    expect SimKpipe.kpipe_completion_count(pipe) to be KPIPE_MAX_COMPLETIONS
+    expect pipe.completions_dropped to be 0
+
+    set taken to SimKpipe.kpipe_take_completion(pipe, 1000)
+    expect taken.ok to be yes
+    set pipe to taken.pipe
+    expect SimKpipe.kpipe_read_waiters(pipe) to be 0
+    expect SimKpipe.kpipe_buffered(pipe) to be 0
+    expect SimKpipe.kpipe_completion_count(pipe) to be KPIPE_MAX_COMPLETIONS
+    set got to SimKpipe.kpipe_take_completion(pipe, 55)
+    expect got.ok to be yes
+    expect got.completion.data to be [1, 2]
+end
+
+test "kpipe-ringbuf: completion overflow backpressures writers instead of losing wakeups"
+    import SimKpipe
+    set pipe to SimKpipe.kpipe_new(4)
+    set c to 0
+    while c < KPIPE_MAX_COMPLETIONS
+        set pipe to SimKpipe.kpipe_add_completion(pipe, {
+            tid: 2000 + c,
+            kind: WRITE_END,
+            ok: yes,
+            written: 0,
+            remaining: 0,
+            reason: "ok",
+            signal: 0
+        })
+        set c to c + 1
+    end
+    set filled to SimKpipe.kpipe_write(pipe, [1, 2, 3, 4])
+    set pipe to filled.pipe
+    set waiting to SimKpipe.kpipe_write_block(pipe, [9], 77)
+    expect waiting.blocked to be yes
+    set pipe to waiting.pipe
+    set read1 to SimKpipe.kpipe_read(pipe, 2)
+    expect read1.data to be [1, 2]
+    set pipe to read1.pipe
+    expect SimKpipe.kpipe_write_waiters(pipe) to be 1
+    expect SimKpipe.kpipe_buffered(pipe) to be 2
+    expect SimKpipe.kpipe_completion_count(pipe) to be KPIPE_MAX_COMPLETIONS
+
+    set taken to SimKpipe.kpipe_take_completion(pipe, 2000)
+    expect taken.ok to be yes
+    set pipe to taken.pipe
+    expect SimKpipe.kpipe_write_waiters(pipe) to be 0
+    expect SimKpipe.kpipe_buffered(pipe) to be 3
+    set got to SimKpipe.kpipe_take_completion(pipe, 77)
+    expect got.ok to be yes
+    expect got.completion.written to be 1
+    expect got.completion.remaining to be 0
+end
+
+test "kpipe-ringbuf: completion queue rejects new entries without evicting old results"
+    import SimKpipe
+    set pipe to SimKpipe.kpipe_new(4)
+    set c to 0
+    while c < KPIPE_MAX_COMPLETIONS
+        set pipe to SimKpipe.kpipe_add_completion(pipe, {
+            tid: 3000 + c,
+            kind: READ_END,
+            ok: yes,
+            data: [],
+            count: 0,
+            remaining: 0,
+            eof: no,
+            reason: "ok"
+        })
+        set c to c + 1
+    end
+    set pipe to SimKpipe.kpipe_add_completion(pipe, {
+        tid: 9999,
+        kind: READ_END,
+        ok: yes,
+        data: [],
+        count: 0,
+        remaining: 0,
+        eof: no,
+        reason: "ok"
+    })
+    expect SimKpipe.kpipe_completion_count(pipe) to be KPIPE_MAX_COMPLETIONS
+    expect pipe.completions_dropped to be 1
+    set oldest to SimKpipe.kpipe_take_completion(pipe, 3000)
+    expect oldest.ok to be yes
+    expect SimKpipe.kpipe_take_completion(oldest.pipe, 9999).ok to be no
+end
+
+test "kpipe-ringbuf: descriptor allocation never advances next_fd out of range"
+    import SimKpipe
+    set table to SimKpipe.kpipe_table_new(2)
+    set table.next_fd to KPIPE_FD_MAX - 1
+    set opened to SimKpipe.kpipe_table_open(table, 4)
+    expect opened.ok to be yes
+    expect opened.read_fd to be KPIPE_FD_MAX - 1
+    expect opened.write_fd to be KPIPE_FD_MAX
+    expect opened.table.next_fd to be KPIPE_FD_MAX
+
+    set one to SimKpipe.kpipe_table_new(2)
+    set one.next_fd to KPIPE_FD_MAX
+    set one.free_fds to [7]
+    set denied to SimKpipe.kpipe_table_open(one, 4)
+    expect denied.ok to be no
+    expect denied.reason to be "fd_exhausted"
+end
+
+
+test "kpipe-ringbuf: chunked rings preserve order across wrap and short final chunks"
+    import SimKpipe
+    set ring to SimKpipe.kpipe_ring_new(KPIPE_BUF + 1)
+    set first to []
+    set i to 0
+    while i < 3000
+        set first to push(first, i mod 256)
+        set i to i + 1
+    end
+    set written to SimKpipe.kpipe_ring_write(ring, first)
+    expect written.ok to be yes
+    expect written.written to be 3000
+    set drained to SimKpipe.kpipe_ring_read(written.ring, 2500)
+    expect drained.data[0] to be 0
+    expect drained.data[2499] to be 2499 mod 256
+    set ring to drained.ring
+    set second to []
+    set j to 0
+    while j < 3000
+        set second to push(second, j mod 256)
+        set j to j + 1
+    end
+    set wrapped to SimKpipe.kpipe_ring_write(ring, second)
+    expect wrapped.ok to be yes
+    expect wrapped.written to be 3000
+    expect SimKpipe.kpipe_ring_count(wrapped.ring) to be 3500
+    set all to SimKpipe.kpipe_ring_read(wrapped.ring, 3500)
+    expect all.count to be 3500
+    expect all.data[0] to be 2500 mod 256
+    expect all.data[499] to be 2999 mod 256
+    expect all.data[500] to be 0
+    expect all.data[3499] to be 2999 mod 256
+    expect SimKpipe.kpipe_ring_count(all.ring) to be 0
+
+    set cleared to SimKpipe.kpipe_ring_clear(wrapped.ring)
+    expect SimKpipe.kpipe_ring_count(cleared) to be 0
+    set after to SimKpipe.kpipe_ring_write(cleared, [9, 8, 7])
+    expect after.ok to be yes
+    expect SimKpipe.kpipe_ring_to_list(after.ring) to be [9, 8, 7]
 end
