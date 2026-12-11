@@ -7,6 +7,9 @@ cd "$ROOT"
 cmd="${1:-}"
 
 case "$cmd" in
+  fd-table-dup)
+    rb test sim/tests/sim-fd-table-dup_test.rb
+    ;;
   sim-ipc-pipes)
     rb test sim/tests/sim-ipc-pipes_test.rb
     ;;
