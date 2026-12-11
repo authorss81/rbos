@@ -13,6 +13,9 @@ case "$cmd" in
   ps2-keyboard-irq)
     rb test sim/tests/sim-ps2-keyboard-irq_test.rb
     ;;
+  pit-hpet-clock)
+    rb test sim/tests/sim-pit-hpet-clock_test.rb
+    ;;
   demand-paging)
     make test-mmap-demand-headless
     ;;
