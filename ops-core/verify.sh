@@ -13,6 +13,9 @@ case "$cmd" in
   sim-ipc-pipes)
     rb test sim/tests/sim-ipc-pipes_test.rb
     ;;
+  kpipe-ringbuf)
+    rb test sim/tests/sim-kpipe-ringbuf_test.rb
+    ;;
   ps2-keyboard-irq)
     rb test sim/tests/sim-ps2-keyboard-irq_test.rb
     ;;
