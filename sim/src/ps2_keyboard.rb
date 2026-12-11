@@ -293,6 +293,42 @@ module SimPs2Keyboard
         end
         give back hl_out
     end
+    to pk_tail_list(tl_items, tl_start)
+        set tl_out to []
+        set tl_i to pk_clamped_index(tl_start, length(tl_items))
+        while tl_i < length(tl_items)
+            set tl_out to push(tl_out, tl_items[tl_i])
+            set tl_i to tl_i + 1
+        end
+        give back tl_out
+    end
+    to pk_requeue_list(rq_pending, rq_index, rq_replay)
+        set rq_out to []
+        set rq_i to 0
+        while rq_i < length(rq_replay)
+            set rq_out to push(rq_out, rq_replay[rq_i])
+            set rq_i to rq_i + 1
+        end
+        set rq_j to pk_clamped_index(rq_index, length(rq_pending))
+        while rq_j < length(rq_pending)
+            set rq_out to push(rq_out, rq_pending[rq_j])
+            set rq_j to rq_j + 1
+        end
+        give back rq_out
+    end
+    to pk_byte_wrap(bw_value)
+        if is_number(bw_value) is no then
+            give back bw_value
+        end
+        if floor(bw_value) is not bw_value then
+            give back bw_value
+        end
+        set bw_mod to floor(bw_value) % 256
+        if bw_mod < 0 then
+            set bw_mod to bw_mod + 256
+        end
+        give back bw_mod
+    end
     to pk_set_bit(h4_mask, h4_index, h4_on)
         if pk_valid_mask(h4_mask) is no then
             give back h4_mask
@@ -859,11 +895,8 @@ module SimPs2Keyboard
         if pk_controller_shape(cs_value) is no then
             give back controller_new()
         end
-        set cs_value.config to pk_ensure_count(cs_value.config)
+        set cs_value.config to pk_byte_wrap(pk_ensure_count(cs_value.config))
         set cs_value.pending to pk_ensure_text(cs_value.pending)
-        set cs_value.out to pk_ensure_list(cs_value.out)
-        set cs_value.response_flags to pk_normalize_flags(cs_value.response_flags)
-        set cs_value.out_index to pk_clamped_index(cs_value.out_index, length(cs_value.out))
         set cs_value.command_count to pk_ensure_count(cs_value.command_count)
         set cs_value.data_writes to pk_ensure_count(cs_value.data_writes)
         set cs_value.commands to pk_ensure_count(cs_value.commands)
@@ -874,6 +907,73 @@ module SimPs2Keyboard
         set cs_value.acks to pk_ensure_count(cs_value.acks)
         set cs_value.irq_level to pk_ensure_count(cs_value.irq_level)
         set cs_value.last_command to pk_ensure_count(cs_value.last_command)
+        set cs_value.out to pk_ensure_list(cs_value.out)
+        set cs_value.response_flags to pk_normalize_flags(cs_value.response_flags)
+        set cs_flags_aligned to no
+        set cs_was_desynced to no
+        if length(cs_value.out) is length(cs_value.response_flags) then
+            set cs_flags_aligned to yes
+        else
+            set cs_was_desynced to yes
+        end
+        set cs_out_fixed to []
+        set cs_flags_fixed to []
+        set cs_out_bad to 0
+        set cs_out_i to 0
+        while cs_out_i < length(cs_value.out)
+            set cs_item to cs_value.out[cs_out_i]
+            set cs_item_ok to no
+            if is_number(cs_item) is yes then
+                if floor(cs_item) is cs_item then
+                    set cs_item_ok to yes
+                end
+            end
+            if cs_item_ok is yes then
+                set cs_out_fixed to push(cs_out_fixed, pk_byte_wrap(cs_item))
+                if cs_flags_aligned is yes then
+                    set cs_flags_fixed to push(cs_flags_fixed, cs_value.response_flags[cs_out_i])
+                end
+            else
+                set cs_out_bad to cs_out_bad + 1
+                if cs_flags_aligned is no then
+                    set cs_out_fixed to push(cs_out_fixed, 0)
+                end
+            end
+            set cs_out_i to cs_out_i + 1
+        end
+        if cs_out_bad > 0 then
+            set cs_value.dropped to cs_value.dropped + cs_out_bad
+            set cs_value.overrun to yes
+        end
+        set cs_value.out to cs_out_fixed
+        if cs_flags_aligned is yes then
+            set cs_value.response_flags to cs_flags_fixed
+        end
+        set cs_value.out_index to pk_clamped_index(cs_value.out_index, length(cs_value.out))
+        if length(cs_value.out) is length(cs_value.response_flags) and cs_value.out_index > 0 then
+            set cs_value.out to pk_tail_list(cs_value.out, cs_value.out_index)
+            set cs_value.response_flags to pk_tail_list(cs_value.response_flags, cs_value.out_index)
+            set cs_value.out_index to 0
+        end
+        if length(cs_value.out) > PS2_OUT_CAP then
+            set cs_out_excess to length(cs_value.out) - PS2_OUT_CAP
+            set cs_value.out to pk_head_list(cs_value.out, PS2_OUT_CAP)
+            set cs_value.dropped to cs_value.dropped + cs_out_excess
+            set cs_value.overrun to yes
+            set cs_value.out_index to pk_clamped_index(cs_value.out_index, length(cs_value.out))
+        end
+        if length(cs_value.response_flags) > PS2_OUT_CAP then
+            set cs_value.response_flags to pk_head_list(cs_value.response_flags, PS2_OUT_CAP)
+        end
+        if cs_was_desynced is yes and length(cs_value.out) is length(cs_value.response_flags) then
+            set cs_force_drop to length(cs_value.out)
+            set cs_value.dropped to cs_value.dropped + cs_force_drop
+            if cs_force_drop > 0 then
+                set cs_value.overrun to yes
+            end
+            set cs_value.out to []
+            set cs_value.out_index to 0
+        end
         if pk_is_bool(cs_value.overrun) is no then
             set cs_value.overrun to no
         end
@@ -1020,12 +1120,25 @@ module SimPs2Keyboard
         set c6_ctrl.response_flags to pk_normalize_flags(c6_ctrl.response_flags)
         set c6_index to pk_clamped_index(c6_ctrl.out_index, length(c6_ctrl.out))
         set c6_ctrl.out_index to c6_index
+        if length(c6_ctrl.response_flags) is not length(c6_ctrl.out) then
+            set c6_desync_dropped to length(c6_ctrl.out)
+            set c6_ctrl.dropped to c6_ctrl.dropped + c6_desync_dropped
+            if c6_desync_dropped > 0 then
+                set c6_ctrl.overrun to yes
+            end
+            set c6_ctrl.out to []
+            set c6_ctrl.response_flags to []
+            set c6_ctrl.out_index to 0
+            set c6_ctrl.reads to c6_ctrl.reads + 1
+            give back {ok: no, controller: c6_ctrl, value: 0, reason: "bad_controller_state", response: no}
+        end
         if c6_index >= length(c6_ctrl.out) then
             set c6_ctrl.out to []
             set c6_ctrl.response_flags to []
             set c6_ctrl.out_index to 0
             if c6_ctrl.bat_pending is yes then
                 set c6_ctrl.bat_pending to no
+                set c6_ctrl.self_test_ok to yes
                 set c6_ctrl.reads to c6_ctrl.reads + 1
                 set c6_ctrl to controller_note_irq(c6_ctrl)
                 give back {ok: yes, controller: c6_ctrl, value: PS2_BAT, reason: "bat", response: yes}
@@ -1050,6 +1163,9 @@ module SimPs2Keyboard
             set c6_ctrl.bat_pending to no
             set c6_bat to controller_try_push_response(c6_ctrl, PS2_BAT)
             set c6_ctrl to c6_bat.controller
+            if c6_bat.ok is yes then
+                set c6_ctrl.self_test_ok to yes
+            end
         end
         set c6_ctrl to controller_note_irq(c6_ctrl)
         give back {ok: yes, controller: c6_ctrl, value: c6_value, reason: "ok", response: c6_response}
@@ -1141,7 +1257,6 @@ module SimPs2Keyboard
             if c9_push.ok is no then
                 give back {ok: no, controller: c9_ctrl, response: PS2_ACK, reason: c9_push.reason}
             end
-            set c9_ctrl.self_test_ok to yes
             give back {ok: yes, controller: c9_ctrl, response: PS2_ACK, reason: "reset"}
         end
         set c9_ctrl.dropped to c9_ctrl.dropped + 1
@@ -1270,9 +1385,7 @@ module SimPs2Keyboard
         set ks_keyboard.controller to pk_ensure_controller(ks_keyboard.controller)
         set ks_scancode to ks_keyboard.scancode_set
         if ks_scancode is 1 or ks_scancode is 2 then
-            if pk_is_bool(ks_keyboard.set_error) is no then
-                set ks_keyboard.set_error to no
-            end
+            set ks_keyboard.set_error to pk_normalize_flag(ks_keyboard.set_error)
         else
             set ks_keyboard.scancode_set to PS2_SCANCODE_SET
             set ks_keyboard.set_error to yes
@@ -1326,7 +1439,7 @@ module SimPs2Keyboard
             set ks_keyboard.init to no
         end
         if pk_is_bool(ks_keyboard.failed_closed) is no then
-            set ks_keyboard.failed_closed to no
+            set ks_keyboard.failed_closed to pk_normalize_flag(ks_keyboard.failed_closed)
         end
         if pk_is_bool(ks_keyboard.self_test) is no then
             set ks_keyboard.self_test to no
@@ -1372,6 +1485,9 @@ module SimPs2Keyboard
         end
         set ks_keyboard to pk_pause_sane(ks_keyboard)
         give back ks_keyboard
+    end
+    to keyboard_sane(ks_value)
+        give back pk_keyboard_sane(ks_value)
     end
     to keyboard_new_set(k13_set)
         set k13_keyboard to keyboard_new()
@@ -1648,15 +1764,68 @@ module SimPs2Keyboard
         set k17_events to []
         set k17_replay_text to ""
         set k17_last to {ok: yes, keyboard: k17_keyboard, event: nothing, text: "", reason: "ok"}
+        set k17_pending to pk_ensure_list(k17_bytes)
+        set k17_keyboard to pk_pause_sane(k17_keyboard)
         set k17_replay_index to 0
-        while k17_replay_index < length(k17_bytes)
-            set k17_last to pk_decode_core(k17_keyboard, k17_bytes[k17_replay_index])
-            set k17_keyboard to k17_last.keyboard
-            set k17_replay_text to k17_replay_text + pk_ensure_text(k17_last.text)
-            if k17_last.ok is yes and k17_last.event is not nothing then
-                set k17_events to push(k17_events, k17_last.event)
-            end
+        set k17_steps to 0
+        set k17_step_cap to PS2_PAUSE_CAP * PS2_PAUSE_CAP + 64
+        while k17_replay_index < length(k17_pending)
+            set k17_raw to k17_pending[k17_replay_index]
             set k17_replay_index to k17_replay_index + 1
+            set k17_steps to k17_steps + 1
+            if k17_steps > k17_step_cap then
+                set k17_keyboard.dropped to k17_keyboard.dropped + 1
+                set k17_keyboard to pk_decode_clear_pause(k17_keyboard)
+                set k17_last to {ok: no, keyboard: k17_keyboard, event: nothing, text: "", reason: "replay_cap"}
+                set k17_replay_index to length(k17_pending)
+            else
+                if k17_keyboard.pause_remaining > 0 then
+                    set k17_keyboard.pause_buffer to pk_ensure_list(k17_keyboard.pause_buffer)
+                    set k17_matched to no
+                    if length(k17_keyboard.pause_expected) > 0 then
+                        if k17_raw is k17_keyboard.pause_expected[0] then
+                            set k17_pop to pk_pop(k17_keyboard.pause_expected)
+                            set k17_keyboard.pause_expected to k17_pop.items
+                            set k17_keyboard.pause_buffer to push(k17_keyboard.pause_buffer, k17_raw)
+                            set k17_keyboard.pause_remaining to k17_keyboard.pause_remaining - 1
+                            set k17_matched to yes
+                            if k17_keyboard.pause_remaining is 0 then
+                                set k17_keyboard to pk_decode_clear_pause(k17_keyboard)
+                                set k17_keyboard.extended to no
+                                set k17_keyboard.break_pending to no
+                            end
+                            set k17_last to {ok: yes, keyboard: k17_keyboard, event: nothing, text: "", reason: "skipped"}
+                        end
+                    end
+                    if k17_matched is no then
+                        set k17_replay to k17_keyboard.pause_buffer
+                        set k17_replay to push(k17_replay, k17_raw)
+                        set k17_keyboard to pk_decode_clear_pause(k17_keyboard)
+                        set k17_pending to pk_requeue_list(k17_pending, k17_replay_index, k17_replay)
+                        set k17_replay_index to 0
+                        set k17_last to {ok: yes, keyboard: k17_keyboard, event: nothing, text: "", reason: "replay"}
+                    end
+                else
+                    if k17_raw is PS2_PREFIX_PAUSE then
+                        set k17_keyboard.pause_buffer to []
+                        if k17_keyboard.scancode_set is 1 then
+                            set k17_keyboard.pause_expected to [29, 69, 225, 157, 197]
+                            set k17_keyboard.pause_remaining to 5
+                        else
+                            set k17_keyboard.pause_expected to [20, 119, 225, 240, 20, 240, 119]
+                            set k17_keyboard.pause_remaining to 7
+                        end
+                        set k17_last to {ok: yes, keyboard: k17_keyboard, event: nothing, text: "", reason: "pause"}
+                    else
+                        set k17_last to pk_decode_core(k17_keyboard, k17_raw)
+                        set k17_keyboard to k17_last.keyboard
+                        set k17_replay_text to k17_replay_text + pk_ensure_text(k17_last.text)
+                        if k17_last.ok is yes and k17_last.event is not nothing then
+                            set k17_events to push(k17_events, k17_last.event)
+                        end
+                    end
+                end
+            end
         end
         set k17_event to nothing
         if length(k17_events) > 0 then
@@ -1683,10 +1852,10 @@ module SimPs2Keyboard
             set k17_keyboard.set_error to yes
         end
         if pk_is_bool(k17_keyboard.set_error) is no then
-            set k17_keyboard.set_error to no
+            set k17_keyboard.set_error to pk_normalize_flag(k17_keyboard.set_error)
         end
         if pk_is_bool(k17_keyboard.failed_closed) is no then
-            set k17_keyboard.failed_closed to no
+            set k17_keyboard.failed_closed to pk_normalize_flag(k17_keyboard.failed_closed)
         end
         if pk_is_bool(k17_keyboard.extended) is no then
             set k17_keyboard.extended to no
@@ -1756,46 +1925,25 @@ module SimPs2Keyboard
         end
         set k17_keyboard.queue to pk_ensure_list(k17_keyboard.queue)
         set k17_keyboard.events to pk_ensure_list(k17_keyboard.events)
+        set k17_keyboard.inbox to pk_ensure_list(k17_keyboard.inbox)
         set k17_keyboard.typed to pk_cap_text(k17_keyboard.typed, PS2_TYPED_CAP)
         if length(k17_keyboard.queue) > PS2_QUEUE_CAP then
             set k17_keyboard to pk_keyboard_sane(k17_keyboard)
         end
+        if length(k17_keyboard.events) > PS2_EVENT_CAP then
+            set k17_event_excess to length(k17_keyboard.events) - PS2_EVENT_CAP
+            set k17_keyboard.events to pk_head_list(k17_keyboard.events, PS2_EVENT_CAP)
+            set k17_keyboard.overflow to k17_keyboard.overflow + k17_event_excess
+        end
+        if length(k17_keyboard.inbox) > PS2_KBD_INBOX_CAP then
+            set k17_inbox_excess to length(k17_keyboard.inbox) - PS2_KBD_INBOX_CAP
+            set k17_keyboard.inbox to pk_head_list(k17_keyboard.inbox, PS2_KBD_INBOX_CAP)
+            set k17_keyboard.dropped to k17_keyboard.dropped + k17_inbox_excess
+        end
         set k17_keyboard.queue_index to pk_clamped_index(k17_keyboard.queue_index, length(k17_keyboard.queue))
         set k17_keyboard to pk_pause_sane(k17_keyboard)
         set k17_raw to floor(k17_byte)
-        if k17_keyboard.pause_remaining > 0 then
-            set k17_keyboard.pause_buffer to pk_ensure_list(k17_keyboard.pause_buffer)
-            if length(k17_keyboard.pause_expected) > 0 then
-                if k17_raw is k17_keyboard.pause_expected[0] then
-                    set k17_pop to pk_pop(k17_keyboard.pause_expected)
-                    set k17_keyboard.pause_expected to k17_pop.items
-                    set k17_keyboard.pause_buffer to push(k17_keyboard.pause_buffer, k17_raw)
-                    set k17_keyboard.pause_remaining to k17_keyboard.pause_remaining - 1
-                    if k17_keyboard.pause_remaining is 0 then
-                        set k17_keyboard to pk_decode_clear_pause(k17_keyboard)
-                    end
-                    give back {ok: yes, keyboard: k17_keyboard, event: nothing, text: "", reason: "skipped"}
-                end
-            end
-            set k17_replay to k17_keyboard.pause_buffer
-            set k17_replay to push(k17_replay, k17_raw)
-            set k17_keyboard to pk_decode_clear_pause(k17_keyboard)
-            give back pk_decode_replay(k17_keyboard, k17_replay)
-        end
-        if k17_raw is PS2_PREFIX_PAUSE then
-            set k17_keyboard.extended to no
-            set k17_keyboard.break_pending to no
-            set k17_keyboard.pause_buffer to []
-            if k17_keyboard.scancode_set is 1 then
-                set k17_keyboard.pause_expected to [29, 69, 225, 157, 197]
-                set k17_keyboard.pause_remaining to 5
-            else
-                set k17_keyboard.pause_expected to [20, 119, 225, 240, 20, 240, 119]
-                set k17_keyboard.pause_remaining to 7
-            end
-            give back {ok: yes, keyboard: k17_keyboard, event: nothing, text: "", reason: "pause"}
-        end
-        give back pk_decode_core(k17_keyboard, k17_raw)
+        give back pk_decode_replay(k17_keyboard, [k17_raw])
     end
     to keyboard_deliver(k18b_keyboard, k18b_byte)
         set k18b_keyboard to pk_keyboard_sane(k18b_keyboard)
@@ -1908,6 +2056,35 @@ module SimPs2Keyboard
         set k23_count to 0
         set k23_had to no
         set k23_keyboard to pk_keyboard_sane(k23_keyboard)
+        set k23_ctrl to k23_keyboard.controller
+        if length(k23_ctrl.response_flags) is not length(k23_ctrl.out) then
+            set k23_desync_dropped to length(k23_ctrl.out)
+            set k23_ctrl.dropped to k23_ctrl.dropped + k23_desync_dropped
+            if k23_desync_dropped > 0 then
+                set k23_ctrl.overrun to yes
+            end
+            set k23_keyboard.dropped to k23_keyboard.dropped + k23_desync_dropped
+            set k23_ctrl.out to []
+            set k23_ctrl.response_flags to []
+            set k23_ctrl.out_index to 0
+            set k23_ctrl to controller_note_irq(k23_ctrl)
+            set k23_keyboard.controller to k23_ctrl
+            give back {ok: no, keyboard: k23_keyboard, events: [], text: "", count: 0, irq: keyboard_has_irq(k23_keyboard), reason: "bad_controller_state"}
+        end
+        if k23_ctrl.keyboard_enabled is no then
+            set k23_disabled_dropped to controller_pending_output(k23_ctrl) + length(k23_keyboard.inbox)
+            set k23_ctrl.dropped to k23_ctrl.dropped + k23_disabled_dropped
+            set k23_keyboard.dropped to k23_keyboard.dropped + k23_disabled_dropped
+            set k23_ctrl.out to []
+            set k23_ctrl.response_flags to []
+            set k23_ctrl.out_index to 0
+            set k23_ctrl.bat_pending to no
+            set k23_ctrl.overrun to no
+            set k23_ctrl to controller_note_irq(k23_ctrl)
+            set k23_keyboard.controller to k23_ctrl
+            set k23_keyboard.inbox to []
+            give back {ok: no, keyboard: k23_keyboard, events: [], text: "", count: 0, irq: keyboard_has_irq(k23_keyboard), reason: "keyboard_disabled"}
+        end
         set k23_inbox to k23_keyboard.inbox
         set k23_keyboard.inbox to []
         set k23_inbox_index to 0
