@@ -34,10 +34,34 @@ module SimFdTable
         if f000_value is not f000_value then
             give back no
         end
+        if f000_value < 0 - MAX_BYTES or f000_value > MAX_BYTES then
+            give back no
+        end
         if floor(f000_value) is not f000_value then
             give back no
         end
         give back yes
+    end
+
+    to counter_add(f000a_value, f000a_delta)
+        if is_whole_number(f000a_value) is no then
+            set f000a_value to 0
+        end
+        if is_whole_number(f000a_delta) is no then
+            give back f000a_value
+        end
+        set f000a_sum to f000a_value + f000a_delta
+        if f000a_sum > MAX_BYTES then
+            give back MAX_BYTES
+        end
+        if f000a_sum < 0 then
+            give back 0
+        end
+        give back f000a_sum
+    end
+
+    to counter_inc(f000c_value)
+        give back counter_add(f000c_value, 1)
     end
 
     to valid_integer(f000a_value, f000a_lo, f000a_hi)
@@ -63,13 +87,25 @@ module SimFdTable
     end
 
     to utf8_next(f000f_bytes, f000f_i)
+        if is_list(f000f_bytes) is no then
+            give back {cp: -1, next: 0}
+        end
+        if valid_integer(f000f_i, 0, length(f000f_bytes) - 1) is no then
+            give back {cp: -1, next: 0}
+        end
         set f000f_rem to length(f000f_bytes) - f000f_i
         set f000f_b0 to f000f_bytes[f000f_i]
+        if is_whole_number(f000f_b0) is no then
+            give back {cp: -1, next: f000f_i + 1}
+        end
         if f000f_b0 < 128 then
             give back {cp: f000f_b0, next: f000f_i + 1}
         end
         if f000f_b0 >= 194 and f000f_b0 <= 223 and f000f_rem >= 2 then
             set f000f_b1 to f000f_bytes[f000f_i + 1]
+            if is_whole_number(f000f_b1) is no then
+                give back {cp: -1, next: f000f_i + 1}
+            end
             if f000f_b1 >= 128 and f000f_b1 <= 191 then
                 give back {cp: (f000f_b0 - 192) * 64 + (f000f_b1 - 128), next: f000f_i + 2}
             end
@@ -77,10 +113,15 @@ module SimFdTable
         if f000f_b0 >= 224 and f000f_b0 <= 239 and f000f_rem >= 3 then
             set f000f_b1 to f000f_bytes[f000f_i + 1]
             set f000f_b2 to f000f_bytes[f000f_i + 2]
+            if is_whole_number(f000f_b1) is no or is_whole_number(f000f_b2) is no then
+                give back {cp: -1, next: f000f_i + 1}
+            end
             if f000f_b1 >= 128 and f000f_b1 <= 191 and f000f_b2 >= 128 and f000f_b2 <= 191 then
                 set f000f_cp to (f000f_b0 - 224) * 4096 + (f000f_b1 - 128) * 64 + (f000f_b2 - 128)
                 if f000f_cp >= 2048 then
-                    give back {cp: f000f_cp, next: f000f_i + 3}
+                    if f000f_cp < 55296 or f000f_cp > 57343 then
+                        give back {cp: f000f_cp, next: f000f_i + 3}
+                    end
                 end
             end
         end
@@ -88,6 +129,9 @@ module SimFdTable
             set f000f_b1 to f000f_bytes[f000f_i + 1]
             set f000f_b2 to f000f_bytes[f000f_i + 2]
             set f000f_b3 to f000f_bytes[f000f_i + 3]
+            if is_whole_number(f000f_b1) is no or is_whole_number(f000f_b2) is no or is_whole_number(f000f_b3) is no then
+                give back {cp: -1, next: f000f_i + 1}
+            end
             if f000f_b1 >= 128 and f000f_b1 <= 191 and f000f_b2 >= 128 and f000f_b2 <= 191 and f000f_b3 >= 128 and f000f_b3 <= 191 then
                 set f000f_cp to (f000f_b0 - 240) * 262144 + (f000f_b1 - 128) * 4096 + (f000f_b2 - 128) * 64 + (f000f_b3 - 128)
                 if f000f_cp >= 65536 and f000f_cp <= 1114111 then
@@ -99,7 +143,19 @@ module SimFdTable
     end
 
     to unicode_forbidden(f000g_cp)
+        if is_whole_number(f000g_cp) is no then
+            give back yes
+        end
         if f000g_cp < 0 then
+            give back yes
+        end
+        if f000g_cp >= 55296 and f000g_cp <= 57343 then
+            give back yes
+        end
+        if f000g_cp >= 64976 and f000g_cp <= 65007 then
+            give back yes
+        end
+        if f000g_cp mod 65536 is 65534 or f000g_cp mod 65536 is 65535 then
             give back yes
         end
         if f000g_cp >= 128 and f000g_cp <= 159 then
@@ -126,7 +182,25 @@ module SimFdTable
         if f000g_cp is 2274 then
             give back yes
         end
-        if f000g_cp is 6158 then
+        if f000g_cp is 847 then
+            give back yes
+        end
+        if f000g_cp >= 4447 and f000g_cp <= 4448 then
+            give back yes
+        end
+        if f000g_cp >= 6068 and f000g_cp <= 6069 then
+            give back yes
+        end
+        if f000g_cp >= 6155 and f000g_cp <= 6158 then
+            give back yes
+        end
+        if f000g_cp is 12644 then
+            give back yes
+        end
+        if f000g_cp >= 65024 and f000g_cp <= 65039 then
+            give back yes
+        end
+        if f000g_cp is 65440 then
             give back yes
         end
         if f000g_cp >= 8203 and f000g_cp <= 8207 then
@@ -162,13 +236,22 @@ module SimFdTable
         if f000g_cp is 917505 then
             give back yes
         end
+        if f000g_cp >= 917506 and f000g_cp <= 917535 then
+            give back yes
+        end
         if f000g_cp >= 917536 and f000g_cp <= 917631 then
+            give back yes
+        end
+        if f000g_cp >= 917760 and f000g_cp <= 917999 then
             give back yes
         end
         give back no
     end
 
     to path_has_forbidden_unicode(f000h_bytes)
+        if is_list(f000h_bytes) is no then
+            give back yes
+        end
         set f000h_i to 0
         while f000h_i < length(f000h_bytes)
             set f000h_decoded to utf8_next(f000h_bytes, f000h_i)
@@ -453,10 +536,27 @@ module SimFdTable
         if f055a_ofd is nothing then
             give back yes
         end
-        if f055a_ofd.open is no then
-            give back yes
+        if f055a_ofd.open is yes then
+            give back no
         end
-        give back no
+        if f055a_ofd.refs is not 0 then
+            give back no
+        end
+        set f055a_slot_count to 0
+        set f055a_i to 0
+        while f055a_i < f055a_table.limit
+            set f055a_slot to f055a_table.slots[f055a_i]
+            if f055a_slot is not nothing then
+                if f055a_slot.ofd is f055a_id then
+                    set f055a_slot_count to f055a_slot_count + 1
+                end
+            end
+            set f055a_i to f055a_i + 1
+        end
+        if f055a_slot_count is not 0 then
+            give back no
+        end
+        give back yes
     end
 
     to free_id_push(f055b_table, f055b_id)
@@ -537,7 +637,7 @@ module SimFdTable
     end
 
     to ofd_get(f015_table, f015_ofd_id)
-        if f015_ofd_id < 0 or f015_ofd_id >= length(f015_table.ofds) then
+        if valid_integer(f015_ofd_id, 0, length(f015_table.ofds) - 1) is no then
             give back {ok: no, ofd: nothing, reason: "bad_ofd"}
         end
         set f015_ofd to f015_table.ofds[f015_ofd_id]
@@ -583,6 +683,21 @@ module SimFdTable
         give back {ok: yes, table: f016_table, ofd: f016_ofd, reason: "ok"}
     end
 
+    to ofd_slot_ref_inc(f016b_table, f016b_ofd_id)
+        set f016b_res to ofd_get(f016b_table, f016b_ofd_id)
+        if f016b_res.ok is no then
+            give back {ok: no, table: f016b_table, ofd: nothing, reason: f016b_res.reason}
+        end
+        set f016b_ofd to f016b_res.ofd
+        set f016b_active to ofd_slot_ref_count(f016b_table, f016b_ofd_id)
+        if f016b_ofd.refs < f016b_active then
+            give back {ok: no, table: f016b_table, ofd: f016b_ofd, reason: "ref_underflow"}
+        end
+        set f016b_ofd.refs to f016b_ofd.refs + 1
+        set f016b_table.ofds to list_set(f016b_table.ofds, f016b_ofd_id, f016b_ofd)
+        give back {ok: yes, table: f016b_table, ofd: f016b_ofd, reason: "ok"}
+    end
+
     to ofd_ref_dec(f017_table, f017_ofd_id)
         set f017_res to ofd_get(f017_table, f017_ofd_id)
         if f017_res.ok is no then
@@ -594,9 +709,14 @@ module SimFdTable
             if f017_ofd.refs <= 0 then
                 give back {ok: no, table: f017_table, ofd: f017_ofd, reason: "ref_underflow"}
             end
-            set f017_ofd.refs to 0
-            set f017_ofd.open to no
-            set f017_table to free_id_push(f017_table, f017_ofd_id)
+            set f017_refs to f017_ofd.refs - 1
+            if f017_refs <= 0 then
+                set f017_ofd.refs to 0
+                set f017_ofd.open to no
+                set f017_table to free_id_push(f017_table, f017_ofd_id)
+            else
+                set f017_ofd.refs to f017_refs
+            end
         else
             if f017_ofd.refs <= f017_active then
                 give back {ok: no, table: f017_table, ofd: f017_ofd, reason: "ref_underflow"}
@@ -612,6 +732,31 @@ module SimFdTable
         end
         set f017_table.ofds to list_set(f017_table.ofds, f017_ofd_id, f017_ofd)
         give back {ok: yes, table: f017_table, ofd: f017_ofd, reason: "ok"}
+    end
+
+    to table_ofd_release(f018c_table, f018c_ofd_id)
+        if valid_integer(f018c_ofd_id, 0, length(f018c_table.ofds) - 1) is no then
+            give back {ok: no, table: f018c_table, ofd: nothing, ofd_id: f018c_ofd_id, reason: "bad_ofd", errno: EBADF}
+        end
+        set f018c_ofd to f018c_table.ofds[f018c_ofd_id]
+        if f018c_ofd is nothing then
+            give back {ok: no, table: f018c_table, ofd: nothing, ofd_id: f018c_ofd_id, reason: "bad_ofd", errno: EBADF}
+        end
+        if f018c_ofd.open is no then
+            give back {ok: no, table: f018c_table, ofd: f018c_ofd, ofd_id: f018c_ofd_id, reason: "closed", errno: EBADF}
+        end
+        set f018c_active to ofd_slot_ref_count(f018c_table, f018c_ofd_id)
+        if f018c_active > 0 then
+            give back {ok: no, table: f018c_table, ofd: f018c_ofd, ofd_id: f018c_ofd_id, reason: "in_use", errno: EBADF}
+        end
+        if f018c_ofd.refs > 1 then
+            give back {ok: no, table: f018c_table, ofd: f018c_ofd, ofd_id: f018c_ofd_id, reason: "ref_overflow", errno: EBADF}
+        end
+        set f018c_ofd.refs to 0
+        set f018c_ofd.open to no
+        set f018c_table to free_id_push(f018c_table, f018c_ofd_id)
+        set f018c_table.ofds to list_set(f018c_table.ofds, f018c_ofd_id, f018c_ofd)
+        give back {ok: yes, table: f018c_table, ofd: f018c_ofd, ofd_id: f018c_ofd_id, reason: "ok", errno: 0}
     end
 
     to table_install(f013_table, f013_fd, f013_ofd_id, f013_cloexec)
@@ -649,8 +794,8 @@ module SimFdTable
             end
         end
         set f013_new_active to ofd_slot_ref_count(f013_table, f013_ofd_id)
-        if f013_valid.refs is not f013_new_active then
-            give back {ok: no, table: f013_table, fd: f013_fd, reason: "ref_overflow", errno: EBADF}
+        if f013_valid.refs < f013_new_active then
+            give back {ok: no, table: f013_table, fd: f013_fd, reason: "ref_underflow", errno: EBADF}
         end
         if f013_occupied is yes then
             set f013_old_res to ofd_get(f013_table, f013_old.ofd)
@@ -658,11 +803,11 @@ module SimFdTable
                 give back {ok: no, table: f013_table, fd: f013_fd, reason: f013_old_res.reason, errno: EBADF}
             end
             set f013_old_active to ofd_slot_ref_count(f013_table, f013_old.ofd)
-            if f013_old_res.ofd.refs is not f013_old_active then
+            if f013_old_res.ofd.refs < f013_old_active then
                 give back {ok: no, table: f013_table, fd: f013_fd, reason: "ref_underflow", errno: EBADF}
             end
         end
-        set f013_inc to ofd_ref_inc(f013_table, f013_ofd_id)
+        set f013_inc to ofd_slot_ref_inc(f013_table, f013_ofd_id)
         if f013_inc.ok is no then
             give back {ok: no, table: f013_inc.table, fd: f013_fd, reason: f013_inc.reason, errno: EBADF}
         end
@@ -682,7 +827,7 @@ module SimFdTable
         set f013_slot to slot_new(f013_ofd_id, f013_cloexec)
         set f013_table.slots to list_set(f013_table.slots, f013_fd, f013_slot)
         if f013_occupied is no then
-            set f013_table.open_count to f013_table.open_count + 1
+            set f013_table.open_count to counter_inc(f013_table.open_count)
         end
         give back {
             ok: yes,
@@ -865,7 +1010,7 @@ module SimFdTable
             }
         end
         set f022_table to f022_dec.table
-        set f022_table.open_count to f022_table.open_count - 1
+        set f022_table.open_count to counter_add(f022_table.open_count, 0 - 1)
         give back {
             ok: yes,
             table: f022_table,
@@ -883,7 +1028,7 @@ module SimFdTable
             give back f023_res
         end
         set f023_table to f023_res.table
-        set f023_table.close_count to f023_table.close_count + 1
+        set f023_table.close_count to counter_inc(f023_table.close_count)
         set f023_res.table to f023_table
         give back f023_res
     end
@@ -937,7 +1082,7 @@ module SimFdTable
             }
         end
         set f024_table to f024_installed.table
-        set f024_table.dup_count to f024_table.dup_count + 1
+        set f024_table.dup_count to counter_inc(f024_table.dup_count)
         give back {
             ok: yes,
             table: f024_table,
@@ -1046,7 +1191,7 @@ module SimFdTable
             }
         end
         set f026_table to f026_installed.table
-        set f026_table.dup2_count to f026_table.dup2_count + 1
+        set f026_table.dup2_count to counter_inc(f026_table.dup2_count)
         give back {
             ok: yes,
             table: f026_table,
@@ -1130,7 +1275,7 @@ module SimFdTable
             }
         end
         set f027_table to f027_installed.table
-        set f027_table.dup3_count to f027_table.dup3_count + 1
+        set f027_table.dup3_count to counter_inc(f027_table.dup3_count)
         give back {
             ok: yes,
             table: f027_table,
@@ -1269,7 +1414,7 @@ module SimFdTable
         end
         set f030_ofd to f030_got.ofd
         set f030_ofd.offset to f030_new
-        set f030_ofd.seeks to f030_ofd.seeks + 1
+        set f030_ofd.seeks to counter_inc(f030_ofd.seeks)
         set f030_table to f030_got.table
         set f030_table.ofds to list_set(f030_table.ofds, f030_ofd.id, f030_ofd)
         give back {
@@ -1367,10 +1512,10 @@ module SimFdTable
             set f032_take to f032_avail
         end
         set f032_ofd.offset to f032_start + f032_take
-        set f032_ofd.reads to f032_ofd.reads + 1
+        set f032_ofd.reads to counter_inc(f032_ofd.reads)
         set f032_table to f032_got.table
         set f032_table.ofds to list_set(f032_table.ofds, f032_ofd.id, f032_ofd)
-        set f032_table.read_bytes to f032_table.read_bytes + f032_take
+        set f032_table.read_bytes to counter_add(f032_table.read_bytes, f032_take)
         give back {
             ok: yes,
             table: f032_table,
@@ -1417,6 +1562,17 @@ module SimFdTable
                 errno: EBADF
             }
         end
+        if f033_count is 0 then
+            give back {
+                ok: yes,
+                table: f033_got.table,
+                fd: f033_fd,
+                written: 0,
+                offset: f033_got.ofd.offset,
+                reason: "ok",
+                errno: 0
+            }
+        end
         set f033_ofd to f033_got.ofd
         set f033_start to f033_ofd.offset
         if f033_ofd.append is yes then
@@ -1443,10 +1599,10 @@ module SimFdTable
         end
         set f033_ofd.offset to f033_end
         set f033_ofd.size to f033_size
-        set f033_ofd.writes to f033_ofd.writes + 1
+        set f033_ofd.writes to counter_inc(f033_ofd.writes)
         set f033_table to f033_got.table
         set f033_table.ofds to list_set(f033_table.ofds, f033_ofd.id, f033_ofd)
-        set f033_table.write_bytes to f033_table.write_bytes + f033_count
+        set f033_table.write_bytes to counter_add(f033_table.write_bytes, f033_count)
         give back {
             ok: yes,
             table: f033_table,
@@ -1572,6 +1728,10 @@ module SimFdTable
 
     to fd_write(f054_table, f054_fd, f054_count)
         give back table_write(f054_table, f054_fd, f054_count)
+    end
+
+    to fd_ofd_release(f056_table, f056_ofd_id)
+        give back table_ofd_release(f056_table, f056_ofd_id)
     end
 
     export all

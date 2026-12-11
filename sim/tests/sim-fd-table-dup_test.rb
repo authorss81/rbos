@@ -917,6 +917,16 @@ test "fd-table-dup: table limits require finite whole numbers within MAX_FDS"
     set frac to SimFdTable.table_new(3.5)
     expect frac.limit to be MAX_FDS
     expect length(frac.slots) to be MAX_FDS
+    set huge to SimFdTable.table_new(1e308)
+    expect huge.limit to be MAX_FDS
+    expect length(huge.slots) to be MAX_FDS
+    set huge_neg to SimFdTable.table_new(0 - 1e308)
+    expect huge_neg.limit to be MAX_FDS
+    expect length(huge_neg.slots) to be MAX_FDS
+    expect SimFdTable.is_whole_number(1e308) to be no
+    expect SimFdTable.is_whole_number(0 - 1e308) to be no
+    expect SimFdTable.is_whole_number(MAX_BYTES) to be yes
+    expect SimFdTable.is_whole_number(MAX_BYTES + 1) to be no
     set exact to SimFdTable.table_new(MAX_FDS)
     expect exact.limit to be MAX_FDS
     expect length(exact.slots) to be MAX_FDS
@@ -1357,7 +1367,46 @@ test "fd-table-dup: paths must be absolute and canonical and reject unicode line
     expect triple.ok to be yes
 end
 
-test "fd-table-dup: closing after an unbalanced raw increment reclaims the open file description"
+test "fd-table-dup: paths reject surrogate and noncharacter code points"
+    import SimFdTable
+    set low_surrogate to SimFdTable.utf8_next([237, 160, 128], 0)
+    expect low_surrogate.cp to be -1
+    set high_surrogate to SimFdTable.utf8_next([237, 191, 191], 0)
+    expect high_surrogate.cp to be -1
+    expect SimFdTable.unicode_forbidden(55296) to be yes
+    expect SimFdTable.unicode_forbidden(57343) to be yes
+    expect SimFdTable.unicode_forbidden(64976) to be yes
+    expect SimFdTable.unicode_forbidden(65007) to be yes
+    expect SimFdTable.unicode_forbidden(65534) to be yes
+    expect SimFdTable.unicode_forbidden(65535) to be yes
+    expect SimFdTable.unicode_forbidden(131070) to be yes
+    expect SimFdTable.unicode_forbidden(55295) to be no
+    expect SimFdTable.unicode_forbidden(57344) to be no
+    expect SimFdTable.unicode_forbidden(64975) to be no
+    expect SimFdTable.unicode_forbidden(65008) to be no
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 237, 160, 128, 98]) to be yes
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 237, 191, 191, 98]) to be yes
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 183, 144, 98]) to be yes
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 183, 175, 98]) to be yes
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 191, 190, 98]) to be yes
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 191, 191, 98]) to be yes
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 240, 159, 191, 190, 98]) to be yes
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 237, 159, 191, 98]) to be no
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 238, 128, 128, 98]) to be no
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 183, 143, 98]) to be no
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 183, 176, 98]) to be no
+    set t to SimFdTable.table_new(8)
+    set before_surrogates to SimFdTable.table_open(t, bytes_text([47, 97, 237, 159, 191, 98]), O_RDONLY)
+    expect before_surrogates.ok to be yes
+    set after_surrogates to SimFdTable.table_open(before_surrogates.table, bytes_text([47, 97, 238, 128, 128, 98]), O_RDONLY)
+    expect after_surrogates.ok to be yes
+    set before_nonchar to SimFdTable.table_open(after_surrogates.table, bytes_text([47, 97, 239, 183, 143, 98]), O_RDONLY)
+    expect before_nonchar.ok to be yes
+    set after_nonchar to SimFdTable.table_open(before_nonchar.table, bytes_text([47, 97, 239, 183, 176, 98]), O_RDONLY)
+    expect after_nonchar.ok to be yes
+end
+
+test "fd-table-dup: closing after a raw increment preserves the externally pinned description"
     import SimFdTable
     set t to SimFdTable.table_new(4)
     set a to SimFdTable.table_open(t, "/a", O_RDWR)
@@ -1368,14 +1417,87 @@ test "fd-table-dup: closing after an unbalanced raw increment reclaims the open 
     expect SimFdTable.table_refs(inc.table, a.fd) to be 2
     set closed to SimFdTable.table_close(inc.table, a.fd)
     expect closed.ok to be yes
-    expect closed.refs to be 0
+    expect closed.refs to be 1
     expect SimFdTable.table_open_count(closed.table) to be 0
-    expect SimFdTable.table_ofd_count(closed.table) to be 0
-    set reopened to SimFdTable.table_open(closed.table, "/b", O_RDWR)
+    expect SimFdTable.table_ofd_count(closed.table) to be 1
+    set still to SimFdTable.ofd_get(closed.table, a.ofd_id)
+    expect still.ok to be yes
+    expect still.ofd.open to be yes
+    set busy to SimFdTable.table_ofd_release(closed.table, a.ofd_id)
+    expect busy.ok to be yes
+    expect busy.ofd.refs to be 0
+    expect SimFdTable.table_ofd_count(busy.table) to be 0
+    set gone to SimFdTable.ofd_get(busy.table, a.ofd_id)
+    expect gone.ok to be no
+    expect gone.reason to be "closed"
+    set reopened to SimFdTable.table_open(busy.table, "/b", O_RDWR)
     expect reopened.ok to be yes
     expect reopened.ofd_id to be a.ofd_id
     expect reopened.entry.path to be "/b"
     expect SimFdTable.table_ofd_count(reopened.table) to be 1
+end
+
+test "fd-table-dup: externally pinned descriptions require an explicit final decrement to close"
+    import SimFdTable
+    set t to SimFdTable.table_new(4)
+    set a to SimFdTable.table_open(t, "/a", O_RDWR)
+    set t to a.table
+    set inc to SimFdTable.ofd_ref_inc(t, a.ofd_id)
+    set t to inc.table
+    set closed to SimFdTable.table_close(t, a.fd)
+    expect closed.ok to be yes
+    expect closed.refs to be 1
+    set dropped to SimFdTable.ofd_ref_dec(closed.table, a.ofd_id)
+    expect dropped.ok to be yes
+    expect dropped.ofd.refs to be 0
+    expect dropped.ofd.open to be no
+    expect SimFdTable.table_ofd_count(dropped.table) to be 0
+    expect length(dropped.table.free_ofd_ids) to be 1
+    set under to SimFdTable.ofd_ref_dec(dropped.table, a.ofd_id)
+    expect under.ok to be no
+    expect under.reason to be "closed"
+end
+
+test "fd-table-dup: uninstalled descriptions can be released to reclaim ofd capacity"
+    import SimFdTable
+    set t to SimFdTable.table_new(2)
+    set a to SimFdTable.table_add_ofd(t, "file", "/a", O_RDWR, 0)
+    set t to a.table
+    set b to SimFdTable.table_add_ofd(t, "file", "/b", O_RDWR, 0)
+    set t to b.table
+    set full to SimFdTable.table_add_ofd(t, "file", "/c", O_RDWR, 0)
+    expect full.ok to be no
+    expect full.reason to be "emfile"
+    expect full.errno to be EMFILE
+    set ra to SimFdTable.table_ofd_release(t, a.ofd_id)
+    expect ra.ok to be yes
+    expect SimFdTable.table_ofd_count(ra.table) to be 1
+    set reuse to SimFdTable.table_add_ofd(ra.table, "file", "/reuse", O_RDWR, 0)
+    expect reuse.ok to be yes
+    expect reuse.ofd_id to be a.ofd_id
+    expect length(reuse.table.ofds) to be 2
+    set ins to SimFdTable.table_install(reuse.table, 0, reuse.ofd_id, no)
+    expect ins.ok to be yes
+    set busy to SimFdTable.table_ofd_release(ins.table, reuse.ofd_id)
+    expect busy.ok to be no
+    expect busy.reason to be "in_use"
+    expect SimFdTable.table_get(busy.table, 0).ok to be yes
+    set closed to SimFdTable.table_close(ins.table, 0)
+    expect closed.ok to be yes
+    set rb to SimFdTable.table_ofd_release(closed.table, b.ofd_id)
+    expect rb.ok to be yes
+    expect SimFdTable.table_ofd_count(rb.table) to be 0
+    set again to SimFdTable.table_ofd_release(rb.table, reuse.ofd_id)
+    expect again.ok to be no
+    expect again.reason to be "closed"
+    set bad to SimFdTable.table_ofd_release(rb.table, 99)
+    expect bad.ok to be no
+    expect bad.reason to be "bad_ofd"
+    set c to SimFdTable.table_add_ofd(rb.table, "file", "/c", O_RDWR, 0)
+    expect c.ok to be yes
+    set aliased to SimFdTable.fd_ofd_release(c.table, c.ofd_id)
+    expect aliased.ok to be yes
+    expect SimFdTable.table_ofd_count(aliased.table) to be 0
 end
 
 test "fd-table-dup: dup2 and dup3 failures over an occupied target leave the old target intact"
@@ -1437,4 +1559,365 @@ test "fd-table-dup: free-list reuse skips live descriptions and never overwrites
     expect i1.ok to be yes
     expect SimFdTable.table_refs(i1.table, 0) to be 1
     expect i1.table.ofds[a.ofd_id].path to be "/r1"
+end
+
+test "fd-table-dup: oversized finite numeric arguments are rejected without mutation"
+    import SimFdTable
+    set t to SimFdTable.table_new(8)
+    set o to SimFdTable.table_open_sized(t, "/a", O_RDWR, 4)
+    set t to o.table
+    set bad_read to SimFdTable.table_read(t, 0, 1e308)
+    expect bad_read.ok to be no
+    expect bad_read.reason to be "bad_length"
+    expect bad_read.errno to be EINVAL
+    expect SimFdTable.table_offset(bad_read.table, 0) to be 0
+    set bad_write to SimFdTable.table_write(t, 0, 1e308)
+    expect bad_write.ok to be no
+    expect bad_write.reason to be "bad_length"
+    expect bad_write.errno to be EINVAL
+    expect SimFdTable.table_offset(bad_write.table, 0) to be 0
+    set bad_offset to SimFdTable.table_set_offset(t, 0, 1e308)
+    expect bad_offset.ok to be no
+    expect bad_offset.reason to be "bad_offset"
+    expect bad_offset.errno to be EINVAL
+    set bad_seek to SimFdTable.table_lseek(t, 0, 1e308, SEEK_SET)
+    expect bad_seek.ok to be no
+    expect bad_seek.reason to be "bad_offset"
+    expect bad_seek.errno to be EINVAL
+    set bad_size to SimFdTable.table_open_sized(t, "/b", O_RDWR, 1e308)
+    expect bad_size.ok to be no
+    expect bad_size.reason to be "bad_size"
+    expect bad_size.errno to be EINVAL
+    set bad_add to SimFdTable.table_add_ofd(t, "file", "/b", O_RDWR, 1e308)
+    expect bad_add.ok to be no
+    expect bad_add.reason to be "bad_size"
+    expect bad_add.errno to be EINVAL
+    set bad_min to SimFdTable.table_dup_min(t, 0, 1e308)
+    expect bad_min.ok to be no
+    expect bad_min.reason to be "bad_min_fd"
+    expect bad_min.errno to be EINVAL
+    set bad_get to SimFdTable.table_get(t, 1e308)
+    expect bad_get.ok to be no
+    expect bad_get.reason to be "bad_fd"
+    set bad_install to SimFdTable.table_install(t, 1e308, o.ofd_id, no)
+    expect bad_install.ok to be no
+    expect bad_install.reason to be "bad_fd"
+    expect bad_install.errno to be EBADF
+    set bad_dup2 to SimFdTable.table_dup2(t, 0, 1e308)
+    expect bad_dup2.ok to be no
+    expect bad_dup2.reason to be "bad_fd"
+    expect bad_dup2.errno to be EBADF
+    set bad_dup3 to SimFdTable.table_dup3(t, 0, 1e308, 0)
+    expect bad_dup3.ok to be no
+    expect bad_dup3.reason to be "bad_fd"
+    expect bad_dup3.errno to be EBADF
+    expect SimFdTable.table_open_count(bad_dup3.table) to be 1
+    expect SimFdTable.table_offset(bad_dup3.table, 0) to be 0
+    expect SimFdTable.table_refs(bad_dup3.table, 0) to be 1
+end
+
+test "fd-table-dup: raw ofd helpers reject fractional, textual, nil, and oversized ids"
+    import SimFdTable
+    set t to SimFdTable.table_new(4)
+    set a to SimFdTable.table_open(t, "/a", O_RDWR)
+    set t to a.table
+    set frac_get to SimFdTable.ofd_get(t, 1.5)
+    expect frac_get.ok to be no
+    expect frac_get.reason to be "bad_ofd"
+    set nil_get to SimFdTable.ofd_get(t, nothing)
+    expect nil_get.ok to be no
+    expect nil_get.reason to be "bad_ofd"
+    set text_get to SimFdTable.ofd_get(t, "0")
+    expect text_get.ok to be no
+    expect text_get.reason to be "bad_ofd"
+    set huge_get to SimFdTable.ofd_get(t, 1e308)
+    expect huge_get.ok to be no
+    expect huge_get.reason to be "bad_ofd"
+    set neg_get to SimFdTable.ofd_get(t, 0 - 1)
+    expect neg_get.ok to be no
+    expect neg_get.reason to be "bad_ofd"
+    set high_get to SimFdTable.ofd_get(t, 99)
+    expect high_get.ok to be no
+    expect high_get.reason to be "bad_ofd"
+    set frac_inc to SimFdTable.ofd_ref_inc(t, 0.5)
+    expect frac_inc.ok to be no
+    expect frac_inc.reason to be "bad_ofd"
+    set nil_inc to SimFdTable.ofd_ref_inc(t, nothing)
+    expect nil_inc.ok to be no
+    expect nil_inc.reason to be "bad_ofd"
+    set huge_inc to SimFdTable.ofd_ref_inc(t, 1e308)
+    expect huge_inc.ok to be no
+    expect huge_inc.reason to be "bad_ofd"
+    set frac_dec to SimFdTable.ofd_ref_dec(t, 2.5)
+    expect frac_dec.ok to be no
+    expect frac_dec.reason to be "bad_ofd"
+    set nil_dec to SimFdTable.ofd_ref_dec(t, nothing)
+    expect nil_dec.ok to be no
+    expect nil_dec.reason to be "bad_ofd"
+    set huge_dec to SimFdTable.ofd_ref_dec(t, 1e308)
+    expect huge_dec.ok to be no
+    expect huge_dec.reason to be "bad_ofd"
+    expect SimFdTable.table_refs(t, 0) to be 1
+    expect SimFdTable.table_open_count(t) to be 1
+end
+
+test "fd-table-dup: paths reject newly covered default-ignorable code points"
+    import SimFdTable
+    expect SimFdTable.unicode_forbidden(847) to be yes
+    expect SimFdTable.unicode_forbidden(4447) to be yes
+    expect SimFdTable.unicode_forbidden(4448) to be yes
+    expect SimFdTable.unicode_forbidden(6068) to be yes
+    expect SimFdTable.unicode_forbidden(6069) to be yes
+    expect SimFdTable.unicode_forbidden(6155) to be yes
+    expect SimFdTable.unicode_forbidden(6156) to be yes
+    expect SimFdTable.unicode_forbidden(6157) to be yes
+    expect SimFdTable.unicode_forbidden(6158) to be yes
+    expect SimFdTable.unicode_forbidden(12644) to be yes
+    expect SimFdTable.unicode_forbidden(65024) to be yes
+    expect SimFdTable.unicode_forbidden(65039) to be yes
+    expect SimFdTable.unicode_forbidden(65440) to be yes
+    expect SimFdTable.unicode_forbidden(917506) to be yes
+    expect SimFdTable.unicode_forbidden(917535) to be yes
+    expect SimFdTable.unicode_forbidden(917760) to be yes
+    expect SimFdTable.unicode_forbidden(917999) to be yes
+    expect SimFdTable.unicode_forbidden(65023) to be no
+    expect SimFdTable.unicode_forbidden(65040) to be no
+    expect SimFdTable.unicode_forbidden(917759) to be no
+    expect SimFdTable.unicode_forbidden(918000) to be no
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 184, 128, 98]) to be yes
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 184, 143, 98]) to be yes
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 205, 143, 98]) to be yes
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 225, 160, 141, 98]) to be yes
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 225, 133, 159, 98]) to be yes
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 227, 133, 164, 98]) to be yes
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 190, 160, 98]) to be yes
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 243, 160, 128, 130, 98]) to be yes
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 243, 160, 132, 128, 98]) to be yes
+    expect SimFdTable.path_has_forbidden_unicode([47, 97, 243, 160, 135, 175, 98]) to be yes
+    set t to SimFdTable.table_new(8)
+    set variation to SimFdTable.table_open(t, bytes_text([47, 97, 239, 184, 128, 98]), O_RDONLY)
+    expect variation.ok to be no
+    expect variation.reason to be "bad_path"
+    expect variation.errno to be EINVAL
+    set tag to SimFdTable.table_open(t, bytes_text([47, 97, 243, 160, 128, 130, 98]), O_RDONLY)
+    expect tag.ok to be no
+    expect tag.reason to be "bad_path"
+    expect tag.errno to be EINVAL
+    set filler to SimFdTable.table_open(t, bytes_text([47, 97, 227, 133, 164, 98]), O_RDONLY)
+    expect filler.ok to be no
+    expect filler.reason to be "bad_path"
+    expect filler.errno to be EINVAL
+    expect SimFdTable.path_has_forbidden_unicode([47, 104, 195, 169, 108, 108, 111]) to be no
+end
+
+test "fd-table-dup: free-list reuse refuses stale closed descriptions still referenced by a slot"
+    import SimFdTable
+    set t to SimFdTable.table_new(4)
+    set dead to SimFdTable.table_add_ofd(t, "file", "/dead", O_RDWR, 0)
+    set t to dead.table
+    set dead_ofd to t.ofds[dead.ofd_id]
+    set dead_ofd.open to no
+    set dead_ofd.refs to 0
+    set t.ofds to SimFdTable.list_set(t.ofds, dead.ofd_id, dead_ofd)
+    set t.free_ofd_ids to [dead.ofd_id]
+    set stale to SimFdTable.slot_new(dead.ofd_id, no)
+    set t.slots to SimFdTable.list_set(t.slots, 1, stale)
+    set r to SimFdTable.table_add_ofd(t, "file", "/new", O_RDWR, 0)
+    expect r.ok to be yes
+    expect r.ofd_id is not dead.ofd_id to be yes
+    expect r.ofd_id to be 1
+    expect r.table.ofds[dead.ofd_id].open to be no
+    expect r.table.ofds[dead.ofd_id].path to be "/dead"
+    expect r.table.ofds[r.ofd_id].path to be "/new"
+    expect r.table.slots[1].ofd to be dead.ofd_id
+    expect SimFdTable.table_get(r.table, 1).reason to be "closed"
+    expect length(r.table.free_ofd_ids) to be 0
+end
+
+test "fd-table-dup: free-list reuse refuses closed descriptions with outstanding references"
+    import SimFdTable
+    set t to SimFdTable.table_new(4)
+    set dead to SimFdTable.table_add_ofd(t, "file", "/pinned", O_RDWR, 0)
+    set t to dead.table
+    set pinned to t.ofds[dead.ofd_id]
+    set pinned.open to no
+    set pinned.refs to 1
+    set t.ofds to SimFdTable.list_set(t.ofds, dead.ofd_id, pinned)
+    set t.free_ofd_ids to [dead.ofd_id]
+    set r to SimFdTable.table_add_ofd(t, "file", "/fresh", O_RDWR, 0)
+    expect r.ok to be yes
+    expect r.ofd_id is not dead.ofd_id to be yes
+    expect r.ofd_id to be 1
+    expect r.table.ofds[dead.ofd_id].path to be "/pinned"
+    expect r.table.ofds[dead.ofd_id].refs to be 1
+    expect r.table.ofds[r.ofd_id].path to be "/fresh"
+end
+
+test "fd-table-dup: audit counters saturate at MAX_BYTES"
+    import SimFdTable
+    expect SimFdTable.counter_inc(MAX_BYTES) to be MAX_BYTES
+    expect SimFdTable.counter_add(MAX_BYTES, 1) to be MAX_BYTES
+    expect SimFdTable.counter_add(MAX_BYTES - 5, 10) to be MAX_BYTES
+    expect SimFdTable.counter_add(0, MAX_BYTES) to be MAX_BYTES
+    expect SimFdTable.counter_add(5, 0 - 10) to be 0
+    expect SimFdTable.counter_inc(1) to be 2
+end
+
+test "fd-table-dup: table audit counters saturate through real operations"
+    import SimFdTable
+    set t to SimFdTable.table_new(8)
+    set t.open_count to MAX_BYTES
+    set t.close_count to MAX_BYTES
+    set t.dup_count to MAX_BYTES
+    set t.dup2_count to MAX_BYTES
+    set t.dup3_count to MAX_BYTES
+    set a to SimFdTable.table_open(t, "/a", O_RDWR)
+    expect a.ok to be yes
+    expect a.table.open_count to be MAX_BYTES
+    set d to SimFdTable.table_dup(a.table, a.fd)
+    expect d.ok to be yes
+    expect d.table.dup_count to be MAX_BYTES
+    set d2 to SimFdTable.table_dup2(d.table, a.fd, 3)
+    expect d2.ok to be yes
+    expect d2.table.dup2_count to be MAX_BYTES
+    set d3 to SimFdTable.table_dup3(d2.table, a.fd, 4, 0)
+    expect d3.ok to be yes
+    expect d3.table.dup3_count to be MAX_BYTES
+    set c to SimFdTable.table_close(d3.table, 4)
+    expect c.ok to be yes
+    expect c.table.close_count to be MAX_BYTES
+end
+
+test "fd-table-dup: dup, dup_min, and install accept externally pinned descriptions"
+    import SimFdTable
+    set t to SimFdTable.table_new(8)
+    set a to SimFdTable.table_open(t, "/a", O_RDWR)
+    set t to a.table
+    set pin to SimFdTable.ofd_ref_inc(t, a.ofd_id)
+    expect pin.ok to be yes
+    expect pin.ofd.refs to be 2
+    set t to pin.table
+    set d to SimFdTable.table_dup(t, a.fd)
+    expect d.ok to be yes
+    expect d.refs to be 3
+    set t to d.table
+    set m to SimFdTable.table_dup_min(t, a.fd, 4)
+    expect m.ok to be yes
+    expect m.fd to be 4
+    expect m.refs to be 4
+    set t to m.table
+    expect SimFdTable.table_refs(t, a.fd) to be 4
+    expect SimFdTable.table_refs(t, 4) to be 4
+    set added to SimFdTable.table_add_ofd(t, "file", "/uninstalled", O_RDWR, 0)
+    set t to added.table
+    set pin2 to SimFdTable.ofd_ref_inc(t, added.ofd_id)
+    expect pin2.ok to be yes
+    expect pin2.ofd.refs to be 1
+    set t to pin2.table
+    set ins to SimFdTable.table_install(t, 5, added.ofd_id, no)
+    expect ins.ok to be yes
+    expect ins.ofd.refs to be 2
+    expect SimFdTable.table_refs(ins.table, 5) to be 2
+    set still to SimFdTable.ofd_get(ins.table, added.ofd_id)
+    expect still.ok to be yes
+    expect still.ofd.open to be yes
+end
+
+test "fd-table-dup: dup2, dup3, and install over a pinned target drop only the slot reference"
+    import SimFdTable
+    set t to SimFdTable.table_new(8)
+    set a to SimFdTable.table_open(t, "/a", O_RDWR)
+    set t to a.table
+    set b to SimFdTable.table_open(t, "/b", O_RDWR)
+    set t to b.table
+    set c to SimFdTable.table_open(t, "/c", O_RDWR)
+    set t to c.table
+    set pin_b to SimFdTable.ofd_ref_inc(t, b.ofd_id)
+    expect pin_b.ok to be yes
+    set t to pin_b.table
+    set pin_c to SimFdTable.ofd_ref_inc(t, c.ofd_id)
+    expect pin_c.ok to be yes
+    set t to pin_c.table
+    set d2 to SimFdTable.table_dup2(t, a.fd, b.fd)
+    expect d2.ok to be yes
+    expect d2.replaced to be yes
+    expect d2.refs to be 2
+    set t to d2.table
+    set b_still to SimFdTable.ofd_get(t, b.ofd_id)
+    expect b_still.ok to be yes
+    expect b_still.ofd.open to be yes
+    expect b_still.ofd.refs to be 1
+    set d3 to SimFdTable.table_dup3(t, a.fd, c.fd, O_CLOEXEC)
+    expect d3.ok to be yes
+    expect d3.replaced to be yes
+    set t to d3.table
+    set c_still to SimFdTable.ofd_get(t, c.ofd_id)
+    expect c_still.ok to be yes
+    expect c_still.ofd.open to be yes
+    expect c_still.ofd.refs to be 1
+    set e to SimFdTable.table_open(t, "/e", O_RDWR)
+    set t to e.table
+    set pin_e to SimFdTable.ofd_ref_inc(t, e.ofd_id)
+    expect pin_e.ok to be yes
+    set t to pin_e.table
+    expect SimFdTable.table_refs(t, e.fd) to be 2
+    set fresh to SimFdTable.table_add_ofd(t, "file", "/fresh", O_RDWR, 0)
+    set t to fresh.table
+    set ins to SimFdTable.table_install(t, e.fd, fresh.ofd_id, no)
+    expect ins.ok to be yes
+    expect ins.ofd.refs to be 1
+    set t to ins.table
+    set e_still to SimFdTable.ofd_get(t, e.ofd_id)
+    expect e_still.ok to be yes
+    expect e_still.ofd.open to be yes
+    expect e_still.ofd.refs to be 1
+    expect SimFdTable.table_open_count(t) to be 4
+end
+
+test "fd-table-dup: zero-length writes never extend the file or move the offset"
+    import SimFdTable
+    set t to SimFdTable.table_new(4)
+    set o to SimFdTable.table_open_sized(t, "/a", O_WRONLY, 10)
+    set t to o.table
+    set s to SimFdTable.table_set_offset(t, o.fd, 20)
+    expect s.ok to be yes
+    set w to SimFdTable.table_write(s.table, o.fd, 0)
+    expect w.ok to be yes
+    expect w.written to be 0
+    expect w.offset to be 20
+    expect w.table.ofds[o.ofd_id].size to be 10
+    expect SimFdTable.table_offset(w.table, o.fd) to be 20
+    expect w.table.write_bytes to be 0
+    expect w.table.ofds[o.ofd_id].writes to be 0
+    set app to SimFdTable.table_open(w.table, "/app", O_WRONLY + O_APPEND)
+    set t to app.table
+    set aw to SimFdTable.table_write(t, app.fd, 0)
+    expect aw.ok to be yes
+    expect aw.offset to be 0
+    expect aw.table.ofds[app.ofd_id].size to be 0
+    expect aw.table.write_bytes to be 0
+end
+
+test "fd-table-dup: exported decoding helpers tolerate malformed input"
+    import SimFdTable
+    set not_list to SimFdTable.utf8_next("not-bytes", 0)
+    expect not_list.cp to be -1
+    set out_of_range to SimFdTable.utf8_next([65], 5)
+    expect out_of_range.cp to be -1
+    set negative to SimFdTable.utf8_next([65], 0 - 1)
+    expect negative.cp to be -1
+    set empty to SimFdTable.utf8_next([], 0)
+    expect empty.cp to be -1
+    set valid to SimFdTable.utf8_next([65, "x", 66], 0)
+    expect valid.cp to be 65
+    set mixed to SimFdTable.utf8_next([65, nothing, 66], 1)
+    expect mixed.cp to be -1
+    set truncated to SimFdTable.utf8_next([224, 128], 0)
+    expect truncated.cp to be -1
+    expect SimFdTable.unicode_forbidden("not-a-number") to be yes
+    expect SimFdTable.unicode_forbidden(nothing) to be yes
+    expect SimFdTable.path_has_forbidden_unicode("not-a-list") to be yes
+    expect SimFdTable.path_has_forbidden_unicode(nothing) to be yes
+    expect SimFdTable.path_has_forbidden_unicode([]) to be no
+    expect SimFdTable.path_has_forbidden_unicode([47, 104, 195, 169, 108, 108, 111]) to be no
 end
