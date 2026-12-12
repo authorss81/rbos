@@ -36,6 +36,264 @@ module SimPitHpetClock
         give back yes
     end
 
+    to is_flag_value(chk_value)
+        if chk_value is yes then
+            give back yes
+        end
+        if chk_value is no then
+            give back yes
+        end
+        give back no
+    end
+
+    to is_count_value(chk_value)
+        if is_integer_value(chk_value) is no then
+            give back no
+        end
+        if chk_value < 0 then
+            give back no
+        end
+        give back yes
+    end
+
+    to hpet_is_valid(chk_hpet)
+        if is_record(chk_hpet) is no then
+            give back no
+        end
+        if chk_hpet.kind is not "hpet" then
+            give back no
+        end
+        if is_integer_value(chk_hpet.base) is no then
+            give back no
+        end
+        if is_integer_value(chk_hpet.period_fs) is no then
+            give back no
+        end
+        if is_integer_value(chk_hpet.tick_capacity) is no then
+            give back no
+        end
+        if is_integer_value(chk_hpet.counter) is no then
+            give back no
+        end
+        if is_integer_value(chk_hpet.total_ticks) is no then
+            give back no
+        end
+        if is_integer_value(chk_hpet.elapsed_fs) is no then
+            give back no
+        end
+        if is_integer_value(chk_hpet.epochs) is no then
+            give back no
+        end
+        if is_integer_value(chk_hpet.tick_base) is no then
+            give back no
+        end
+        if is_flag_value(chk_hpet.running) is no then
+            give back no
+        end
+        if is_integer_value(chk_hpet.wraps) is no then
+            give back no
+        end
+        if is_integer_value(chk_hpet.reads) is no then
+            give back no
+        end
+        if is_integer_value(chk_hpet.writes) is no then
+            give back no
+        end
+        if is_integer_value(chk_hpet.advances) is no then
+            give back no
+        end
+        if is_list(chk_hpet.alarms) is no then
+            give back no
+        end
+        if is_integer_value(chk_hpet.alarm_hits) is no then
+            give back no
+        end
+        if is_integer_value(chk_hpet.last_alarm) is no then
+            give back no
+        end
+        if is_integer_value(chk_hpet.timers) is no then
+            give back no
+        end
+        give back yes
+    end
+
+    to pit_is_valid(chk_pit)
+        if is_record(chk_pit) is no then
+            give back no
+        end
+        if chk_pit.kind is not "pit" then
+            give back no
+        end
+        if is_integer_value(chk_pit.base_hz) is no then
+            give back no
+        end
+        if is_integer_value(chk_pit.hz) is no then
+            give back no
+        end
+        if is_integer_value(chk_pit.divisor) is no then
+            give back no
+        end
+        if is_integer_value(chk_pit.period_ns) is no then
+            give back no
+        end
+        if is_integer_value(chk_pit.elapsed_ns) is no then
+            give back no
+        end
+        if is_integer_value(chk_pit.epochs) is no then
+            give back no
+        end
+        if is_integer_value(chk_pit.tick_base) is no then
+            give back no
+        end
+        if is_integer_value(chk_pit.ticks) is no then
+            give back no
+        end
+        if is_integer_value(chk_pit.fires) is no then
+            give back no
+        end
+        if is_flag_value(chk_pit.running) is no then
+            give back no
+        end
+        if is_integer_value(chk_pit.reads) is no then
+            give back no
+        end
+        if is_integer_value(chk_pit.writes) is no then
+            give back no
+        end
+        if is_integer_value(chk_pit.advances) is no then
+            give back no
+        end
+        if is_list(chk_pit.alarms) is no then
+            give back no
+        end
+        if is_integer_value(chk_pit.alarm_hits) is no then
+            give back no
+        end
+        if is_integer_value(chk_pit.last_alarm) is no then
+            give back no
+        end
+        give back yes
+    end
+
+    to tick_source_is_valid(chk_source)
+        if is_record(chk_source) is no then
+            give back no
+        end
+        if chk_source.kind is not "tick_source" then
+            give back no
+        end
+        if is_integer_value(chk_source.hz) is no then
+            give back no
+        end
+        if is_integer_value(chk_source.period_ns) is no then
+            give back no
+        end
+        if is_integer_value(chk_source.elapsed_ns) is no then
+            give back no
+        end
+        if is_integer_value(chk_source.epochs) is no then
+            give back no
+        end
+        if is_integer_value(chk_source.tick_base) is no then
+            give back no
+        end
+        if is_integer_value(chk_source.ticks) is no then
+            give back no
+        end
+        if is_integer_value(chk_source.fires) is no then
+            give back no
+        end
+        if is_flag_value(chk_source.running) is no then
+            give back no
+        end
+        if is_integer_value(chk_source.reads) is no then
+            give back no
+        end
+        if is_integer_value(chk_source.advances) is no then
+            give back no
+        end
+        give back yes
+    end
+
+    to clock_is_valid(chk_clock)
+        if is_record(chk_clock) is no then
+            give back no
+        end
+        if chk_clock.kind is not "clock" then
+            give back no
+        end
+        if is_text(chk_clock.source) is no then
+            give back no
+        end
+        if hpet_is_valid(chk_clock.hpet) is no then
+            give back no
+        end
+        if pit_is_valid(chk_clock.pit) is no then
+            give back no
+        end
+        if is_integer_value(chk_clock.last_now_ns) is no then
+            give back no
+        end
+        if is_integer_value(chk_clock.tick_remainder_fs) is no then
+            give back no
+        end
+        if is_integer_value(chk_clock.selections) is no then
+            give back no
+        end
+        if is_integer_value(chk_clock.advances) is no then
+            give back no
+        end
+        if is_integer_value(chk_clock.reads) is no then
+            give back no
+        end
+        if is_integer_value(chk_clock.writes) is no then
+            give back no
+        end
+        if is_list(chk_clock.alarms) is no then
+            give back no
+        end
+        if is_integer_value(chk_clock.alarm_hits) is no then
+            give back no
+        end
+        if is_integer_value(chk_clock.last_alarm) is no then
+            give back no
+        end
+        give back yes
+    end
+
+    to hpet_now_ns(v15_hpet)
+        if hpet_is_valid(v15_hpet) is no then
+            give back 0
+        end
+        set v15_epochs to v15_hpet.epochs
+        if is_count_value(v15_epochs) is no then
+            set v15_epochs to 0
+        end
+        give back (v15_epochs * MAX_ELAPSED_NS) + floor(v15_hpet.elapsed_fs / FS_PER_NS)
+    end
+
+    to pit_now_ns(v34_pit)
+        if pit_is_valid(v34_pit) is no then
+            give back 0
+        end
+        set v34_epochs to v34_pit.epochs
+        if is_count_value(v34_epochs) is no then
+            set v34_epochs to 0
+        end
+        give back (v34_epochs * MAX_ELAPSED_NS) + v34_pit.elapsed_ns
+    end
+
+    to tick_source_now_ns(v65_source)
+        if tick_source_is_valid(v65_source) is no then
+            give back 0
+        end
+        set v65_epochs to v65_source.epochs
+        if is_count_value(v65_epochs) is no then
+            set v65_epochs to 0
+        end
+        give back (v65_epochs * MAX_ELAPSED_NS) + v65_source.elapsed_ns
+    end
+
     to safe_positive(chk_value, chk_fallback)
         if is_integer_value(chk_value) is no then
             give back chk_fallback
@@ -69,6 +327,8 @@ module SimPitHpetClock
             counter: 0,
             total_ticks: 0,
             elapsed_fs: 0,
+            epochs: 0,
+            tick_base: 0,
             running: no,
             wraps: 0,
             reads: 0,
@@ -90,7 +350,7 @@ module SimPitHpetClock
     end
 
     to hpet_period_ns(v6_hpet)
-        if is_record(v6_hpet) is no then
+        if hpet_is_valid(v6_hpet) is no then
             give back 0
         end
         set v6_period to clamp_bounded(v6_hpet.period_fs, DEFAULT_HPET_PERIOD_FS, MAX_PERIOD_FS)
@@ -102,14 +362,14 @@ module SimPitHpetClock
     end
 
     to hpet_period_fs(v7_hpet)
-        if is_record(v7_hpet) is no then
+        if hpet_is_valid(v7_hpet) is no then
             give back DEFAULT_HPET_PERIOD_FS
         end
         give back clamp_bounded(v7_hpet.period_fs, DEFAULT_HPET_PERIOD_FS, MAX_PERIOD_FS)
     end
 
     to hpet_base_hz(v8_hpet)
-        if is_record(v8_hpet) is no then
+        if hpet_is_valid(v8_hpet) is no then
             give back 0
         end
         set v8_period to clamp_bounded(v8_hpet.period_fs, DEFAULT_HPET_PERIOD_FS, MAX_PERIOD_FS)
@@ -117,10 +377,23 @@ module SimPitHpetClock
     end
 
     to hpet_sync(v9_hpet)
+        if hpet_is_valid(v9_hpet) is no then
+            give back v9_hpet
+        end
         set v9_period to clamp_bounded(v9_hpet.period_fs, DEFAULT_HPET_PERIOD_FS, MAX_PERIOD_FS)
         set v9_capacity to clamp_bounded(v9_hpet.tick_capacity, HPET_COUNTER_SPAN, MAX_TICK_CAPACITY)
+        set v9_base to v9_hpet.tick_base
+        if is_count_value(v9_base) is no then
+            set v9_base to 0
+        end
+        set v9_epochs to v9_hpet.epochs
+        if is_count_value(v9_epochs) is no then
+            set v9_epochs to 0
+        end
         set v9_hpet.period_fs to v9_period
         set v9_hpet.tick_capacity to v9_capacity
+        set v9_hpet.tick_base to v9_base
+        set v9_hpet.epochs to v9_epochs
         set v9_previous to v9_hpet.total_ticks
         if is_integer_value(v9_previous) is no then
             set v9_previous to 0
@@ -128,7 +401,7 @@ module SimPitHpetClock
         if v9_previous < 0 then
             set v9_previous to 0
         end
-        set v9_ticks to floor(v9_hpet.elapsed_fs / v9_period)
+        set v9_ticks to v9_base + floor(v9_hpet.elapsed_fs / v9_period)
         if v9_ticks < v9_previous then
             set v9_ticks to v9_previous
         end
@@ -139,7 +412,7 @@ module SimPitHpetClock
     end
 
     to hpet_start(v10_hpet)
-        if is_record(v10_hpet) is no then
+        if hpet_is_valid(v10_hpet) is no then
             give back v10_hpet
         end
         set v10_hpet.running to yes
@@ -148,7 +421,7 @@ module SimPitHpetClock
     end
 
     to hpet_stop(v11_hpet)
-        if is_record(v11_hpet) is no then
+        if hpet_is_valid(v11_hpet) is no then
             give back v11_hpet
         end
         set v11_hpet.running to no
@@ -157,7 +430,10 @@ module SimPitHpetClock
     end
 
     to hpet_fire_alarms(v21_hpet)
-        set v21_now to floor(v21_hpet.elapsed_fs / FS_PER_NS)
+        if hpet_is_valid(v21_hpet) is no then
+            give back v21_hpet
+        end
+        set v21_now to hpet_now_ns(v21_hpet)
         set v21_out to []
         set v21_hits to 0
         set v21_last to v21_hpet.last_alarm
@@ -182,7 +458,7 @@ module SimPitHpetClock
     end
 
     to hpet_advance_fs(v12_hpet, v12_fs)
-        if is_record(v12_hpet) is no then
+        if hpet_is_valid(v12_hpet) is no then
             give back {
                 ok: no,
                 hpet: v12_hpet,
@@ -198,7 +474,7 @@ module SimPitHpetClock
                 hpet: v12_hpet,
                 fires: 0,
                 ticks: v12_hpet.total_ticks,
-                nanoseconds: floor(v12_hpet.elapsed_fs / FS_PER_NS),
+                nanoseconds: hpet_now_ns(v12_hpet),
                 reason: "bad_fs"
             }
         end
@@ -208,7 +484,7 @@ module SimPitHpetClock
                 hpet: v12_hpet,
                 fires: 0,
                 ticks: v12_hpet.total_ticks,
-                nanoseconds: floor(v12_hpet.elapsed_fs / FS_PER_NS),
+                nanoseconds: hpet_now_ns(v12_hpet),
                 reason: "bad_fs"
             }
         end
@@ -218,7 +494,7 @@ module SimPitHpetClock
                 hpet: v12_hpet,
                 fires: 0,
                 ticks: v12_hpet.total_ticks,
-                nanoseconds: floor(v12_hpet.elapsed_fs / FS_PER_NS),
+                nanoseconds: hpet_now_ns(v12_hpet),
                 reason: "too_large"
             }
         end
@@ -228,21 +504,30 @@ module SimPitHpetClock
                 hpet: v12_hpet,
                 fires: 0,
                 ticks: v12_hpet.total_ticks,
-                nanoseconds: floor(v12_hpet.elapsed_fs / FS_PER_NS),
+                nanoseconds: hpet_now_ns(v12_hpet),
                 reason: "stopped"
             }
         end
-        if v12_hpet.elapsed_fs > MAX_ELAPSED_FS - v12_fs then
-            give back {
-                ok: no,
-                hpet: v12_hpet,
-                fires: 0,
-                ticks: v12_hpet.total_ticks,
-                nanoseconds: floor(v12_hpet.elapsed_fs / FS_PER_NS),
-                reason: "too_large"
-            }
+        set v12_period to clamp_bounded(v12_hpet.period_fs, DEFAULT_HPET_PERIOD_FS, MAX_PERIOD_FS)
+        set v12_epochs to v12_hpet.epochs
+        if is_count_value(v12_epochs) is no then
+            set v12_epochs to 0
         end
-        set v12_hpet.elapsed_fs to v12_hpet.elapsed_fs + v12_fs
+        set v12_base to v12_hpet.tick_base
+        if is_count_value(v12_base) is no then
+            set v12_base to 0
+        end
+        set v12_next to v12_hpet.elapsed_fs + v12_fs
+        if v12_fs > 0 then
+            if v12_next >= MAX_ELAPSED_FS then
+                set v12_next to v12_next - MAX_ELAPSED_FS
+                set v12_epochs to v12_epochs + 1
+                set v12_base to v12_base + floor(MAX_ELAPSED_FS / v12_period)
+            end
+        end
+        set v12_hpet.epochs to v12_epochs
+        set v12_hpet.tick_base to v12_base
+        set v12_hpet.elapsed_fs to v12_next
         set v12_hpet to hpet_sync(v12_hpet)
         set v12_hpet.advances to v12_hpet.advances + 1
         set v12_before to v12_hpet.alarm_hits
@@ -253,13 +538,13 @@ module SimPitHpetClock
             hpet: v12_hpet,
             fires: v12_fired,
             ticks: v12_hpet.total_ticks,
-            nanoseconds: floor(v12_hpet.elapsed_fs / FS_PER_NS),
+            nanoseconds: hpet_now_ns(v12_hpet),
             reason: "ok"
         }
     end
 
     to hpet_advance_ns(v13_hpet, v13_ns)
-        if is_record(v13_hpet) is no then
+        if hpet_is_valid(v13_hpet) is no then
             give back {
                 ok: no,
                 hpet: v13_hpet,
@@ -275,7 +560,7 @@ module SimPitHpetClock
                 hpet: v13_hpet,
                 fires: 0,
                 ticks: v13_hpet.total_ticks,
-                nanoseconds: floor(v13_hpet.elapsed_fs / FS_PER_NS),
+                nanoseconds: hpet_now_ns(v13_hpet),
                 reason: "bad_ns"
             }
         end
@@ -285,7 +570,7 @@ module SimPitHpetClock
                 hpet: v13_hpet,
                 fires: 0,
                 ticks: v13_hpet.total_ticks,
-                nanoseconds: floor(v13_hpet.elapsed_fs / FS_PER_NS),
+                nanoseconds: hpet_now_ns(v13_hpet),
                 reason: "bad_ns"
             }
         end
@@ -295,7 +580,7 @@ module SimPitHpetClock
                 hpet: v13_hpet,
                 fires: 0,
                 ticks: v13_hpet.total_ticks,
-                nanoseconds: floor(v13_hpet.elapsed_fs / FS_PER_NS),
+                nanoseconds: hpet_now_ns(v13_hpet),
                 reason: "too_large"
             }
         end
@@ -303,36 +588,32 @@ module SimPitHpetClock
     end
 
     to hpet_tick_once(v14_hpet)
+        if hpet_is_valid(v14_hpet) is no then
+            give back {ok: no, hpet: v14_hpet, fires: 0, ticks: 0, nanoseconds: 0, reason: "bad_hpet"}
+        end
         set v14_period to clamp_bounded(v14_hpet.period_fs, DEFAULT_HPET_PERIOD_FS, MAX_PERIOD_FS)
         give back hpet_advance_fs(v14_hpet, v14_period)
     end
 
-    to hpet_now_ns(v15_hpet)
-        if is_record(v15_hpet) is no then
-            give back 0
-        end
-        give back floor(v15_hpet.elapsed_fs / FS_PER_NS)
-    end
-
     to hpet_now_us(v16_hpet)
-        if is_record(v16_hpet) is no then
+        if hpet_is_valid(v16_hpet) is no then
             give back 0
         end
-        give back floor(v16_hpet.elapsed_fs / (FS_PER_NS * 1000))
+        give back floor(hpet_now_ns(v16_hpet) / 1000)
     end
 
     to hpet_now_ms(v17_hpet)
-        if is_record(v17_hpet) is no then
+        if hpet_is_valid(v17_hpet) is no then
             give back 0
         end
-        give back floor(v17_hpet.elapsed_fs / (FS_PER_NS * 1000000))
+        give back floor(hpet_now_ns(v17_hpet) / 1000000)
     end
 
     to hpet_seconds(v18_hpet)
-        if is_record(v18_hpet) is no then
+        if hpet_is_valid(v18_hpet) is no then
             give back 0
         end
-        give back floor(v18_hpet.elapsed_fs / FS_PER_SECOND)
+        give back floor(hpet_now_ns(v18_hpet) / NS_PER_SECOND)
     end
 
     to hpet_now_s(v74_hpet)
@@ -340,14 +621,14 @@ module SimPitHpetClock
     end
 
     to hpet_counter(v19_hpet)
-        if is_record(v19_hpet) is no then
+        if hpet_is_valid(v19_hpet) is no then
             give back 0
         end
         give back v19_hpet.counter
     end
 
     to hpet_read(v20_hpet)
-        if is_record(v20_hpet) is no then
+        if hpet_is_valid(v20_hpet) is no then
             give back {
                 ok: no,
                 hpet: v20_hpet,
@@ -365,7 +646,7 @@ module SimPitHpetClock
             hpet: v20_hpet,
             counter: v20_hpet.counter,
             ticks: v20_hpet.total_ticks,
-            nanoseconds: floor(v20_hpet.elapsed_fs / FS_PER_NS),
+            nanoseconds: hpet_now_ns(v20_hpet),
             wraps: v20_hpet.wraps,
             period_fs: v20_hpet.period_fs,
             reason: "ok"
@@ -373,7 +654,7 @@ module SimPitHpetClock
     end
 
     to hpet_set_alarm(v22_hpet, v22_at)
-        if is_record(v22_hpet) is no then
+        if hpet_is_valid(v22_hpet) is no then
             give back {ok: no, hpet: v22_hpet, index: -1, reason: "bad_hpet"}
         end
         if is_integer_value(v22_at) is no then
@@ -382,20 +663,21 @@ module SimPitHpetClock
         if v22_at > MAX_ELAPSED_NS then
             give back {ok: no, hpet: v22_hpet, index: -1, reason: "too_large"}
         end
-        set v22_now to floor(v22_hpet.elapsed_fs / FS_PER_NS)
+        set v22_now to hpet_now_ns(v22_hpet)
         if v22_at < v22_now then
             give back {ok: no, hpet: v22_hpet, index: -1, reason: "in_past"}
         end
-        set v22_pending to 0
+        set v22_kept to []
         for each v22_alarm in v22_hpet.alarms
             if v22_alarm.fired is not yes then
-                set v22_pending to v22_pending + 1
+                set v22_kept to push(v22_kept, v22_alarm)
             end
         end
-        if v22_pending >= MAX_ALARMS then
+        if length(v22_kept) >= MAX_ALARMS then
             give back {ok: no, hpet: v22_hpet, index: -1, reason: "full"}
         end
-        set v22_hpet.alarms to push(v22_hpet.alarms, {at: v22_at, fired: no})
+        set v22_kept to push(v22_kept, {at: v22_at, fired: no})
+        set v22_hpet.alarms to v22_kept
         set v22_hpet.writes to v22_hpet.writes + 1
         give back {
             ok: yes,
@@ -406,7 +688,7 @@ module SimPitHpetClock
     end
 
     to hpet_pending_alarms(v23_hpet)
-        if is_record(v23_hpet) is no then
+        if hpet_is_valid(v23_hpet) is no then
             give back 0
         end
         set v23_count to 0
@@ -419,12 +701,14 @@ module SimPitHpetClock
     end
 
     to hpet_reset(v24_hpet)
-        if is_record(v24_hpet) is no then
+        if hpet_is_valid(v24_hpet) is no then
             give back v24_hpet
         end
         set v24_hpet.counter to 0
         set v24_hpet.total_ticks to 0
         set v24_hpet.elapsed_fs to 0
+        set v24_hpet.epochs to 0
+        set v24_hpet.tick_base to 0
         set v24_hpet.wraps to 0
         set v24_hpet.alarms to []
         set v24_hpet.alarm_hits to 0
@@ -436,7 +720,7 @@ module SimPitHpetClock
     end
 
     to hpet_stats(v25_hpet)
-        if is_record(v25_hpet) is no then
+        if hpet_is_valid(v25_hpet) is no then
             give back {ok: no, reason: "bad_hpet"}
         end
         set v25_period to clamp_bounded(v25_hpet.period_fs, DEFAULT_HPET_PERIOD_FS, MAX_PERIOD_FS)
@@ -453,7 +737,7 @@ module SimPitHpetClock
             tick_capacity: v25_capacity,
             counter: v25_hpet.counter,
             total_ticks: v25_hpet.total_ticks,
-            nanoseconds: floor(v25_hpet.elapsed_fs / FS_PER_NS),
+            nanoseconds: hpet_now_ns(v25_hpet),
             running: v25_hpet.running,
             wraps: v25_hpet.wraps,
             reads: v25_hpet.reads,
@@ -494,6 +778,8 @@ module SimPitHpetClock
             divisor: pit_divisor_for(v28_rate),
             period_ns: pit_period_ns_for(v28_rate),
             elapsed_ns: 0,
+            epochs: 0,
+            tick_base: 0,
             ticks: 0,
             fires: 0,
             running: no,
@@ -511,7 +797,7 @@ module SimPitHpetClock
     end
 
     to pit_start(v30_pit)
-        if is_record(v30_pit) is no then
+        if pit_is_valid(v30_pit) is no then
             give back v30_pit
         end
         set v30_pit.running to yes
@@ -520,7 +806,7 @@ module SimPitHpetClock
     end
 
     to pit_stop(v31_pit)
-        if is_record(v31_pit) is no then
+        if pit_is_valid(v31_pit) is no then
             give back v31_pit
         end
         set v31_pit.running to no
@@ -529,7 +815,10 @@ module SimPitHpetClock
     end
 
     to pit_fire_alarms(v39_pit)
-        set v39_now to v39_pit.elapsed_ns
+        if pit_is_valid(v39_pit) is no then
+            give back v39_pit
+        end
+        set v39_now to pit_now_ns(v39_pit)
         set v39_out to []
         set v39_hits to 0
         set v39_last to v39_pit.last_alarm
@@ -554,7 +843,7 @@ module SimPitHpetClock
     end
 
     to pit_advance_ns(v32_pit, v32_ns)
-        if is_record(v32_pit) is no then
+        if pit_is_valid(v32_pit) is no then
             give back {
                 ok: no,
                 pit: v32_pit,
@@ -570,7 +859,7 @@ module SimPitHpetClock
                 pit: v32_pit,
                 fires: 0,
                 ticks: v32_pit.ticks,
-                nanoseconds: v32_pit.elapsed_ns,
+                nanoseconds: pit_now_ns(v32_pit),
                 reason: "bad_ns"
             }
         end
@@ -580,7 +869,7 @@ module SimPitHpetClock
                 pit: v32_pit,
                 fires: 0,
                 ticks: v32_pit.ticks,
-                nanoseconds: v32_pit.elapsed_ns,
+                nanoseconds: pit_now_ns(v32_pit),
                 reason: "bad_ns"
             }
         end
@@ -590,7 +879,7 @@ module SimPitHpetClock
                 pit: v32_pit,
                 fires: 0,
                 ticks: v32_pit.ticks,
-                nanoseconds: v32_pit.elapsed_ns,
+                nanoseconds: pit_now_ns(v32_pit),
                 reason: "too_large"
             }
         end
@@ -600,18 +889,8 @@ module SimPitHpetClock
                 pit: v32_pit,
                 fires: 0,
                 ticks: v32_pit.ticks,
-                nanoseconds: v32_pit.elapsed_ns,
+                nanoseconds: pit_now_ns(v32_pit),
                 reason: "stopped"
-            }
-        end
-        if v32_pit.elapsed_ns > MAX_ELAPSED_NS - v32_ns then
-            give back {
-                ok: no,
-                pit: v32_pit,
-                fires: 0,
-                ticks: v32_pit.ticks,
-                nanoseconds: v32_pit.elapsed_ns,
-                reason: "too_large"
             }
         end
         set v32_period to safe_positive(v32_pit.period_ns, pit_period_ns_for(v32_pit.hz))
@@ -623,8 +902,26 @@ module SimPitHpetClock
         if v32_previous < 0 then
             set v32_previous to 0
         end
-        set v32_pit.elapsed_ns to v32_pit.elapsed_ns + v32_ns
-        set v32_due to floor(v32_pit.elapsed_ns / v32_period)
+        set v32_epochs to v32_pit.epochs
+        if is_count_value(v32_epochs) is no then
+            set v32_epochs to 0
+        end
+        set v32_base to v32_pit.tick_base
+        if is_count_value(v32_base) is no then
+            set v32_base to 0
+        end
+        set v32_next to v32_pit.elapsed_ns + v32_ns
+        if v32_ns > 0 then
+            if v32_next >= MAX_ELAPSED_NS then
+                set v32_next to v32_next - MAX_ELAPSED_NS
+                set v32_epochs to v32_epochs + 1
+                set v32_base to v32_base + floor(MAX_ELAPSED_NS / v32_period)
+            end
+        end
+        set v32_pit.epochs to v32_epochs
+        set v32_pit.tick_base to v32_base
+        set v32_pit.elapsed_ns to v32_next
+        set v32_due to v32_base + floor(v32_pit.elapsed_ns / v32_period)
         if v32_due < v32_previous then
             set v32_due to v32_previous
         end
@@ -641,42 +938,38 @@ module SimPitHpetClock
             pit: v32_pit,
             fires: v32_fires,
             ticks: v32_pit.ticks,
-            nanoseconds: v32_pit.elapsed_ns,
+            nanoseconds: pit_now_ns(v32_pit),
             reason: "ok"
         }
     end
 
     to pit_tick(v33_pit)
+        if pit_is_valid(v33_pit) is no then
+            give back {ok: no, pit: v33_pit, fires: 0, ticks: 0, nanoseconds: 0, reason: "bad_pit"}
+        end
         set v33_period to safe_positive(v33_pit.period_ns, pit_period_ns_for(v33_pit.hz))
         give back pit_advance_ns(v33_pit, v33_period)
     end
 
-    to pit_now_ns(v34_pit)
-        if is_record(v34_pit) is no then
-            give back 0
-        end
-        give back v34_pit.elapsed_ns
-    end
-
     to pit_now_us(v35_pit)
-        if is_record(v35_pit) is no then
+        if pit_is_valid(v35_pit) is no then
             give back 0
         end
-        give back floor(v35_pit.elapsed_ns / 1000)
+        give back floor(pit_now_ns(v35_pit) / 1000)
     end
 
     to pit_now_ms(v36_pit)
-        if is_record(v36_pit) is no then
+        if pit_is_valid(v36_pit) is no then
             give back 0
         end
-        give back floor(v36_pit.elapsed_ns / 1000000)
+        give back floor(pit_now_ns(v36_pit) / 1000000)
     end
 
     to pit_seconds(v37_pit)
-        if is_record(v37_pit) is no then
+        if pit_is_valid(v37_pit) is no then
             give back 0
         end
-        give back floor(v37_pit.elapsed_ns / NS_PER_SECOND)
+        give back floor(pit_now_ns(v37_pit) / NS_PER_SECOND)
     end
 
     to pit_now_s(v75_pit)
@@ -684,14 +977,14 @@ module SimPitHpetClock
     end
 
     to pit_ticks(v38_pit)
-        if is_record(v38_pit) is no then
+        if pit_is_valid(v38_pit) is no then
             give back 0
         end
         give back v38_pit.ticks
     end
 
     to pit_set_alarm(v40_pit, v40_at)
-        if is_record(v40_pit) is no then
+        if pit_is_valid(v40_pit) is no then
             give back {ok: no, pit: v40_pit, index: -1, reason: "bad_pit"}
         end
         if is_integer_value(v40_at) is no then
@@ -700,19 +993,20 @@ module SimPitHpetClock
         if v40_at > MAX_ELAPSED_NS then
             give back {ok: no, pit: v40_pit, index: -1, reason: "too_large"}
         end
-        if v40_at < v40_pit.elapsed_ns then
+        if v40_at < pit_now_ns(v40_pit) then
             give back {ok: no, pit: v40_pit, index: -1, reason: "in_past"}
         end
-        set v40_pending to 0
+        set v40_kept to []
         for each v40_alarm in v40_pit.alarms
             if v40_alarm.fired is not yes then
-                set v40_pending to v40_pending + 1
+                set v40_kept to push(v40_kept, v40_alarm)
             end
         end
-        if v40_pending >= MAX_ALARMS then
+        if length(v40_kept) >= MAX_ALARMS then
             give back {ok: no, pit: v40_pit, index: -1, reason: "full"}
         end
-        set v40_pit.alarms to push(v40_pit.alarms, {at: v40_at, fired: no})
+        set v40_kept to push(v40_kept, {at: v40_at, fired: no})
+        set v40_pit.alarms to v40_kept
         set v40_pit.writes to v40_pit.writes + 1
         give back {
             ok: yes,
@@ -723,7 +1017,7 @@ module SimPitHpetClock
     end
 
     to pit_pending_alarms(v41_pit)
-        if is_record(v41_pit) is no then
+        if pit_is_valid(v41_pit) is no then
             give back 0
         end
         set v41_count to 0
@@ -736,7 +1030,7 @@ module SimPitHpetClock
     end
 
     to pit_read(v42_pit)
-        if is_record(v42_pit) is no then
+        if pit_is_valid(v42_pit) is no then
             give back {
                 ok: no,
                 pit: v42_pit,
@@ -751,17 +1045,19 @@ module SimPitHpetClock
             ok: yes,
             pit: v42_pit,
             ticks: v42_pit.ticks,
-            nanoseconds: v42_pit.elapsed_ns,
+            nanoseconds: pit_now_ns(v42_pit),
             period_ns: v42_pit.period_ns,
             reason: "ok"
         }
     end
 
     to pit_reset(v43_pit)
-        if is_record(v43_pit) is no then
+        if pit_is_valid(v43_pit) is no then
             give back v43_pit
         end
         set v43_pit.elapsed_ns to 0
+        set v43_pit.epochs to 0
+        set v43_pit.tick_base to 0
         set v43_pit.ticks to 0
         set v43_pit.fires to 0
         set v43_pit.alarms to []
@@ -774,7 +1070,7 @@ module SimPitHpetClock
     end
 
     to pit_stats(v44_pit)
-        if is_record(v44_pit) is no then
+        if pit_is_valid(v44_pit) is no then
             give back {ok: no, reason: "bad_pit"}
         end
         give back {
@@ -783,7 +1079,7 @@ module SimPitHpetClock
             hz: v44_pit.hz,
             divisor: v44_pit.divisor,
             period_ns: v44_pit.period_ns,
-            elapsed_ns: v44_pit.elapsed_ns,
+            elapsed_ns: pit_now_ns(v44_pit),
             ticks: v44_pit.ticks,
             fires: v44_pit.fires,
             running: v44_pit.running,
@@ -832,6 +1128,9 @@ module SimPitHpetClock
     end
 
     to hpet_copy(v81_hpet)
+        if hpet_is_valid(v81_hpet) is no then
+            give back v81_hpet
+        end
         give back {
             kind: v81_hpet.kind,
             base: v81_hpet.base,
@@ -840,6 +1139,8 @@ module SimPitHpetClock
             counter: v81_hpet.counter,
             total_ticks: v81_hpet.total_ticks,
             elapsed_fs: v81_hpet.elapsed_fs,
+            epochs: v81_hpet.epochs,
+            tick_base: v81_hpet.tick_base,
             running: v81_hpet.running,
             wraps: v81_hpet.wraps,
             reads: v81_hpet.reads,
@@ -853,6 +1154,9 @@ module SimPitHpetClock
     end
 
     to pit_copy(v82_pit)
+        if pit_is_valid(v82_pit) is no then
+            give back v82_pit
+        end
         give back {
             kind: v82_pit.kind,
             base_hz: v82_pit.base_hz,
@@ -860,6 +1164,8 @@ module SimPitHpetClock
             divisor: v82_pit.divisor,
             period_ns: v82_pit.period_ns,
             elapsed_ns: v82_pit.elapsed_ns,
+            epochs: v82_pit.epochs,
+            tick_base: v82_pit.tick_base,
             ticks: v82_pit.ticks,
             fires: v82_pit.fires,
             running: v82_pit.running,
@@ -873,29 +1179,38 @@ module SimPitHpetClock
     end
 
     to hpet_advance_ns_chunked(v90_hpet, v90_ns)
-        if is_record(v90_hpet) is no then
+        if hpet_is_valid(v90_hpet) is no then
             give back {ok: no, hpet: v90_hpet, fires: 0, ticks: 0, nanoseconds: 0, reason: "bad_hpet"}
         end
         if is_integer_value(v90_ns) is no then
-            give back {ok: no, hpet: v90_hpet, fires: 0, ticks: v90_hpet.total_ticks, nanoseconds: floor(v90_hpet.elapsed_fs / FS_PER_NS), reason: "bad_ns"}
+            give back {ok: no, hpet: v90_hpet, fires: 0, ticks: v90_hpet.total_ticks, nanoseconds: hpet_now_ns(v90_hpet), reason: "bad_ns"}
         end
         if v90_ns < 0 then
-            give back {ok: no, hpet: v90_hpet, fires: 0, ticks: v90_hpet.total_ticks, nanoseconds: floor(v90_hpet.elapsed_fs / FS_PER_NS), reason: "bad_ns"}
+            give back {ok: no, hpet: v90_hpet, fires: 0, ticks: v90_hpet.total_ticks, nanoseconds: hpet_now_ns(v90_hpet), reason: "bad_ns"}
+        end
+        if v90_ns > MAX_ELAPSED_NS then
+            give back {ok: no, hpet: v90_hpet, fires: 0, ticks: v90_hpet.total_ticks, nanoseconds: hpet_now_ns(v90_hpet), reason: "too_large"}
         end
         set v90_original to hpet_copy(v90_hpet)
         set v90_current to hpet_copy(v90_hpet)
         set v90_remaining to v90_ns
         set v90_fires to 0
         set v90_ticks to v90_current.total_ticks
-        set v90_nanoseconds to floor(v90_current.elapsed_fs / FS_PER_NS)
+        set v90_nanoseconds to hpet_now_ns(v90_current)
+        set v90_guard to 0
+        set v90_max_guard to floor(MAX_ELAPSED_NS / MAX_ADVANCE_NS) + 2
         while v90_remaining > 0
+            set v90_guard to v90_guard + 1
+            if v90_guard > v90_max_guard then
+                give back {ok: no, hpet: v90_original, fires: 0, ticks: v90_original.total_ticks, nanoseconds: hpet_now_ns(v90_original), reason: "too_large"}
+            end
             set v90_chunk to v90_remaining
             if v90_chunk > MAX_ADVANCE_NS then
                 set v90_chunk to MAX_ADVANCE_NS
             end
             set v90_result to hpet_advance_ns(v90_current, v90_chunk)
             if v90_result.ok is no then
-                give back {ok: no, hpet: v90_original, fires: 0, ticks: v90_original.total_ticks, nanoseconds: floor(v90_original.elapsed_fs / FS_PER_NS), reason: v90_result.reason}
+                give back {ok: no, hpet: v90_original, fires: 0, ticks: v90_original.total_ticks, nanoseconds: hpet_now_ns(v90_original), reason: v90_result.reason}
             end
             set v90_current to v90_result.hpet
             set v90_fires to v90_fires + v90_result.fires
@@ -907,29 +1222,38 @@ module SimPitHpetClock
     end
 
     to pit_advance_ns_chunked(v91_pit, v91_ns)
-        if is_record(v91_pit) is no then
+        if pit_is_valid(v91_pit) is no then
             give back {ok: no, pit: v91_pit, fires: 0, ticks: 0, nanoseconds: 0, reason: "bad_pit"}
         end
         if is_integer_value(v91_ns) is no then
-            give back {ok: no, pit: v91_pit, fires: 0, ticks: v91_pit.ticks, nanoseconds: v91_pit.elapsed_ns, reason: "bad_ns"}
+            give back {ok: no, pit: v91_pit, fires: 0, ticks: v91_pit.ticks, nanoseconds: pit_now_ns(v91_pit), reason: "bad_ns"}
         end
         if v91_ns < 0 then
-            give back {ok: no, pit: v91_pit, fires: 0, ticks: v91_pit.ticks, nanoseconds: v91_pit.elapsed_ns, reason: "bad_ns"}
+            give back {ok: no, pit: v91_pit, fires: 0, ticks: v91_pit.ticks, nanoseconds: pit_now_ns(v91_pit), reason: "bad_ns"}
+        end
+        if v91_ns > MAX_ELAPSED_NS then
+            give back {ok: no, pit: v91_pit, fires: 0, ticks: v91_pit.ticks, nanoseconds: pit_now_ns(v91_pit), reason: "too_large"}
         end
         set v91_original to pit_copy(v91_pit)
         set v91_current to pit_copy(v91_pit)
         set v91_remaining to v91_ns
         set v91_fires to 0
         set v91_ticks to v91_current.ticks
-        set v91_nanoseconds to v91_current.elapsed_ns
+        set v91_nanoseconds to pit_now_ns(v91_current)
+        set v91_guard to 0
+        set v91_max_guard to floor(MAX_ELAPSED_NS / MAX_ADVANCE_NS) + 2
         while v91_remaining > 0
+            set v91_guard to v91_guard + 1
+            if v91_guard > v91_max_guard then
+                give back {ok: no, pit: v91_original, fires: 0, ticks: v91_original.ticks, nanoseconds: pit_now_ns(v91_original), reason: "too_large"}
+            end
             set v91_chunk to v91_remaining
             if v91_chunk > MAX_ADVANCE_NS then
                 set v91_chunk to MAX_ADVANCE_NS
             end
             set v91_result to pit_advance_ns(v91_current, v91_chunk)
             if v91_result.ok is no then
-                give back {ok: no, pit: v91_original, fires: 0, ticks: v91_original.ticks, nanoseconds: v91_original.elapsed_ns, reason: v91_result.reason}
+                give back {ok: no, pit: v91_original, fires: 0, ticks: v91_original.ticks, nanoseconds: pit_now_ns(v91_original), reason: v91_result.reason}
             end
             set v91_current to v91_result.pit
             set v91_fires to v91_fires + v91_result.fires
@@ -941,6 +1265,9 @@ module SimPitHpetClock
     end
 
     to clock_effective_source(v83_clock)
+        if clock_is_valid(v83_clock) is no then
+            give back "none"
+        end
         if v83_clock.source is "pit" then
             if v83_clock.pit.running is yes then
                 give back "pit"
@@ -960,7 +1287,7 @@ module SimPitHpetClock
     end
 
     to clock_source_now_ns(v72_clock)
-        if is_record(v72_clock) is no then
+        if clock_is_valid(v72_clock) is no then
             give back 0
         end
         set v72_raw to hpet_now_ns(v72_clock.hpet)
@@ -995,7 +1322,7 @@ module SimPitHpetClock
     end
 
     to clock_peak_now_ns(v84_clock)
-        if is_record(v84_clock) is no then
+        if clock_is_valid(v84_clock) is no then
             give back 0
         end
         set v84_raw to hpet_now_ns(v84_clock.hpet)
@@ -1029,7 +1356,7 @@ module SimPitHpetClock
     end
 
     to clock_ticks(v55_clock)
-        if is_record(v55_clock) is no then
+        if clock_is_valid(v55_clock) is no then
             give back 0
         end
         if v55_clock.source is "pit" then
@@ -1051,7 +1378,7 @@ module SimPitHpetClock
     end
 
     to clock_set_source(v47_clock, v47_source)
-        if is_record(v47_clock) is no then
+        if clock_is_valid(v47_clock) is no then
             give back {
                 ok: no,
                 clock: v47_clock,
@@ -1132,6 +1459,9 @@ module SimPitHpetClock
     end
 
     to clock_best_source(v48_clock)
+        if clock_is_valid(v48_clock) is no then
+            give back "none"
+        end
         if v48_clock.hpet.running is yes then
             give back "hpet"
         end
@@ -1142,6 +1472,9 @@ module SimPitHpetClock
     end
 
     to clock_fire_alarms(v70_clock)
+        if clock_is_valid(v70_clock) is no then
+            give back v70_clock
+        end
         set v70_now to clock_source_now_ns(v70_clock)
         set v70_out to []
         set v70_hits to 0
@@ -1167,7 +1500,7 @@ module SimPitHpetClock
     end
 
     to clock_advance_ns(v49_clock, v49_ns)
-        if is_record(v49_clock) is no then
+        if clock_is_valid(v49_clock) is no then
             give back {
                 ok: no,
                 clock: v49_clock,
@@ -1226,17 +1559,6 @@ module SimPitHpetClock
             end
         end
         set v49_target to v49_before + v49_ns
-        if v49_target > MAX_ELAPSED_NS then
-            give back {
-                ok: no,
-                clock: v49_clock,
-                fires: 0,
-                ticks: clock_ticks(v49_clock),
-                nanoseconds: v49_before,
-                source: v49_clock.source,
-                reason: "too_large"
-            }
-        end
         set v49_work_hpet to hpet_copy(v49_clock.hpet)
         set v49_work_pit to pit_copy(v49_clock.pit)
         set v49_hpet_result to hpet_advance_ns(v49_work_hpet, v49_ns)
@@ -1339,7 +1661,7 @@ module SimPitHpetClock
     end
 
     to clock_tick(v50_clock)
-        if is_record(v50_clock) is no then
+        if clock_is_valid(v50_clock) is no then
             give back {
                 ok: no,
                 clock: v50_clock,
@@ -1396,7 +1718,7 @@ module SimPitHpetClock
     end
 
     to clock_set_alarm(v56_clock, v56_at)
-        if is_record(v56_clock) is no then
+        if clock_is_valid(v56_clock) is no then
             give back {ok: no, clock: v56_clock, index: -1, reason: "bad_clock"}
         end
         if is_integer_value(v56_at) is no then
@@ -1405,19 +1727,20 @@ module SimPitHpetClock
         if v56_at > MAX_ELAPSED_NS then
             give back {ok: no, clock: v56_clock, index: -1, reason: "too_large"}
         end
-        if v56_at < clock_source_now_ns(v56_clock) then
+        if v56_at < clock_peak_now_ns(v56_clock) then
             give back {ok: no, clock: v56_clock, index: -1, reason: "in_past"}
         end
-        set v56_pending to 0
+        set v56_kept to []
         for each v56_alarm in v56_clock.alarms
             if v56_alarm.fired is not yes then
-                set v56_pending to v56_pending + 1
+                set v56_kept to push(v56_kept, v56_alarm)
             end
         end
-        if v56_pending >= MAX_ALARMS then
+        if length(v56_kept) >= MAX_ALARMS then
             give back {ok: no, clock: v56_clock, index: -1, reason: "full"}
         end
-        set v56_clock.alarms to push(v56_clock.alarms, {at: v56_at, fired: no})
+        set v56_kept to push(v56_kept, {at: v56_at, fired: no})
+        set v56_clock.alarms to v56_kept
         set v56_clock.writes to v56_clock.writes + 1
         give back {
             ok: yes,
@@ -1428,7 +1751,7 @@ module SimPitHpetClock
     end
 
     to clock_pending_alarms(v57_clock)
-        if is_record(v57_clock) is no then
+        if clock_is_valid(v57_clock) is no then
             give back 0
         end
         set v57_count to 0
@@ -1441,7 +1764,7 @@ module SimPitHpetClock
     end
 
     to clock_read(v58_clock)
-        if is_record(v58_clock) is no then
+        if clock_is_valid(v58_clock) is no then
             give back {
                 ok: no,
                 clock: v58_clock,
@@ -1465,7 +1788,7 @@ module SimPitHpetClock
     end
 
     to clock_stats(v59_clock)
-        if is_record(v59_clock) is no then
+        if clock_is_valid(v59_clock) is no then
             give back {ok: no, reason: "bad_clock"}
         end
         give back {
@@ -1494,6 +1817,8 @@ module SimPitHpetClock
             hz: v60_rate,
             period_ns: pit_period_ns_for(v60_rate),
             elapsed_ns: 0,
+            epochs: 0,
+            tick_base: 0,
             ticks: 0,
             fires: 0,
             running: no,
@@ -1507,14 +1832,14 @@ module SimPitHpetClock
     end
 
     to tick_source_period_ns(v62_source)
-        if is_record(v62_source) is no then
+        if tick_source_is_valid(v62_source) is no then
             give back 0
         end
         give back v62_source.period_ns
     end
 
     to tick_source_start(v68_source)
-        if is_record(v68_source) is no then
+        if tick_source_is_valid(v68_source) is no then
             give back v68_source
         end
         set v68_source.running to yes
@@ -1522,7 +1847,7 @@ module SimPitHpetClock
     end
 
     to tick_source_stop(v69_source)
-        if is_record(v69_source) is no then
+        if tick_source_is_valid(v69_source) is no then
             give back v69_source
         end
         set v69_source.running to no
@@ -1530,7 +1855,7 @@ module SimPitHpetClock
     end
 
     to tick_source_advance(v63_source, v63_ns)
-        if is_record(v63_source) is no then
+        if tick_source_is_valid(v63_source) is no then
             give back {
                 ok: no,
                 source: v63_source,
@@ -1546,7 +1871,7 @@ module SimPitHpetClock
                 source: v63_source,
                 due: 0,
                 ticks: v63_source.ticks,
-                nanoseconds: v63_source.elapsed_ns,
+                nanoseconds: tick_source_now_ns(v63_source),
                 reason: "bad_ns"
             }
         end
@@ -1556,7 +1881,7 @@ module SimPitHpetClock
                 source: v63_source,
                 due: 0,
                 ticks: v63_source.ticks,
-                nanoseconds: v63_source.elapsed_ns,
+                nanoseconds: tick_source_now_ns(v63_source),
                 reason: "bad_ns"
             }
         end
@@ -1566,7 +1891,7 @@ module SimPitHpetClock
                 source: v63_source,
                 due: 0,
                 ticks: v63_source.ticks,
-                nanoseconds: v63_source.elapsed_ns,
+                nanoseconds: tick_source_now_ns(v63_source),
                 reason: "too_large"
             }
         end
@@ -1576,18 +1901,8 @@ module SimPitHpetClock
                 source: v63_source,
                 due: 0,
                 ticks: v63_source.ticks,
-                nanoseconds: v63_source.elapsed_ns,
+                nanoseconds: tick_source_now_ns(v63_source),
                 reason: "stopped"
-            }
-        end
-        if v63_source.elapsed_ns > MAX_ELAPSED_NS - v63_ns then
-            give back {
-                ok: no,
-                source: v63_source,
-                due: 0,
-                ticks: v63_source.ticks,
-                nanoseconds: v63_source.elapsed_ns,
-                reason: "too_large"
             }
         end
         set v63_period to safe_positive(v63_source.period_ns, pit_period_ns_for(v63_source.hz))
@@ -1599,8 +1914,26 @@ module SimPitHpetClock
         if v63_previous < 0 then
             set v63_previous to 0
         end
-        set v63_source.elapsed_ns to v63_source.elapsed_ns + v63_ns
-        set v63_due_now to floor(v63_source.elapsed_ns / v63_period)
+        set v63_epochs to v63_source.epochs
+        if is_count_value(v63_epochs) is no then
+            set v63_epochs to 0
+        end
+        set v63_base to v63_source.tick_base
+        if is_count_value(v63_base) is no then
+            set v63_base to 0
+        end
+        set v63_next to v63_source.elapsed_ns + v63_ns
+        if v63_ns > 0 then
+            if v63_next >= MAX_ELAPSED_NS then
+                set v63_next to v63_next - MAX_ELAPSED_NS
+                set v63_epochs to v63_epochs + 1
+                set v63_base to v63_base + floor(MAX_ELAPSED_NS / v63_period)
+            end
+        end
+        set v63_source.epochs to v63_epochs
+        set v63_source.tick_base to v63_base
+        set v63_source.elapsed_ns to v63_next
+        set v63_due_now to v63_base + floor(v63_source.elapsed_ns / v63_period)
         if v63_due_now < v63_previous then
             set v63_due_now to v63_previous
         end
@@ -1616,13 +1949,13 @@ module SimPitHpetClock
             source: v63_source,
             due: v63_due,
             ticks: v63_source.ticks,
-            nanoseconds: v63_source.elapsed_ns,
+            nanoseconds: tick_source_now_ns(v63_source),
             reason: "ok"
         }
     end
 
     to tick_source_tick(v64_source)
-        if is_record(v64_source) is no then
+        if tick_source_is_valid(v64_source) is no then
             give back {
                 ok: no,
                 source: v64_source,
@@ -1634,13 +1967,6 @@ module SimPitHpetClock
         end
         set v64_period to safe_positive(v64_source.period_ns, pit_period_ns_for(v64_source.hz))
         give back tick_source_advance(v64_source, v64_period)
-    end
-
-    to tick_source_now_ns(v65_source)
-        if is_record(v65_source) is no then
-            give back 0
-        end
-        give back v65_source.elapsed_ns
     end
 
     to tick_source_now_us(v76_source)
@@ -1656,14 +1982,14 @@ module SimPitHpetClock
     end
 
     to tick_source_ticks(v66_source)
-        if is_record(v66_source) is no then
+        if tick_source_is_valid(v66_source) is no then
             give back 0
         end
         give back v66_source.ticks
     end
 
     to tick_source_read(v67_source)
-        if is_record(v67_source) is no then
+        if tick_source_is_valid(v67_source) is no then
             give back {
                 ok: no,
                 source: v67_source,
@@ -1678,14 +2004,14 @@ module SimPitHpetClock
             ok: yes,
             source: v67_source,
             ticks: v67_source.ticks,
-            nanoseconds: v67_source.elapsed_ns,
+            nanoseconds: tick_source_now_ns(v67_source),
             reads: v67_source.reads,
             reason: "ok"
         }
     end
 
     to tick_source_stats(v71_source)
-        if is_record(v71_source) is no then
+        if tick_source_is_valid(v71_source) is no then
             give back {ok: no, reason: "bad_source"}
         end
         set v71_period to safe_positive(v71_source.period_ns, pit_period_ns_for(v71_source.hz))
@@ -1693,7 +2019,7 @@ module SimPitHpetClock
             kind: v71_source.kind,
             hz: v71_source.hz,
             period_ns: v71_period,
-            elapsed_ns: v71_source.elapsed_ns,
+            elapsed_ns: tick_source_now_ns(v71_source),
             ticks: v71_source.ticks,
             fires: v71_source.fires,
             running: v71_source.running,
@@ -1703,10 +2029,12 @@ module SimPitHpetClock
     end
 
     to tick_source_reset(v79_source)
-        if is_record(v79_source) is no then
+        if tick_source_is_valid(v79_source) is no then
             give back v79_source
         end
         set v79_source.elapsed_ns to 0
+        set v79_source.epochs to 0
+        set v79_source.tick_base to 0
         set v79_source.ticks to 0
         set v79_source.fires to 0
         set v79_source.reads to 0
@@ -1715,7 +2043,7 @@ module SimPitHpetClock
     end
 
     to clock_reset(v80_clock)
-        if is_record(v80_clock) is no then
+        if clock_is_valid(v80_clock) is no then
             give back v80_clock
         end
         set v80_clock.hpet to hpet_reset(v80_clock.hpet)

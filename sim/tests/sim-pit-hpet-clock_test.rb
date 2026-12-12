@@ -582,7 +582,12 @@ test "pit-hpet-clock: oversized advances are rejected without mutating state"
     expect pu.pit.elapsed_ns to be 0
     set full_pit to SimPitHpetClock.pit_start(SimPitHpetClock.pit_new(100))
     set full_pit.elapsed_ns to MAX_ELAPSED_NS
-    expect SimPitHpetClock.pit_advance_ns(full_pit, 1).reason to be "too_large"
+    set rolled_pit to SimPitHpetClock.pit_advance_ns(full_pit, 1)
+    expect rolled_pit.ok to be yes
+    expect rolled_pit.pit.epochs to be 1
+    expect rolled_pit.pit.elapsed_ns to be 1
+    expect rolled_pit.nanoseconds to be MAX_ELAPSED_NS + 1
+    expect rolled_pit.ticks > full_pit.ticks to be yes
 
     set source to SimPitHpetClock.tick_source_start(SimPitHpetClock.tick_source_new(100))
     set tu to SimPitHpetClock.tick_source_advance(source, MAX_ADVANCE_NS * 2)
@@ -597,7 +602,10 @@ test "pit-hpet-clock: oversized advances are rejected without mutating state"
     expect SimPitHpetClock.clock_now_ns(cu.clock) to be 0
     set capped to SimPitHpetClock.clock_new()
     set capped.last_now_ns to MAX_ELAPSED_NS
-    expect SimPitHpetClock.clock_advance_ns(capped, 1).reason to be "too_large"
+    set rolled_clock to SimPitHpetClock.clock_advance_ns(capped, 1)
+    expect rolled_clock.ok to be yes
+    expect rolled_clock.nanoseconds to be MAX_ELAPSED_NS + 1
+    expect SimPitHpetClock.clock_now_ns(rolled_clock.clock) to be MAX_ELAPSED_NS + 1
 end
 
 test "pit-hpet-clock: sub-nanosecond HPET periods clamp and source constructors validate"
@@ -682,7 +690,7 @@ test "pit-hpet-clock: advancing with every source stopped is rejected without fa
     expect ticked.reason to be "stopped"
 end
 
-test "pit-hpet-clock: clock propagates HPET fractional-cap rejection without committing time"
+test "pit-hpet-clock: clock rolls HPET fractional caps without committing stale time"
     import SimPitHpetClock
     set clock to SimPitHpetClock.clock_new()
     set near_cap to MAX_ELAPSED_FS - 500000
@@ -691,22 +699,22 @@ test "pit-hpet-clock: clock propagates HPET fractional-cap rejection without com
     set clock.hpet to clock_hpet
     set before_ns to floor(near_cap / FS_PER_NS)
     set result to SimPitHpetClock.clock_advance_ns(clock, 1)
-    expect result.ok to be no
-    expect result.reason to be "too_large"
-    expect result.nanoseconds to be before_ns
-    expect result.clock.hpet.elapsed_fs to be near_cap
-    expect result.clock.pit.elapsed_ns to be 0
-    expect result.clock.advances to be 0
-    expect result.clock.last_now_ns to be 0
-    expect SimPitHpetClock.clock_now_ns(result.clock) to be before_ns
-    expect SimPitHpetClock.clock_now_ns(result.clock) to be floor(result.clock.hpet.elapsed_fs / FS_PER_NS)
+    expect result.ok to be yes
+    expect result.nanoseconds to be before_ns + 1
+    expect result.clock.hpet.epochs to be 1
+    expect result.clock.hpet.elapsed_fs to be 500000
+    expect result.clock.pit.elapsed_ns to be 1
+    expect result.clock.advances to be 1
+    expect result.clock.last_now_ns to be before_ns + 1
+    expect SimPitHpetClock.clock_now_ns(result.clock) to be before_ns + 1
 
     set zero_ok to SimPitHpetClock.clock_advance_ns(clock, 0)
     expect zero_ok.ok to be yes
     expect zero_ok.clock.hpet.elapsed_fs to be near_cap
+    expect zero_ok.clock.hpet.epochs to be 0
 end
 
-test "pit-hpet-clock: clock_set_source propagates rebase failures without changing source"
+test "pit-hpet-clock: clock_set_source rolls a saturated rebase and keeps time monotonic"
     import SimPitHpetClock
     set clock to SimPitHpetClock.clock_new()
     set clock.source to "pit"
@@ -718,12 +726,15 @@ test "pit-hpet-clock: clock_set_source propagates rebase failures without changi
     set clock_hpet.elapsed_fs to near_cap
     set clock.hpet to clock_hpet
     set switched to SimPitHpetClock.clock_set_source(clock, "hpet")
-    expect switched.ok to be no
-    expect switched.reason to be "too_large"
-    expect switched.clock.source to be "pit"
-    expect switched.clock.selections to be 0
-    expect switched.clock.hpet.elapsed_fs to be near_cap
+    expect switched.ok to be yes
+    expect switched.reason to be "ok"
+    expect switched.clock.source to be "hpet"
+    expect switched.clock.selections to be 1
+    expect switched.rebased_ns to be 1
+    expect switched.clock.hpet.epochs to be 1
+    expect switched.clock.hpet.elapsed_fs to be 500000
     expect switched.clock.pit.elapsed_ns to be MAX_ELAPSED_NS
+    expect SimPitHpetClock.clock_now_ns(switched.clock) to be MAX_ELAPSED_NS
 end
 
 test "pit-hpet-clock: clock_new_with validates source selection and tick source lifecycle"
@@ -1217,4 +1228,222 @@ test "pit-hpet-clock: fired alarms do not block rearming and clock writes are co
     set clock_armed to SimPitHpetClock.clock_set_alarm(clock, 1000000000)
     expect clock_armed.ok to be yes
     expect clock_armed.clock.writes to be 1
+end
+
+test "pit-hpet-clock: numeric guard helpers reject non-finite, fractional and out-of-range values"
+    import SimPitHpetClock
+    expect SimPitHpetClock.is_integer_value(0) to be yes
+    expect SimPitHpetClock.is_integer_value(MAX_ELAPSED_FS) to be yes
+    expect SimPitHpetClock.is_integer_value(-MAX_ELAPSED_FS) to be yes
+    expect SimPitHpetClock.is_integer_value(MAX_ELAPSED_FS * 2) to be no
+    expect SimPitHpetClock.is_integer_value(-MAX_ELAPSED_FS * 2) to be no
+    expect SimPitHpetClock.is_integer_value(1.5) to be no
+    expect SimPitHpetClock.is_integer_value(nothing) to be no
+    expect SimPitHpetClock.is_integer_value("5") to be no
+
+    expect SimPitHpetClock.safe_positive(5, 9) to be 5
+    expect SimPitHpetClock.safe_positive(0, 9) to be 9
+    expect SimPitHpetClock.safe_positive(-1, 9) to be 9
+    expect SimPitHpetClock.safe_positive(1.5, 9) to be 9
+    expect SimPitHpetClock.safe_positive(nothing, 9) to be 9
+    expect SimPitHpetClock.clamp_positive(7, 9) to be 7
+    expect SimPitHpetClock.clamp_positive(0, 9) to be 9
+
+    expect SimPitHpetClock.clamp_bounded(5, 9, 10) to be 5
+    expect SimPitHpetClock.clamp_bounded(10, 9, 10) to be 10
+    expect SimPitHpetClock.clamp_bounded(11, 9, 10) to be 9
+    expect SimPitHpetClock.clamp_bounded(0, 9, 10) to be 9
+    expect SimPitHpetClock.clamp_bounded("wide", 9, 10) to be 9
+end
+
+test "pit-hpet-clock: hpet_sync repairs zero fields and never rewinds total ticks"
+    import SimPitHpetClock
+    set hpet to SimPitHpetClock.hpet_new_with(DEFAULT_HPET_PERIOD_FS, 8)
+    set hpet.period_fs to 0
+    set hpet.tick_capacity to 0
+    set hpet.elapsed_fs to 30 * FS_PER_NS
+    set hpet.total_ticks to 0
+    set synced to SimPitHpetClock.hpet_sync(hpet)
+    expect synced.period_fs to be DEFAULT_HPET_PERIOD_FS
+    expect synced.tick_capacity to be HPET_COUNTER_SPAN
+    expect synced.total_ticks to be 3
+    expect synced.counter to be 3
+    expect synced.wraps to be 0
+
+    set synced.elapsed_fs to 25 * FS_PER_NS
+    set behind to SimPitHpetClock.hpet_sync(synced)
+    expect behind.total_ticks to be 3
+    expect behind.counter to be 3
+
+    set behind.total_ticks to -5
+    set repaired to SimPitHpetClock.hpet_sync(behind)
+    expect repaired.total_ticks to be 2
+    expect repaired.counter to be 2
+    expect repaired.wraps to be 0
+end
+
+test "pit-hpet-clock: hpet_fire_alarms only consumes due entries and keeps future deadlines"
+    import SimPitHpetClock
+    set hpet to SimPitHpetClock.hpet_start(SimPitHpetClock.hpet_new())
+    set hpet.elapsed_fs to 30 * FS_PER_NS
+    set hpet.alarms to [{at: 10, fired: no}, {at: 25, fired: no}, {at: 40, fired: no}, {at: 5, fired: yes}]
+    set fired to SimPitHpetClock.hpet_fire_alarms(hpet)
+    expect fired.alarm_hits to be 2
+    expect fired.last_alarm to be 25
+    expect length(fired.alarms) to be 1
+    expect fired.alarms[0].at to be 40
+    expect SimPitHpetClock.hpet_pending_alarms(fired) to be 1
+
+    set again to SimPitHpetClock.hpet_fire_alarms(fired)
+    expect again.alarm_hits to be 2
+    expect again.last_alarm to be 25
+
+    set idle to SimPitHpetClock.hpet_start(SimPitHpetClock.hpet_new())
+    set idle.alarms to [{at: 50, fired: no}]
+    set idle_fired to SimPitHpetClock.hpet_fire_alarms(idle)
+    expect idle_fired.alarm_hits to be 0
+    expect idle_fired.last_alarm to be -1
+end
+
+test "pit-hpet-clock: pit_fire_alarms handles exact deadlines and stale fired entries"
+    import SimPitHpetClock
+    set pit to SimPitHpetClock.pit_start(SimPitHpetClock.pit_new(100))
+    set pit.elapsed_ns to 20000000
+    set pit.alarms to [{at: 10000000, fired: no}, {at: 20000000, fired: no}, {at: 20000001, fired: no}, {at: 5000000, fired: yes}]
+    set fired to SimPitHpetClock.pit_fire_alarms(pit)
+    expect fired.alarm_hits to be 2
+    expect fired.last_alarm to be 20000000
+    expect length(fired.alarms) to be 1
+    expect fired.alarms[0].at to be 20000001
+    expect SimPitHpetClock.pit_pending_alarms(fired) to be 1
+
+    set idle to SimPitHpetClock.pit_start(SimPitHpetClock.pit_new(100))
+    set idle.alarms to [{at: 1, fired: no}]
+    set idle_fired to SimPitHpetClock.pit_fire_alarms(idle)
+    expect idle_fired.alarm_hits to be 0
+    expect idle_fired.last_alarm to be -1
+end
+
+test "pit-hpet-clock: constructor aliases build independent fresh sources"
+    import SimPitHpetClock
+    set hpet to SimPitHpetClock.new_hpet()
+    expect hpet.kind to be "hpet"
+    expect hpet.period_fs to be DEFAULT_HPET_PERIOD_FS
+    expect hpet.running to be no
+    set pit to SimPitHpetClock.new_pit(1000)
+    expect pit.kind to be "pit"
+    expect pit.hz to be 1000
+    expect pit.period_ns to be 1000000
+    expect pit.running to be no
+    set source to SimPitHpetClock.new_tick_source(1000)
+    expect source.kind to be "tick_source"
+    expect source.hz to be 1000
+    expect source.period_ns to be 1000000
+    expect source.running to be no
+end
+
+test "pit-hpet-clock: copy helpers preserve state without aliasing the original"
+    import SimPitHpetClock
+    set hpet to SimPitHpetClock.hpet_start(SimPitHpetClock.hpet_new())
+    set advanced to SimPitHpetClock.hpet_advance_ns(hpet, 25)
+    set hpet_copy to SimPitHpetClock.hpet_copy(advanced.hpet)
+    expect hpet_copy.elapsed_fs to be advanced.hpet.elapsed_fs
+    expect hpet_copy.total_ticks to be advanced.hpet.total_ticks
+    expect hpet_copy.advances to be advanced.hpet.advances
+    expect hpet_copy.timers to be HPET_TIMER_COUNT
+    set hpet_copy.period_fs to DEFAULT_HPET_PERIOD_FS * 2
+    expect advanced.hpet.period_fs to be DEFAULT_HPET_PERIOD_FS
+
+    set pit to SimPitHpetClock.pit_start(SimPitHpetClock.pit_new(100))
+    set pit_advanced to SimPitHpetClock.pit_advance_ns(pit, 25000000)
+    set pit_copy to SimPitHpetClock.pit_copy(pit_advanced.pit)
+    expect pit_copy.elapsed_ns to be pit_advanced.pit.elapsed_ns
+    expect pit_copy.ticks to be pit_advanced.pit.ticks
+    expect pit_copy.advances to be pit_advanced.pit.advances
+    set pit_copy.period_ns to 1000000000
+    expect pit_advanced.pit.period_ns to be 10000000
+end
+
+test "pit-hpet-clock: clock_effective_source picks the running fallback and tolerates unknown labels"
+    import SimPitHpetClock
+    set clock to SimPitHpetClock.clock_new()
+    expect SimPitHpetClock.clock_effective_source(clock) to be "hpet"
+    set clock.hpet to SimPitHpetClock.hpet_stop(clock.hpet)
+    expect SimPitHpetClock.clock_effective_source(clock) to be "pit"
+    set clock.pit to SimPitHpetClock.pit_stop(clock.pit)
+    expect SimPitHpetClock.clock_effective_source(clock) to be "hpet"
+
+    set pit_clock to SimPitHpetClock.clock_new_with("pit")
+    expect SimPitHpetClock.clock_effective_source(pit_clock) to be "pit"
+    set pit_clock.pit to SimPitHpetClock.pit_stop(pit_clock.pit)
+    expect SimPitHpetClock.clock_effective_source(pit_clock) to be "hpet"
+    set pit_clock.hpet to SimPitHpetClock.hpet_stop(pit_clock.hpet)
+    expect SimPitHpetClock.clock_effective_source(pit_clock) to be "pit"
+
+    set odd to SimPitHpetClock.clock_new()
+    set odd.source to "bogus"
+    set odd.hpet to SimPitHpetClock.hpet_stop(odd.hpet)
+    expect SimPitHpetClock.clock_effective_source(odd) to be "pit"
+end
+
+test "pit-hpet-clock: clock_peak_now_ns is read-only and never rewinds past the last reading"
+    import SimPitHpetClock
+    set clock to SimPitHpetClock.clock_new()
+    set hpet to SimPitHpetClock.hpet_advance_ns(clock.hpet, 25)
+    set clock.hpet to hpet.hpet
+    set clock.last_now_ns to 20
+    expect SimPitHpetClock.clock_peak_now_ns(clock) to be 25
+    expect clock.last_now_ns to be 20
+    set clock.last_now_ns to 30
+    expect SimPitHpetClock.clock_peak_now_ns(clock) to be 30
+    expect clock.last_now_ns to be 30
+    expect SimPitHpetClock.clock_peak_now_ns(nothing) to be 0
+end
+
+test "pit-hpet-clock: clock_fire_alarms consumes due alarms and prunes stale fired entries"
+    import SimPitHpetClock
+    set clock to SimPitHpetClock.clock_new()
+    set hpet to SimPitHpetClock.hpet_advance_ns(clock.hpet, 20)
+    set clock.hpet to hpet.hpet
+    set clock.last_now_ns to 20
+    set clock.alarms to [{at: 5, fired: yes}, {at: 10, fired: no}, {at: 20, fired: no}, {at: 21, fired: no}]
+    set fired to SimPitHpetClock.clock_fire_alarms(clock)
+    expect fired.alarm_hits to be 2
+    expect fired.last_alarm to be 20
+    expect length(fired.alarms) to be 1
+    expect fired.alarms[0].at to be 21
+    expect fired.last_now_ns to be 20
+
+    set idle to SimPitHpetClock.clock_new()
+    set idle.alarms to [{at: 5, fired: no}]
+    set idle_fired to SimPitHpetClock.clock_fire_alarms(idle)
+    expect idle_fired.alarm_hits to be 0
+    expect idle_fired.last_alarm to be -1
+    expect SimPitHpetClock.clock_pending_alarms(idle_fired) to be 1
+end
+
+test "pit-hpet-clock: malformed receivers are rejected by every exported helper"
+    import SimPitHpetClock
+    expect SimPitHpetClock.hpet_sync(nothing) to be nothing
+    expect SimPitHpetClock.hpet_sync(5) to be 5
+    expect SimPitHpetClock.hpet_fire_alarms(nothing) to be nothing
+    expect SimPitHpetClock.hpet_fire_alarms("hpet") to be "hpet"
+    expect SimPitHpetClock.hpet_tick_once(nothing).reason to be "bad_hpet"
+    expect SimPitHpetClock.hpet_tick_once(5).reason to be "bad_hpet"
+    expect SimPitHpetClock.hpet_copy(nothing) to be nothing
+    expect SimPitHpetClock.hpet_copy([]) to be []
+
+    expect SimPitHpetClock.pit_fire_alarms(nothing) to be nothing
+    expect SimPitHpetClock.pit_fire_alarms(5) to be 5
+    expect SimPitHpetClock.pit_tick(nothing).reason to be "bad_pit"
+    expect SimPitHpetClock.pit_tick("pit").reason to be "bad_pit"
+    expect SimPitHpetClock.pit_copy(nothing) to be nothing
+    expect SimPitHpetClock.pit_copy("pit") to be "pit"
+
+    expect SimPitHpetClock.clock_effective_source(nothing) to be "none"
+    expect SimPitHpetClock.clock_effective_source(5) to be "none"
+    expect SimPitHpetClock.clock_best_source(nothing) to be "none"
+    expect SimPitHpetClock.clock_best_source(5) to be "none"
+    expect SimPitHpetClock.clock_fire_alarms(nothing) to be nothing
+    expect SimPitHpetClock.clock_fire_alarms(5) to be 5
 end
