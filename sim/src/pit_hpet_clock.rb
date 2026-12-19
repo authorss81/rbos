@@ -13,9 +13,9 @@ module SimPitHpetClock
     constant MAX_ADVANCE_NS to 1000000000000
     constant MAX_ADVANCE_FS to 1000000000000000000
     constant MAX_ELAPSED_NS to 9000000000000
-    constant MAX_ELAPSED_FS to 9000000000000000000
+    constant MAX_ELAPSED_FS to 9000000000000000
     constant MAX_PERIOD_FS to 1000000000000000000
-    constant MAX_TICK_CAPACITY to 9000000000000000000
+    constant MAX_TICK_CAPACITY to 9000000000000000
 
     to is_integer_value(chk_value)
         if is_number(chk_value) is no then
