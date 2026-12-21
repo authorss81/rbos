@@ -95,6 +95,21 @@ module SimPs2Keyboard
         end
         give back yes
     end
+    to pk_is_byte(h5b_value)
+        if is_number(h5b_value) is no then
+            give back no
+        end
+        if pk_is_nan(h5b_value) is yes then
+            give back no
+        end
+        if h5b_value < 0 or h5b_value > 255 then
+            give back no
+        end
+        if floor(h5b_value) is not h5b_value then
+            give back no
+        end
+        give back yes
+    end
     to pk_clamped_index(ci_value, ci_total)
         set ci_max to 0
         if is_number(ci_total) is yes then
@@ -178,6 +193,40 @@ module SimPs2Keyboard
             give back 0
         end
         give back floor(ec_value)
+    end
+    to pk_text_loss_count(tl_value)
+        if is_text(tl_value) is yes then
+            if length(tl_value) > 0 then
+                give back length(tl_value)
+            end
+        end
+        give back 1
+    end
+    to pk_buffer_loss_count(bl_value)
+        if bl_value is nothing then
+            give back 0
+        end
+        if is_list(bl_value) is yes then
+            give back length(bl_value)
+        end
+        if is_text(bl_value) is yes and length(bl_value) is 0 then
+            give back 0
+        end
+        give back pk_text_loss_count(bl_value)
+    end
+    to pk_list_loss_count(ll_items, ll_start, ll_end)
+        set ll_loss to 0
+        if is_list(ll_items) is yes then
+            set ll_i to ll_start
+            if ll_i < 0 then
+                set ll_i to 0
+            end
+            while ll_i < ll_end and ll_i < length(ll_items)
+                set ll_loss to pk_sat_add(ll_loss, pk_text_loss_count(ll_items[ll_i]))
+                set ll_i to ll_i + 1
+            end
+        end
+        give back ll_loss
     end
     to pk_sat_add(sa_value, sa_delta)
         set sa_base to 0
@@ -337,13 +386,11 @@ module SimPs2Keyboard
             if is_number(cu_check_b) is no then
                 give back yes
             end
-            if pk_is_nan(cu_check_b) is yes then
-                give back yes
-            end
-            if floor(cu_check_b) is not cu_check_b then
-                give back yes
-            end
-            if cu_check_b < 0 or cu_check_b > 255 then
+            if cu_check_b >= 0 and cu_check_b <= 255 then
+                if floor(cu_check_b) is not cu_check_b then
+                    give back yes
+                end
+            else
                 give back yes
             end
             set cu_check_i to cu_check_i + 1
@@ -423,7 +470,11 @@ module SimPs2Keyboard
             if is_number(ta_b) is no then
                 give back no
             end
-            if ta_b < 0 or ta_b > 127 then
+            if ta_b >= 0 and ta_b <= 127 then
+                if floor(ta_b) is not ta_b then
+                    give back no
+                end
+            else
                 give back no
             end
             set ta_i to ta_i + 1
@@ -432,10 +483,68 @@ module SimPs2Keyboard
     end
     to pk_text_ascii_safe(as_value)
         set as_text to pk_ensure_text(as_value)
-        if regex_is_match(as_text, "^[\\t\\n -~]*$") is no then
+        set as_bytes to bytes_from_text(as_text)
+        if length(as_bytes) is not length(as_text) then
             give back no
         end
+        set as_i to 0
+        while as_i < length(as_bytes)
+            set as_b to as_bytes[as_i]
+            if is_number(as_b) is no then
+                give back no
+            end
+            if as_b >= 32 and as_b <= 126 then
+                if floor(as_b) is not as_b then
+                    give back no
+                end
+            else
+                if as_b is not 9 and as_b is not 10 then
+                    give back no
+                end
+            end
+            set as_i to as_i + 1
+        end
         give back yes
+    end
+    to pk_text_printable_ascii(pa_value)
+        set pa_text to pk_ensure_text(pa_value)
+        set pa_bytes to bytes_from_text(pa_text)
+
+        if length(pa_bytes) is not length(pa_text) then
+            give back no
+        end
+        set pa_i to 0
+        while pa_i < length(pa_bytes)
+            set pa_b to pa_bytes[pa_i]
+            if is_number(pa_b) is no then
+                give back no
+            end
+            if pa_b >= 32 and pa_b <= 126 then
+                if floor(pa_b) is not pa_b then
+                    give back no
+                end
+            else
+                give back no
+            end
+            set pa_i to pa_i + 1
+        end
+        give back yes
+    end
+    to pk_text_has_forbidden_ascii_control(fc_text)
+        set fc_clean to replace(pk_ensure_text(fc_text), "\t", "")
+        set fc_clean to replace(fc_clean, "\n", "")
+        set fc_bytes to bytes_from_text(fc_clean)
+        if length(fc_bytes) is 0 then
+            give back no
+        end
+        set fc_sorted to sort(fc_bytes)
+        if fc_sorted[0] < 32 then
+            give back yes
+        end
+        if fc_sorted[length(fc_sorted) - 1] > 126 then
+            give back yes
+        end
+        give back no
     end
     to pk_text_has_unsafe_control(hc_value)
         set hc_text to pk_ensure_text(hc_value)
@@ -450,15 +559,15 @@ module SimPs2Keyboard
                 if is_number(hc_b) is no then
                     give back yes
                 end
-                if pk_is_nan(hc_b) is yes then
-                    give back yes
-                end
-                if hc_b < 32 then
-                    if hc_b is not 9 and hc_b is not 10 then
+                if hc_b >= 32 and hc_b <= 126 then
+                    if floor(hc_b) is not hc_b then
                         give back yes
                     end
                 else
-                    if hc_b is 127 then
+                    if hc_b is not 9 and hc_b is not 10 then
+                        give back yes
+                    end
+                    if floor(hc_b) is not hc_b then
                         give back yes
                     end
                 end
@@ -487,13 +596,11 @@ module SimPs2Keyboard
             if is_number(cc_check_b) is no then
                 give back -1
             end
-            if pk_is_nan(cc_check_b) is yes then
-                give back -1
-            end
-            if floor(cc_check_b) is not cc_check_b then
-                give back -1
-            end
-            if cc_check_b < 0 or cc_check_b > 255 then
+            if cc_check_b >= 0 and cc_check_b <= 255 then
+                if floor(cc_check_b) is not cc_check_b then
+                    give back -1
+                end
+            else
                 give back -1
             end
             set cc_bytes to pk_list_set(cc_bytes, cc_check_i, floor(cc_check_b))
@@ -650,13 +757,14 @@ module SimPs2Keyboard
             set qn_pre_cap to qn_limit * 4
         end
         set qn_dropped to 0
-        if length(qn_raw) > qn_pre_cap then
+        if pk_text_within_bytes(qn_raw, qn_pre_cap) is no then
             set qn_pre_before to length(qn_raw)
             set qn_raw to pk_cap_text_bytes(qn_raw, qn_pre_cap)
-            set qn_dropped to qn_pre_before - length(qn_raw)
-            if qn_dropped < 1 then
-                set qn_dropped to 1
+            set qn_pre_drop to qn_pre_before - length(qn_raw)
+            if qn_pre_drop < 1 then
+                set qn_pre_drop to 1
             end
+            set qn_dropped to pk_sat_add(qn_dropped, qn_pre_drop)
         end
         set qn_fold to pk_text_fold_fullwidth(qn_raw)
         set qn_text to qn_fold.text
@@ -668,7 +776,7 @@ module SimPs2Keyboard
             if qn_post_drop < 1 then
                 set qn_post_drop to 1
             end
-            set qn_dropped to qn_dropped + qn_post_drop
+            set qn_dropped to pk_sat_add(qn_dropped, qn_post_drop)
         end
         set qn_segments to []
         set qn_current to ""
@@ -691,7 +799,7 @@ module SimPs2Keyboard
                 if qn_keep is yes then
                     set qn_current to qn_current + qn_ch
                 else
-                    set qn_dropped to qn_dropped + 1
+                    set qn_dropped to pk_sat_add(qn_dropped, 1)
                 end
             end
             set qn_i to qn_i + 1
@@ -776,6 +884,9 @@ module SimPs2Keyboard
         give back no
     end
     to pk_normalize_flag(nf_value)
+        if pk_is_bool(nf_value) is no then
+            give back yes
+        end
         if nf_value is yes then
             give back yes
         end
@@ -900,12 +1011,12 @@ module SimPs2Keyboard
         if length(tf_text) > PS2_TYPED_CAP then
             give back no
         end
-        if pk_text_ascii_safe(tf_text) is no then
-            give back no
-        end
         set tf_chars to length(tf_text)
         set tf_bytes to length(bytes_from_text(tf_text))
         if tf_bytes is not tf_chars then
+            give back no
+        end
+        if pk_text_has_forbidden_ascii_control(tf_text) is yes then
             give back no
         end
         if tf_bytes > PS2_TYPED_CAP then
@@ -990,64 +1101,6 @@ module SimPs2Keyboard
         set tk_keyboard.typed_verified_bytes to tk_bytes
         set tk_keyboard.typed_verified_ascii to tk_ascii
         give back tk_keyboard
-    end
-    to pk_typed_append(ta_keyboard, ta_add)
-        set ta_keyboard to pk_typed_sane(ta_keyboard)
-        set ta_clean to pk_ensure_text(ta_add)
-        set ta_add_scrub to pk_scrub_text(ta_clean, PS2_TYPED_CAP)
-        set ta_clean to ta_add_scrub.text
-        if ta_add_scrub.dropped > 0 then
-            set ta_keyboard.dropped to pk_sat_add(ta_keyboard.dropped, ta_add_scrub.dropped)
-        end
-        set ta_typed to ta_keyboard.typed
-        set ta_chars to ta_keyboard.typed_chars
-        set ta_bytes to ta_keyboard.typed_bytes
-        set ta_ascii to ta_keyboard.typed_ascii
-        set ta_room to PS2_TYPED_CAP - ta_bytes
-        if ta_room < 0 then
-            set ta_room to 0
-        end
-        set ta_capped to pk_cap_text_bytes(ta_clean, ta_room)
-        set ta_clipped to length(ta_clean) - length(ta_capped)
-        if ta_clipped > 0 then
-            set ta_keyboard.overflow to pk_sat_add(ta_keyboard.overflow, ta_clipped)
-        end
-        set ta_add_chars to length(ta_capped)
-        set ta_add_bytes to length(bytes_from_text(ta_capped))
-        set ta_add_ascii to no
-        if ta_add_bytes is ta_add_chars then
-            set ta_add_ascii to yes
-        end
-        set ta_result to ta_typed + ta_capped
-        set ta_result_chars to ta_chars + ta_add_chars
-        set ta_result_bytes to ta_bytes + ta_add_bytes
-        set ta_result_ascii to no
-        if ta_ascii is yes and ta_add_ascii is yes then
-            set ta_result_ascii to yes
-        end
-        set ta_keyboard.typed to ta_result
-        set ta_keyboard.typed_chars to ta_result_chars
-        set ta_keyboard.typed_bytes to ta_result_bytes
-        set ta_keyboard.typed_ascii to ta_result_ascii
-        set ta_keyboard.typed_verified to ta_result
-        set ta_keyboard.typed_verified_bytes to ta_result_bytes
-        set ta_keyboard.typed_verified_ascii to ta_result_ascii
-        give back ta_keyboard
-    end
-    to pk_is_byte(h5b_value)
-        if is_number(h5b_value) is no then
-            give back no
-        end
-        if pk_is_nan(h5b_value) is yes then
-            give back no
-        end
-        if h5b_value < 0 or h5b_value > 255 then
-            give back no
-        end
-        if floor(h5b_value) is not h5b_value then
-            give back no
-        end
-        give back yes
     end
     to pk_byte_list(bl_value)
         if is_list(bl_value) is no then
@@ -1215,51 +1268,6 @@ module SimPs2Keyboard
         set h3c_keyboard.queue_index to 0
         give back h3c_keyboard
     end
-    to pk_queue_admit(qa_keyboard, qa_text)
-        set qa_keyboard.queue to pk_ensure_list(qa_keyboard.queue)
-        if length(qa_keyboard.queue) > PS2_QUEUE_CAP then
-            set qa_over to length(qa_keyboard.queue) - PS2_QUEUE_CAP
-            set qa_keyboard to pk_queue_drop_head(qa_keyboard, qa_over)
-            set qa_keyboard.dropped to pk_sat_add(qa_keyboard.dropped, qa_over)
-        end
-        set qa_norm to pk_queue_text_normalize(qa_text, PS2_QUEUE_ENTRY_CAP)
-        set qa_keyboard to pk_queue_compact(qa_keyboard)
-        if qa_norm.dropped > 0 then
-            set qa_keyboard.dropped to pk_sat_add(qa_keyboard.dropped, qa_norm.dropped)
-        end
-        set qa_segments to qa_norm.segments
-        if length(qa_segments) < 1 then
-            set qa_segments to [""]
-        end
-        set qa_evicted to no
-        set qa_seg_i to 0
-        while qa_seg_i < length(qa_segments)
-            set qa_seg to qa_segments[qa_seg_i]
-            if length(qa_keyboard.queue) < PS2_QUEUE_CAP then
-                set qa_keyboard.queue to push(qa_keyboard.queue, qa_seg)
-            else
-                set qa_index to pk_clamped_index(qa_keyboard.queue_index, length(qa_keyboard.queue))
-                set qa_rest to []
-                set qa_i to qa_index
-                if qa_i < length(qa_keyboard.queue) then
-                    set qa_i to qa_i + 1
-                end
-                while qa_i < length(qa_keyboard.queue)
-                    set qa_rest to push(qa_rest, qa_keyboard.queue[qa_i])
-                    set qa_i to qa_i + 1
-                end
-                set qa_keyboard.queue to push(qa_rest, qa_seg)
-                set qa_keyboard.queue_index to 0
-                set qa_keyboard.dropped to pk_sat_add(qa_keyboard.dropped, 1)
-                set qa_evicted to yes
-            end
-            set qa_seg_i to qa_seg_i + 1
-        end
-        if qa_evicted is yes then
-            give back {ok: yes, keyboard: qa_keyboard, evicted: yes, reason: "evicted"}
-        end
-        give back {ok: yes, keyboard: qa_keyboard, evicted: no, reason: "ok"}
-    end
     to pk_queue_sanitize_entry(qs_keyboard, qs_index)
         set qs_queue to pk_ensure_list(qs_keyboard.queue)
         set qs_keyboard.queue to qs_queue
@@ -1301,7 +1309,7 @@ module SimPs2Keyboard
                     if length(qs_out) < PS2_QUEUE_CAP then
                         set qs_out to push(qs_out, qs_parts[qs_j])
                     else
-                        set qs_keyboard.dropped to pk_sat_add(qs_keyboard.dropped, 1)
+                        set qs_keyboard.dropped to pk_sat_add(qs_keyboard.dropped, pk_text_loss_count(qs_parts[qs_j]))
                     end
                     set qs_j to qs_j + 1
                 end
@@ -1309,15 +1317,17 @@ module SimPs2Keyboard
                 if length(qs_out) < PS2_QUEUE_CAP then
                     set qs_out to push(qs_out, qs_queue[qs_i])
                 else
-                    set qs_keyboard.dropped to pk_sat_add(qs_keyboard.dropped, 1)
+                    set qs_keyboard.dropped to pk_sat_add(qs_keyboard.dropped, pk_text_loss_count(qs_queue[qs_i]))
                 end
             end
             set qs_i to qs_i + 1
         end
         set qs_keyboard.queue to qs_out
-        if qs_keyboard.queue_index > qs_index then
-            set qs_keyboard.queue_index to pk_clamped_index(qs_keyboard.queue_index + length(qs_parts) - 1, length(qs_out))
+        set qs_cursor to qs_keyboard.queue_index
+        if pk_is_count(qs_cursor) is yes and qs_cursor > qs_index then
+            set qs_cursor to qs_cursor + length(qs_parts) - 1
         end
+        set qs_keyboard.queue_index to pk_clamped_index(qs_cursor, length(qs_out))
         give back qs_keyboard
     end
     to pk_valid_bit_index(vi_index)
@@ -1787,6 +1797,16 @@ module SimPs2Keyboard
         if fc_ctrl.aux_enabled is not yes and fc_ctrl.aux_enabled is not no then
             give back no
         end
+        set fc_aux_bit to no
+        if pk_bit_value(fc_ctrl.config, 1) is 1 and pk_bit_value(fc_ctrl.config, 2) is 0 then
+            set fc_aux_bit to yes
+        end
+        if fc_aux_bit is yes and fc_ctrl.aux_enabled is no then
+            give back no
+        end
+        if fc_aux_bit is no and fc_ctrl.aux_enabled is yes then
+            give back no
+        end
         if fc_ctrl.self_test_ok is not yes and fc_ctrl.self_test_ok is not no then
             give back no
         end
@@ -2126,6 +2146,17 @@ module SimPs2Keyboard
             set cs_value.config to pk_set_bit(cs_value.config, 4, 0)
         else
             set cs_value.config to pk_set_bit(cs_value.config, 4, 1)
+        end
+        if cs_value.aux_enabled is no then
+            if pk_bit_value(cs_value.config, 1) is 1 and pk_bit_value(cs_value.config, 2) is 0 then
+                set cs_value.aux_enabled to yes
+            end
+        end
+        if cs_value.aux_enabled is yes then
+            set cs_value.config to pk_set_bit(cs_value.config, 1, 1)
+            set cs_value.config to pk_set_bit(cs_value.config, 2, 0)
+        else
+            set cs_value.config to pk_set_bit(cs_value.config, 1, 0)
         end
         if cs_value.pending is not "" and cs_value.pending is not "write_config" and cs_value.pending is not "write_kbd_out" and cs_value.pending is not "write_aux_out" and cs_value.pending is not "set_leds" then
             set cs_value.pending to ""
@@ -2721,6 +2752,10 @@ module SimPs2Keyboard
             else
                 set c10_ctrl.keyboard_enabled to yes
             end
+            set c10_ctrl.aux_enabled to no
+            if pk_bit_value(c10_byte, 1) is 1 and pk_bit_value(c10_byte, 2) is 0 then
+                set c10_ctrl.aux_enabled to yes
+            end
             set c10_ctrl.pending to ""
             set c10_ctrl.writes to pk_sat_add(c10_ctrl.writes, 1)
             set c10_ctrl.data_writes to pk_sat_add(c10_ctrl.data_writes, 1)
@@ -2880,12 +2915,8 @@ module SimPs2Keyboard
     end
     to pk_name_entry_has_control(nc_text)
         set nc_value to pk_ensure_text(nc_text)
-        set nc_i to 0
-        while nc_i < length(nc_value)
-            if pk_char_has_unsafe_control(text.slice(nc_value, nc_i, 1)) is yes then
-                give back yes
-            end
-            set nc_i to nc_i + 1
+        if pk_text_printable_ascii(nc_value) is no then
+            give back yes
         end
         give back no
     end
@@ -2905,16 +2936,11 @@ module SimPs2Keyboard
                 if is_number(nc_b) is no then
                     give back yes
                 end
-                if pk_is_nan(nc_b) is yes then
-                    give back yes
-                end
-                if floor(nc_b) is not nc_b then
-                    give back yes
-                end
-                if nc_b < 0 or nc_b > 255 then
-                    give back yes
-                end
-                if floor(nc_b) < 32 or floor(nc_b) is 127 then
+                if nc_b >= 32 and nc_b <= 126 then
+                    if floor(nc_b) is not nc_b then
+                        give back yes
+                    end
+                else
                     give back yes
                 end
                 set nc_b_i to nc_b_i + 1
@@ -2925,7 +2951,10 @@ module SimPs2Keyboard
         if nc_fold.changed is yes then
             give back yes
         end
-        give back pk_name_entry_has_control(nc_value)
+        if pk_text_is_ascii(nc_fold.text) is no then
+            give back yes
+        end
+        give back pk_name_entry_has_control(nc_fold.text)
     end
     to pk_name_entry_clean(nc_entry)
         if is_text(nc_entry) is no then
@@ -2934,6 +2963,9 @@ module SimPs2Keyboard
         set nc_entry to pk_cap_text_bytes(nc_entry, PS2_QUEUE_ENTRY_CAP * 4)
         set nc_fold to pk_text_fold_fullwidth(nc_entry)
         set nc_text to nc_fold.text
+        if pk_text_is_ascii(nc_text) is no then
+            give back ""
+        end
         if pk_text_within_bytes(nc_text, PS2_QUEUE_ENTRY_CAP) is no then
             set nc_text to pk_cap_text(nc_text, PS2_QUEUE_ENTRY_CAP)
         end
@@ -2971,7 +3003,7 @@ module SimPs2Keyboard
         if length(nt_entry) > PS2_QUEUE_ENTRY_CAP then
             give back no
         end
-        if pk_text_ascii_safe(nt_entry) is no then
+        if pk_text_printable_ascii(nt_entry) is no then
             give back no
         end
         give back yes
@@ -3273,16 +3305,34 @@ module SimPs2Keyboard
         set ks_keyboard.config to pk_ensure_count(ks_keyboard.config)
         set ks_keyboard.leds to pk_ensure_count(ks_keyboard.leds)
         set ks_keyboard.init_reason to pk_ensure_text(ks_keyboard.init_reason)
-        set ks_keyboard.queue to pk_ensure_list(ks_keyboard.queue)
-        set ks_keyboard.events to pk_ensure_list(ks_keyboard.events)
-        set ks_keyboard.inbox to pk_ensure_list(ks_keyboard.inbox)
+        set ks_buffer_loss to 0
+        if is_list(ks_keyboard.queue) is no then
+            set ks_buffer_loss to pk_sat_add(ks_buffer_loss, pk_buffer_loss_count(ks_keyboard.queue))
+            set ks_keyboard.queue to []
+        end
+        if is_list(ks_keyboard.events) is no then
+            set ks_buffer_loss to pk_sat_add(ks_buffer_loss, pk_buffer_loss_count(ks_keyboard.events))
+            set ks_keyboard.events to []
+        end
+        if is_list(ks_keyboard.inbox) is no then
+            set ks_buffer_loss to pk_sat_add(ks_buffer_loss, pk_buffer_loss_count(ks_keyboard.inbox))
+            set ks_keyboard.inbox to []
+        end
+        if ks_buffer_loss > 0 then
+            set ks_keyboard.dropped to pk_sat_add(ks_keyboard.dropped, ks_buffer_loss)
+            set ks_keyboard.overflow to pk_sat_add(ks_keyboard.overflow, ks_buffer_loss)
+        end
         set ks_keyboard to pk_typed_sane(ks_keyboard)
         set ks_keyboard to pk_pressed_sane(ks_keyboard)
         if pk_is_bool(ks_keyboard.attested) is no then
             set ks_keyboard.attested to no
         end
         if pk_is_bool(ks_keyboard.bad_state) is no then
-            set ks_keyboard.bad_state to no
+            if ks_keyboard.bad_state is nothing then
+                set ks_keyboard.bad_state to no
+            else
+                set ks_keyboard.bad_state to yes
+            end
         end
         if ks_keyboard.controller.bad_state is yes then
             set ks_keyboard.bad_state to yes
@@ -3309,8 +3359,9 @@ module SimPs2Keyboard
         end
         if length(ks_keyboard.queue) > PS2_QUEUE_CAP then
             set ks_queue_excess to length(ks_keyboard.queue) - PS2_QUEUE_CAP
+            set ks_queue_loss to pk_list_loss_count(ks_keyboard.queue, 0, ks_queue_excess)
             set ks_keyboard to pk_queue_drop_head(ks_keyboard, ks_queue_excess)
-            set ks_keyboard.dropped to pk_sat_add(ks_keyboard.dropped, ks_queue_excess)
+            set ks_keyboard.dropped to pk_sat_add(ks_keyboard.dropped, ks_queue_loss)
         end
         set ks_keyboard.queue_index to pk_clamped_index(ks_keyboard.queue_index, length(ks_keyboard.queue))
         if length(ks_keyboard.inbox) > PS2_KBD_INBOX_CAP then
@@ -3329,7 +3380,8 @@ module SimPs2Keyboard
         if qs_limit > PS2_QUEUE_CAP then
             set qs_limit to PS2_QUEUE_CAP
             set qs_excess to qs_total - qs_limit
-            set qs_keyboard.dropped to pk_sat_add(qs_keyboard.dropped, qs_excess)
+            set qs_excess_loss to pk_list_loss_count(qs_source, qs_limit, qs_total)
+            set qs_keyboard.dropped to pk_sat_add(qs_keyboard.dropped, qs_excess_loss)
         end
         set qs_fixed to []
         set qs_new_cursor to 0
@@ -3361,7 +3413,7 @@ module SimPs2Keyboard
                 if length(qs_fixed) < PS2_QUEUE_CAP then
                     set qs_fixed to push(qs_fixed, qs_parts[qs_j])
                 else
-                    set qs_keyboard.dropped to pk_sat_add(qs_keyboard.dropped, 1)
+                    set qs_keyboard.dropped to pk_sat_add(qs_keyboard.dropped, pk_text_loss_count(qs_parts[qs_j]))
                 end
                 set qs_j to qs_j + 1
             end
@@ -3676,6 +3728,157 @@ module SimPs2Keyboard
         end
         give back {ok: yes, keyboard: ri_keyboard, reason: "ok", dropped: ri_delta}
     end
+    to pk_mutation_gate(mg_keyboard)
+        if pk_keyboard_shape(mg_keyboard) is no then
+            set mg_bad to keyboard_new()
+            set mg_bad.bad_state to yes
+            set mg_bad.failed_closed to yes
+            set mg_bad.dropped to 1
+            give back {ok: no, keyboard: mg_bad, reason: "bad_state", dropped: 1}
+        end
+        set mg_kb to mg_keyboard
+        set mg_bad_state to no
+        if pk_is_bool(mg_kb.bad_state) is yes then
+            if mg_kb.bad_state is yes then
+                set mg_bad_state to yes
+            end
+        else
+            if mg_kb.bad_state is not nothing then
+                set mg_bad_state to yes
+            end
+        end
+        if mg_bad_state is yes then
+            set mg_kb.dropped to pk_sat_add(pk_ensure_count(mg_kb.dropped), 1)
+            give back {ok: no, keyboard: mg_kb, reason: "bad_state", dropped: 1}
+        end
+        set mg_closed to no
+        if pk_is_bool(mg_kb.failed_closed) is no then
+            set mg_closed to yes
+        else
+            if mg_kb.failed_closed is yes then
+                set mg_closed to yes
+            end
+        end
+        if mg_closed is yes then
+            set mg_kb.dropped to pk_sat_add(pk_ensure_count(mg_kb.dropped), 1)
+            give back {ok: no, keyboard: mg_kb, reason: "fail_closed", dropped: 1}
+        end
+        set mg_bad_set to no
+        if mg_kb.scancode_set is not 1 and mg_kb.scancode_set is not 2 then
+            set mg_bad_set to yes
+        end
+        if pk_is_bool(mg_kb.set_error) is no then
+            set mg_bad_set to yes
+        else
+            if mg_kb.set_error is yes then
+                set mg_bad_set to yes
+            end
+        end
+        if mg_bad_set is yes then
+            set mg_kb.dropped to pk_sat_add(pk_ensure_count(mg_kb.dropped), 1)
+            give back {ok: no, keyboard: mg_kb, reason: "bad_scancode_set", dropped: 1}
+        end
+        set mg_gate to pk_keyboard_attest_gate(mg_kb)
+        if mg_gate.ok is no then
+            give back {ok: no, keyboard: mg_gate.keyboard, reason: "bad_state", dropped: mg_gate.dropped}
+        end
+        give back {ok: yes, keyboard: mg_gate.keyboard, reason: "ok", dropped: 0}
+    end
+    to pk_typed_append(ta_keyboard, ta_add)
+        set ta_gate to pk_mutation_gate(ta_keyboard)
+        set ta_keyboard to ta_gate.keyboard
+        if ta_gate.ok is no then
+            give back ta_keyboard
+        end
+        set ta_keyboard to pk_typed_sane(ta_keyboard)
+        set ta_clean to pk_ensure_text(ta_add)
+        set ta_add_scrub to pk_scrub_text(ta_clean, PS2_TYPED_CAP)
+        set ta_clean to ta_add_scrub.text
+        if ta_add_scrub.dropped > 0 then
+            set ta_keyboard.dropped to pk_sat_add(ta_keyboard.dropped, ta_add_scrub.dropped)
+        end
+        set ta_typed to ta_keyboard.typed
+        set ta_chars to ta_keyboard.typed_chars
+        set ta_bytes to ta_keyboard.typed_bytes
+        set ta_ascii to ta_keyboard.typed_ascii
+        set ta_room to PS2_TYPED_CAP - ta_bytes
+        if ta_room < 0 then
+            set ta_room to 0
+        end
+        set ta_capped to pk_cap_text_bytes(ta_clean, ta_room)
+        set ta_clipped to length(ta_clean) - length(ta_capped)
+        if ta_clipped > 0 then
+            set ta_keyboard.overflow to pk_sat_add(ta_keyboard.overflow, ta_clipped)
+        end
+        set ta_add_chars to length(ta_capped)
+        set ta_add_bytes to length(bytes_from_text(ta_capped))
+        set ta_add_ascii to no
+        if ta_add_bytes is ta_add_chars then
+            set ta_add_ascii to yes
+        end
+        set ta_result to ta_typed + ta_capped
+        set ta_result_chars to ta_chars + ta_add_chars
+        set ta_result_bytes to ta_bytes + ta_add_bytes
+        set ta_result_ascii to no
+        if ta_ascii is yes and ta_add_ascii is yes then
+            set ta_result_ascii to yes
+        end
+        set ta_keyboard.typed to ta_result
+        set ta_keyboard.typed_chars to ta_result_chars
+        set ta_keyboard.typed_bytes to ta_result_bytes
+        set ta_keyboard.typed_ascii to ta_result_ascii
+        set ta_keyboard.typed_verified to ta_result
+        set ta_keyboard.typed_verified_bytes to ta_result_bytes
+        set ta_keyboard.typed_verified_ascii to ta_result_ascii
+        give back ta_keyboard
+    end
+    to pk_queue_admit(qa_keyboard, qa_text)
+        set qa_gate to pk_mutation_gate(qa_keyboard)
+        set qa_keyboard to qa_gate.keyboard
+        if qa_gate.ok is no then
+            give back {ok: no, keyboard: qa_keyboard, evicted: no, dropped: qa_gate.dropped, reason: qa_gate.reason}
+        end
+        set qa_keyboard.dropped to pk_ensure_count(qa_keyboard.dropped)
+        set qa_drop_before to qa_keyboard.dropped
+        set qa_keyboard.queue to pk_ensure_list(qa_keyboard.queue)
+        if length(qa_keyboard.queue) > PS2_QUEUE_CAP then
+            set qa_over to length(qa_keyboard.queue) - PS2_QUEUE_CAP
+            set qa_head_loss to pk_list_loss_count(qa_keyboard.queue, 0, qa_over)
+            set qa_keyboard to pk_queue_drop_head(qa_keyboard, qa_over)
+            set qa_keyboard.dropped to pk_sat_add(qa_keyboard.dropped, qa_head_loss)
+        end
+        set qa_norm to pk_queue_text_normalize(qa_text, PS2_QUEUE_ENTRY_CAP)
+        set qa_keyboard to pk_queue_compact(qa_keyboard)
+        if qa_norm.dropped > 0 then
+            set qa_keyboard.dropped to pk_sat_add(qa_keyboard.dropped, qa_norm.dropped)
+        end
+        set qa_segments to qa_norm.segments
+        if length(qa_segments) < 1 then
+            set qa_segments to [""]
+        end
+        set qa_overflowed to no
+        set qa_seg_i to 0
+        while qa_seg_i < length(qa_segments)
+            set qa_seg to qa_segments[qa_seg_i]
+            if length(qa_keyboard.queue) < PS2_QUEUE_CAP then
+                set qa_keyboard.queue to push(qa_keyboard.queue, qa_seg)
+            else
+                set qa_seg_loss to pk_text_loss_count(qa_seg)
+                set qa_keyboard.dropped to pk_sat_add(qa_keyboard.dropped, qa_seg_loss)
+                set qa_keyboard.overflow to pk_sat_add(qa_keyboard.overflow, qa_seg_loss)
+                set qa_overflowed to yes
+            end
+            set qa_seg_i to qa_seg_i + 1
+        end
+        set qa_drop_delta to qa_keyboard.dropped - qa_drop_before
+        if qa_drop_delta < 0 then
+            set qa_drop_delta to 0
+        end
+        if qa_overflowed is yes then
+            give back {ok: yes, keyboard: qa_keyboard, evicted: no, overflowed: yes, dropped: qa_drop_delta, reason: "overflow"}
+        end
+        give back {ok: yes, keyboard: qa_keyboard, evicted: no, overflowed: no, dropped: qa_drop_delta, reason: "ok"}
+    end
     to keyboard_new_set(k13_set)
         set k13_keyboard to keyboard_new()
         if k13_set is 1 or k13_set is 2 then
@@ -3722,7 +3925,13 @@ module SimPs2Keyboard
             give back ""
         end
         set na_index to floor(na_code)
-        set na_fold to pk_text_fold_fullwidth(pk_ensure_text(na_table[na_index]))
+        if is_text(na_table[na_index]) is no then
+            give back ""
+        end
+        set na_fold to pk_text_fold_fullwidth(na_table[na_index])
+        if pk_text_is_ascii(na_fold.text) is no then
+            give back ""
+        end
         set na_text to pk_cap_text(na_fold.text, PS2_QUEUE_ENTRY_CAP)
         if pk_name_entry_has_control(na_text) is yes then
             give back ""
@@ -4001,10 +4210,7 @@ module SimPs2Keyboard
             if length(k17_keyboard.queue) < PS2_QUEUE_CAP then
                 set k17_keyboard.queue to push(k17_keyboard.queue, k17_qtext)
             else
-                if k17_qtext is "\n" then
-                    set k17_admit to pk_queue_admit(k17_keyboard, k17_qtext)
-                    set k17_keyboard to k17_admit.keyboard
-                end
+                set k17_keyboard.dropped to pk_sat_add(k17_keyboard.dropped, 1)
                 set k17_keyboard.overflow to pk_sat_add(k17_keyboard.overflow, 1)
             end
             if k17_keyboard.typed_bytes < PS2_TYPED_CAP then
@@ -4176,11 +4382,30 @@ module SimPs2Keyboard
         end
         set k17_keyboard to k17_init_gate.keyboard
         if k17_keyboard.bad_state is not yes and k17_keyboard.bad_state is not no then
-            set k17_keyboard.bad_state to no
+            if k17_keyboard.bad_state is nothing then
+                set k17_keyboard.bad_state to no
+            else
+                set k17_keyboard.bad_state to yes
+            end
         end
         if k17_keyboard.bad_state is yes then
             set k17_keyboard to pk_note_byte_loss(k17_keyboard, 1)
             give back {ok: no, keyboard: k17_keyboard, event: nothing, text: "", reason: "bad_state"}
+        end
+        if k17_keyboard.left_shift is yes or k17_keyboard.right_shift is yes then
+            set k17_keyboard.shift to yes
+        else
+            set k17_keyboard.shift to no
+        end
+        if k17_keyboard.left_ctrl is yes or k17_keyboard.right_ctrl is yes then
+            set k17_keyboard.ctrl to yes
+        else
+            set k17_keyboard.ctrl to no
+        end
+        if k17_keyboard.left_alt is yes or k17_keyboard.right_alt is yes then
+            set k17_keyboard.alt to yes
+        else
+            set k17_keyboard.alt to no
         end
         set k17_pre_desync to no
         if pk_controller_shape(k17_keyboard.controller) is yes then
@@ -4524,6 +4749,9 @@ module SimPs2Keyboard
                     set k17_keyboard.queue to k17_compacted
                     set k17_keyboard.queue_index to 0
                 else
+                    if k17_keyboard.dropped < PS2_MASK_CAP then
+                        set k17_keyboard.dropped to k17_keyboard.dropped + 1
+                    end
                     if k17_keyboard.overflow < PS2_MASK_CAP then
                         set k17_keyboard.overflow to k17_keyboard.overflow + 1
                     end
@@ -5159,7 +5387,7 @@ module SimPs2Keyboard
                     set k24_keyboard to pk_queue_compact(k24_keyboard)
                 end
             end
-            give back {ok: no, keyboard: k24_keyboard, text: "", newline: no, reason: "bad_queue_entry"}
+            give back {ok: no, keyboard: k24_keyboard, text: "", newline: no, reason: "empty_entry"}
         end
         if pk_text_within_bytes(k24_entry, PS2_QUEUE_ENTRY_CAP) is no then
             set k24_entry to pk_cap_text_bytes(k24_entry, PS2_QUEUE_ENTRY_CAP)
@@ -5443,11 +5671,39 @@ module SimPs2Keyboard
         set k28_keyboard to pk_keyboard_sane_no_tables(k28_keyboard)
         give back {shift: k28_keyboard.shift, ctrl: k28_keyboard.ctrl, alt: k28_keyboard.alt, caps: k28_keyboard.caps, num: k28_keyboard.num, scroll: k28_keyboard.scroll, leds: k28_keyboard.leds}
     end
+    to pk_deep_copy_shallow(ds_value)
+        if is_list(ds_value) is no then
+            give back ds_value
+        end
+        set ds_out to []
+        set ds_i to 0
+        while ds_i < length(ds_value)
+            set ds_out to push(ds_out, ds_value[ds_i])
+            set ds_i to ds_i + 1
+        end
+        give back ds_out
+    end
+    to pk_deep_copy_value(dc_value)
+        if is_list(dc_value) is no then
+            give back dc_value
+        end
+        set dc_out to []
+        set dc_i to 0
+        while dc_i < length(dc_value)
+            set dc_item to dc_value[dc_i]
+            if is_list(dc_item) is yes then
+                set dc_item to pk_deep_copy_shallow(dc_item)
+            end
+            set dc_out to push(dc_out, dc_item)
+            set dc_i to dc_i + 1
+        end
+        give back dc_out
+    end
     to pk_clone_controller_stats(cc_ctrl)
         if pk_controller_shape(cc_ctrl) is no then
             give back cc_ctrl
         end
-        give back {kind: "i8042", config: cc_ctrl.config, out: cc_ctrl.out, out_index: cc_ctrl.out_index, response_flags: cc_ctrl.response_flags, pending: cc_ctrl.pending, command_count: cc_ctrl.command_count, data_writes: cc_ctrl.data_writes, commands: cc_ctrl.commands, reads: cc_ctrl.reads, writes: cc_ctrl.writes, irqs: cc_ctrl.irqs, dropped: cc_ctrl.dropped, acks: cc_ctrl.acks, irq_level: cc_ctrl.irq_level, overrun: cc_ctrl.overrun, bat_pending: cc_ctrl.bat_pending, irq_enabled: cc_ctrl.irq_enabled, keyboard_enabled: cc_ctrl.keyboard_enabled, aux_enabled: cc_ctrl.aux_enabled, self_test_ok: cc_ctrl.self_test_ok, last_command: cc_ctrl.last_command, last_was_command: cc_ctrl.last_was_command, inbuf: cc_ctrl.inbuf, self_test_seq: cc_ctrl.self_test_seq, self_test_token: cc_ctrl.self_test_token, bad_state: cc_ctrl.bad_state, resyncs: cc_ctrl.resyncs}
+        give back {kind: "i8042", config: cc_ctrl.config, out: pk_deep_copy_value(cc_ctrl.out), out_index: cc_ctrl.out_index, response_flags: pk_deep_copy_value(cc_ctrl.response_flags), pending: cc_ctrl.pending, command_count: cc_ctrl.command_count, data_writes: cc_ctrl.data_writes, commands: cc_ctrl.commands, reads: cc_ctrl.reads, writes: cc_ctrl.writes, irqs: cc_ctrl.irqs, dropped: cc_ctrl.dropped, acks: cc_ctrl.acks, irq_level: cc_ctrl.irq_level, overrun: cc_ctrl.overrun, bat_pending: cc_ctrl.bat_pending, irq_enabled: cc_ctrl.irq_enabled, keyboard_enabled: cc_ctrl.keyboard_enabled, aux_enabled: cc_ctrl.aux_enabled, self_test_ok: cc_ctrl.self_test_ok, last_command: cc_ctrl.last_command, last_was_command: cc_ctrl.last_was_command, inbuf: cc_ctrl.inbuf, self_test_seq: cc_ctrl.self_test_seq, self_test_token: cc_ctrl.self_test_token, bad_state: cc_ctrl.bad_state, resyncs: cc_ctrl.resyncs}
     end
     to pk_clone_keyboard_stats(ck_keyboard)
         if pk_keyboard_shape(ck_keyboard) is no then
@@ -5457,7 +5713,13 @@ module SimPs2Keyboard
         if pk_controller_shape(ck_ctrl) is yes then
             set ck_ctrl to pk_clone_controller_stats(ck_ctrl)
         end
-        give back {kind: "ps2-keyboard", controller: ck_ctrl, scancode_set: ck_keyboard.scancode_set, set_error: ck_keyboard.set_error, set1_names: ck_keyboard.set1_names, set1_ext_names: ck_keyboard.set1_ext_names, set1_keypad_names: ck_keyboard.set1_keypad_names, set2_names: ck_keyboard.set2_names, set2_ext_names: ck_keyboard.set2_ext_names, extended: ck_keyboard.extended, break_pending: ck_keyboard.break_pending, pause_remaining: ck_keyboard.pause_remaining, pause_expected: ck_keyboard.pause_expected, pause_buffer: ck_keyboard.pause_buffer, pause_seq: ck_keyboard.pause_seq, shift: ck_keyboard.shift, ctrl: ck_keyboard.ctrl, alt: ck_keyboard.alt, left_shift: ck_keyboard.left_shift, right_shift: ck_keyboard.right_shift, left_ctrl: ck_keyboard.left_ctrl, right_ctrl: ck_keyboard.right_ctrl, left_alt: ck_keyboard.left_alt, right_alt: ck_keyboard.right_alt, caps: ck_keyboard.caps, num: ck_keyboard.num, num_explicit: ck_keyboard.num_explicit, scroll: ck_keyboard.scroll, init: ck_keyboard.init, init_reason: ck_keyboard.init_reason, failed_closed: ck_keyboard.failed_closed, self_test: ck_keyboard.self_test, interface_ok: ck_keyboard.interface_ok, config: ck_keyboard.config, leds: ck_keyboard.leds, led_writes: ck_keyboard.led_writes, bytes: ck_keyboard.bytes, makes: ck_keyboard.makes, breaks: ck_keyboard.breaks, unknown: ck_keyboard.unknown, irqs: ck_keyboard.irqs, handled: ck_keyboard.handled, reads: ck_keyboard.reads, dropped: ck_keyboard.dropped, overflow: ck_keyboard.overflow, inbox: ck_keyboard.inbox, led_pending: ck_keyboard.led_pending, events: ck_keyboard.events, queue: ck_keyboard.queue, queue_index: ck_keyboard.queue_index, typed: ck_keyboard.typed, typed_chars: ck_keyboard.typed_chars, typed_bytes: ck_keyboard.typed_bytes, typed_ascii: ck_keyboard.typed_ascii, typed_verified: ck_keyboard.typed_verified, typed_verified_bytes: ck_keyboard.typed_verified_bytes, typed_verified_ascii: ck_keyboard.typed_verified_ascii, pressed: ck_keyboard.pressed, resyncs: ck_keyboard.resyncs, attested: ck_keyboard.attested, attest_token: ck_keyboard.attest_token, gate_fail_sig: ck_keyboard.gate_fail_sig, bad_state: ck_keyboard.bad_state, last_event: ck_keyboard.last_event}
+        give back {kind: "ps2-keyboard", controller: ck_ctrl, scancode_set: ck_keyboard.scancode_set, set_error: ck_keyboard.set_error, set1_names: pk_deep_copy_value(ck_keyboard.set1_names), set1_ext_names: pk_deep_copy_value(ck_keyboard.set1_ext_names), set1_keypad_names: pk_deep_copy_value(ck_keyboard.set1_keypad_names), set2_names: pk_deep_copy_value(ck_keyboard.set2_names), set2_ext_names: pk_deep_copy_value(ck_keyboard.set2_ext_names), extended: ck_keyboard.extended, break_pending: ck_keyboard.break_pending, pause_remaining: ck_keyboard.pause_remaining, pause_expected: pk_deep_copy_value(ck_keyboard.pause_expected), pause_buffer: pk_deep_copy_value(ck_keyboard.pause_buffer), pause_seq: pk_deep_copy_value(ck_keyboard.pause_seq), shift: ck_keyboard.shift, ctrl: ck_keyboard.ctrl, alt: ck_keyboard.alt, left_shift: ck_keyboard.left_shift, right_shift: ck_keyboard.right_shift, left_ctrl: ck_keyboard.left_ctrl, right_ctrl: ck_keyboard.right_ctrl, left_alt: ck_keyboard.left_alt, right_alt: ck_keyboard.right_alt, caps: ck_keyboard.caps, num: ck_keyboard.num, num_explicit: ck_keyboard.num_explicit, scroll: ck_keyboard.scroll, init: ck_keyboard.init, init_reason: ck_keyboard.init_reason, failed_closed: ck_keyboard.failed_closed, self_test: ck_keyboard.self_test, interface_ok: ck_keyboard.interface_ok, config: ck_keyboard.config, leds: ck_keyboard.leds, led_writes: ck_keyboard.led_writes, bytes: ck_keyboard.bytes, makes: ck_keyboard.makes, breaks: ck_keyboard.breaks, unknown: ck_keyboard.unknown, irqs: ck_keyboard.irqs, handled: ck_keyboard.handled, reads: ck_keyboard.reads, dropped: ck_keyboard.dropped, overflow: ck_keyboard.overflow, inbox: pk_deep_copy_value(ck_keyboard.inbox), led_pending: ck_keyboard.led_pending, events: pk_deep_copy_value(ck_keyboard.events), queue: pk_deep_copy_value(ck_keyboard.queue), queue_index: ck_keyboard.queue_index, typed: ck_keyboard.typed, typed_chars: ck_keyboard.typed_chars, typed_bytes: ck_keyboard.typed_bytes, typed_ascii: ck_keyboard.typed_ascii, typed_verified: ck_keyboard.typed_verified, typed_verified_bytes: ck_keyboard.typed_verified_bytes, typed_verified_ascii: ck_keyboard.typed_verified_ascii, pressed: pk_deep_copy_value(ck_keyboard.pressed), resyncs: ck_keyboard.resyncs, attested: ck_keyboard.attested, attest_token: ck_keyboard.attest_token, gate_fail_sig: ck_keyboard.gate_fail_sig, bad_state: ck_keyboard.bad_state, last_event: ck_keyboard.last_event}
+    end
+    to pk_controller_copy(cc_ctrl)
+        give back pk_clone_controller_stats(cc_ctrl)
+    end
+    to pk_keyboard_copy(ck_keyboard)
+        give back pk_clone_keyboard_stats(ck_keyboard)
     end
     to keyboard_stats(k29_keyboard)
         set k29_keyboard to pk_clone_keyboard_stats(k29_keyboard)
@@ -5506,9 +5768,11 @@ module SimPs2Keyboard
         set kfc_ctrl.response_flags to []
         set kfc_ctrl.out_index to 0
         set kfc_ctrl.pending to ""
+        set kfc_ctrl.inbuf to 0
         set kfc_ctrl.bat_pending to no
         set kfc_ctrl.overrun to no
         set kfc_ctrl.last_was_command to no
+        set kfc_ctrl.self_test_token to 0
         set kfc_ctrl.config to pk_set_bit(kfc_ctrl.config, 0, 0)
         set kfc_ctrl.config to pk_set_bit(kfc_ctrl.config, 4, 1)
         set kfc_ctrl to controller_note_irq(kfc_ctrl)
@@ -5532,7 +5796,6 @@ module SimPs2Keyboard
         set kfc_keyboard.typed_verified_ascii to yes
         set kfc_keyboard.attested to no
         set kfc_keyboard.attest_token to 0
-        set kfc_ctrl.self_test_token to 0
         set kfc_keyboard.bad_state to no
         if kfc_keyboard.controller.bad_state is yes then
             set kfc_keyboard.bad_state to yes
@@ -5545,11 +5808,36 @@ module SimPs2Keyboard
         set kfc_keyboard.pause_expected to []
         set kfc_keyboard.pause_buffer to []
         set kfc_keyboard.pause_seq to []
+        set kfc_keyboard.gate_fail_sig to 0
         set kfc_keyboard to pk_reset_modifier_state(kfc_keyboard)
         give back kfc_keyboard
     end
     to keyboard_init(k30_keyboard)
+        set k30_pre_desync to no
+        set k30_pre_closed to no
+        set k30_pre_overrun to no
+        if pk_keyboard_shape(k30_keyboard) is yes then
+            if k30_keyboard.failed_closed is yes then
+                set k30_pre_closed to yes
+            end
+            if pk_controller_shape(k30_keyboard.controller) is yes then
+                if pk_controller_desynced(k30_keyboard.controller) is yes then
+                    set k30_pre_desync to yes
+                end
+                if k30_keyboard.controller.overrun is yes then
+                    set k30_pre_overrun to yes
+                end
+            end
+        end
         set k30_keyboard to pk_keyboard_sane(k30_keyboard)
+        if k30_pre_desync is yes or (k30_pre_closed is yes and k30_pre_overrun is yes) then
+            set k30_bad to keyboard_fail_closed(k30_keyboard, "bad_controller_state")
+            set k30_bad.bad_state to yes
+            set k30_bad_ctrl to k30_bad.controller
+            set k30_bad_ctrl.bad_state to yes
+            set k30_bad.controller to k30_bad_ctrl
+            give back k30_bad
+        end
         if k30_keyboard.bad_state is yes or k30_keyboard.controller.bad_state is yes then
             set k30_bad to keyboard_fail_closed(k30_keyboard, "bad_controller_state")
             set k30_bad.bad_state to yes
@@ -5658,6 +5946,7 @@ module SimPs2Keyboard
         set k30_keyboard.init_reason to "ok"
         set k30_keyboard.failed_closed to no
         set k30_keyboard.bad_state to no
+        set k30_keyboard.gate_fail_sig to 0
         set k30_keyboard.attested to yes
         set k30_keyboard.attest_token to k30_ctrl.self_test_token
         give back k30_keyboard

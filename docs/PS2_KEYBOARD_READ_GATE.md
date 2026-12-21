@@ -25,8 +25,11 @@ and `keyboard_init` can recover from `bad_keyboard_state`,
 `bad_controller_state`, and `bad_name_table` fail-closed states.
 
 `keyboard_read_char` consumes one UTF-8 code point from an entry and preserves
-the remaining bytes without loss. `keyboard_read_line` returns bounded lines
-by byte length, preserves the trailing `\n`, rejects partial lines with
+the remaining bytes without loss. Entries that normalize to the empty string
+(for example control-only input) are consumed with `ok: no` and reason
+`empty_entry`, matching `pk_queue_entry_clean("")`; their dropped bytes were
+already accounted during normalization. `keyboard_read_line` returns bounded
+lines by byte length, preserves the trailing `\n`, rejects partial lines with
 `partial`, and returns `truncated: yes` whenever an entry/line cap or malformed
 entry dropped bytes. `keyboard_init` runs controller self-test, interface test,
 config sanitization, and the device Set 2/enable-scanning handshake; any
@@ -39,16 +42,42 @@ implementation detail and prefer `controller_new` / `keyboard_new` aliases.
 
 ## Hardening invariants
 
-- `pk_controller_copy` and `pk_keyboard_copy` deep-copy mutable list fields
-  (`out`, `response_flags`, `kbd_wire`, `inbox`, `events`, `queue`, `pause_*`)
-  while preserving malformed raw values so sanitizers can count them.
+- `pk_controller_copy` and `pk_keyboard_copy` (and the stats clone helpers
+  `pk_clone_controller_stats` / `pk_clone_keyboard_stats`) deep-copy mutable
+  list fields (`out`, `response_flags`, name tables, `inbox`, `events`,
+  `queue`, `pause_*`, `pressed`) while preserving malformed raw values so
+  sanitizers can count them.
+- Controller config and AUX state stay consistent: `write_config` derives
+  `aux_enabled` from config bit 1 (AUX interrupt) clear of bit 2 (AUX clock
+  disable), `pk_controller_sane` reconciles both directions, and
+  `pk_controller_fast_ok` rejects config/AUX drift.
+- `pk_normalize_flag` fails closed: only strict boolean `no` normalizes to
+  `no`; malformed values normalize to `yes` so callers cannot treat corrupt
+  flags as disabled.
 - Typed-byte accounting and ASCII status are derived from
   `bytes_from_text(typed)`; stale `typed_bytes` / `typed_ascii` metadata is
   ignored and reset on every clear, flush, or fail-closed path.
 - `pk_cap_text`, name-table validation, typed-text growth, and line reads cap
   by UTF-8 byte length, never by character count.
-- `pk_set_bit` accepts only strict numeric `0`/`1` toggles, rejects bit indexes
-  outside `0..63`, and refuses changes that would exceed `PS2_MASK_CAP`.
+- `pk_set_bit` accepts only strict numeric `0`/`1` toggles and rejects bit
+  indexes outside `0..52` via an explicit fail-closed no-op (bit values return
+  `0`). The `0..52` domain is intentional: `PS2_BIT_INDEX_MAX = 52` is the
+  highest bit representable exactly in a safe integer mask bounded by
+  `PS2_MASK_CAP = 2^53 - 1`; indices `53..63` would require rounding in
+  double precision and are rejected rather than silently truncated, and
+  changes that would exceed `PS2_MASK_CAP` are refused. Bit 52 is valid
+  (`2^52`), and `pk_count_eq_ct` iterates exactly `0..52`.
+- Queue text normalization caps output by UTF-8 byte length while `dropped`
+  and `truncated` count discarded Unicode code points (with at least one unit
+  whenever a non-empty input is truncated to empty): for valid caps,
+  `dropped == length(raw) - length(joined segments)`. Multibyte input cannot
+  bypass the byte cap because output segments are bounded with
+  `pk_text_within_bytes`/`pk_cap_text_bytes`; `pk_queue_admit` charges
+  discarded segment code points (minimum one per discarded segment, including
+  empty/control-only normalized segments) to both `dropped` and `overflow`
+  and reports the operation delta in its returned `dropped` field.
+  Structural drops of malformed entries or over-cap stored queue entries also
+  count discarded code points for text values (one unit for non-text values).
 - Replay text and IRQ-aggregated text are capped to `PS2_TYPED_CAP`; decode
   replay stepping is bounded by the pause step cap.
 - `controller_read_data` validates stored output bytes and a `failed_closed`
@@ -159,19 +188,32 @@ normalization and scrubbing treat caps `<= 0` as fail-closed empty output
 without scanning attacker input; multibyte UTF-8 characters are never split at
 byte caps and dropped/truncated counts are consistently codepoint counts while
 all cap comparisons and `pk_text_is_ascii` use explicit UTF-8 byte inspection.
+- `keyboard_fail_closed` (used by every failed `keyboard_init` branch and
+  direct failure paths) clears stale queue/queue_index/inbox/events/typed/
+  verified buffers, pause/extended/break/parser state, modifiers/pressed/leds,
+  attestation fields and `gate_fail_sig`, and resets controller
+  out/out_index/response_flags/pending/inbuf/bat_pending/overrun/
+  last_was_command/self_test_ok/self_test_token while disabling IRQ and
+  keyboard and setting config to 16. A failed re-init therefore cannot leave
+  stale controller, queue, pause, or gate state, and a later controller enable
+  command cannot bypass the fail-closed decode/send gates; successful init also
+  zeroes `gate_fail_sig`.
 
 ## Queue monotonicity and hot-path bounds
 
 - Queue head trimming is centralized in `pk_queue_drop_head`: it removes only
   the oldest entries and shifts `queue_index` monotonically, so already consumed
   input can never be re-delivered by decode/sanitize/admit paths.
-- Queue entry sanitization (`pk_keyboard_queue_entries_sane`) is a single
-  bounded pass over at most `PS2_QUEUE_CAP` entries, mapping the read cursor
-  while splitting malformed entries and accounting excess drops.
-- Typed-buffer ASCII/control validation uses a linear byte allowlist scan in
+- Queue entry sanitization (`pk_keyboard_queue_entries_sane`) is a bounded pass
+  over at most `PS2_QUEUE_CAP` retained entries, mapping the read cursor while
+  splitting malformed entries; excess stored entries and split segments are
+  accounted by discarded code points (minimum one per non-text or empty unit).
+- Typed-buffer ASCII/control validation uses a bounded native byte scan in
   `pk_text_ascii_safe`, rejecting non-numeric, fractional, NaN, control, and
-  non-ASCII bytes without sorting or per-character allocations. The fast path
-  only skips full recomputation/scrubbing after metadata and content agree.
+  non-ASCII bytes. `pk_text_has_forbidden_ascii_control` strips tab/newline
+  once and checks the sorted byte extremes, avoiding per-character interpreter
+  loops and 30x `contains` passes. The fast path only skips full
+  recomputation/scrubbing after metadata and content agree.
 - Canonical pause sequences are generated by one helper (`pk_pause_sequence`)
   shared by the state validator and the decoder.
 
@@ -193,7 +235,21 @@ all cap comparisons and `pk_text_is_ascii` use explicit UTF-8 byte inspection.
 - `pk_queue_admit` normalizes and scrubs entries with
   `pk_queue_text_normalize` before admission, splitting embedded newlines and
   dropping C0/DEL/C1 and invisible/bidi controls instead of inserting raw
-  entries into `keyboard.queue`.
+  entries into `keyboard.queue`. When the compacted queue is still full, new
+  segments are dropped without evicting unread entries; each discarded segment
+  charges its code-point length (minimum one, including empty/control-only
+  segments) to both `dropped` and `overflow`, the returned `dropped` field
+  reports the operation delta, and the result uses `reason: "overflow"`.
+  Normalized segments are always UTF-8 byte-capped to `PS2_QUEUE_ENTRY_CAP`
+  without splitting code points, so oversized multibyte input cannot bypass
+  the cap or undercount drops as one per segment.
+- Exported state-mutation helpers (`pk_typed_append`, `pk_queue_admit`) pass
+  through `pk_mutation_gate`: malformed shapes fail closed as `bad_state`,
+  `failed_closed`/malformed flags reject as `fail_closed`, invalid scancode
+  sets or `set_error` reject as `bad_scancode_set`, and keyboards claiming an
+  initialized lifecycle must pass `pk_keyboard_attest_gate` (`bad_state` on
+  tampered/stale attestation). Fresh uninitialized drivers retain the legacy
+  pure-driver contract.
 - Output capacity (`PS2_OUT_CAP`, absolute, not just unconsumed bytes) is
   enforced end-to-end: `controller_try_push_marked` compacts any already
   consumed prefix (`out_index > 0`) to `out_index = 0` before the capacity
