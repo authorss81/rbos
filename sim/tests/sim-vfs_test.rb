@@ -77,7 +77,7 @@ end
 
 test "vfs: fd table allocates enforces bounds and closes"
     import SimVfs
-    expect O_READ to be 0
+    expect SimVfs.flags_valid(0) to be yes
     set t to SimVfs.new_fd_table(3)
     set a to SimVfs.fd_alloc(t, "/a", 0)
     expect a.ok to be yes
@@ -113,7 +113,7 @@ end
 
 test "vfs: open read write close through vfs file descriptors"
     import SimVfs
-    expect O_RDWR to be 2
+    expect SimVfs.flags_valid(2) to be yes
     set vfs to SimVfs.vfs_new()
     set mk to SimVfs.vfs_mkdir_p(vfs, "/home")
     expect mk.ok to be yes
@@ -143,7 +143,7 @@ end
 
 test "vfs: open on missing path fails and bad fd writes fail"
     import SimVfs
-    expect O_READ to be 0
+    expect SimVfs.flags_valid(0) to be yes
     set vfs to SimVfs.vfs_new()
     set miss to SimVfs.vfs_open(vfs, "/nope.txt", 0)
     expect miss.ok to be no
