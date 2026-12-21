@@ -13,9 +13,9 @@ module SimPitHpetClock
     constant MAX_ADVANCE_NS to 1000000000000
     constant MAX_ADVANCE_FS to 1000000000000000000
     constant MAX_ELAPSED_NS to 9000000000000
-    constant MAX_ELAPSED_FS to 9000000000000000
+    constant MAX_ELAPSED_FS to 9000000000000000000
     constant MAX_PERIOD_FS to 1000000000000000000
-    constant MAX_TICK_CAPACITY to 9000000000000000
+    constant MAX_TICK_CAPACITY to 9000000000000000000
 
     to is_integer_value(chk_value)
         if is_number(chk_value) is no then
@@ -667,17 +667,16 @@ module SimPitHpetClock
         if v22_at < v22_now then
             give back {ok: no, hpet: v22_hpet, index: -1, reason: "in_past"}
         end
-        set v22_kept to []
+        set v22_pending to 0
         for each v22_alarm in v22_hpet.alarms
             if v22_alarm.fired is not yes then
-                set v22_kept to push(v22_kept, v22_alarm)
+                set v22_pending to v22_pending + 1
             end
         end
-        if length(v22_kept) >= MAX_ALARMS then
+        if v22_pending >= MAX_ALARMS then
             give back {ok: no, hpet: v22_hpet, index: -1, reason: "full"}
         end
-        set v22_kept to push(v22_kept, {at: v22_at, fired: no})
-        set v22_hpet.alarms to v22_kept
+        set v22_hpet.alarms to push(v22_hpet.alarms, {at: v22_at, fired: no})
         set v22_hpet.writes to v22_hpet.writes + 1
         give back {
             ok: yes,
@@ -996,17 +995,16 @@ module SimPitHpetClock
         if v40_at < pit_now_ns(v40_pit) then
             give back {ok: no, pit: v40_pit, index: -1, reason: "in_past"}
         end
-        set v40_kept to []
+        set v40_pending to 0
         for each v40_alarm in v40_pit.alarms
             if v40_alarm.fired is not yes then
-                set v40_kept to push(v40_kept, v40_alarm)
+                set v40_pending to v40_pending + 1
             end
         end
-        if length(v40_kept) >= MAX_ALARMS then
+        if v40_pending >= MAX_ALARMS then
             give back {ok: no, pit: v40_pit, index: -1, reason: "full"}
         end
-        set v40_kept to push(v40_kept, {at: v40_at, fired: no})
-        set v40_pit.alarms to v40_kept
+        set v40_pit.alarms to push(v40_pit.alarms, {at: v40_at, fired: no})
         set v40_pit.writes to v40_pit.writes + 1
         give back {
             ok: yes,
@@ -1191,6 +1189,9 @@ module SimPitHpetClock
         if v90_ns > MAX_ELAPSED_NS then
             give back {ok: no, hpet: v90_hpet, fires: 0, ticks: v90_hpet.total_ticks, nanoseconds: hpet_now_ns(v90_hpet), reason: "too_large"}
         end
+        if hpet_now_ns(v90_hpet) + v90_ns >= MAX_ELAPSED_NS + MAX_ADVANCE_NS then
+            give back {ok: no, hpet: v90_hpet, fires: 0, ticks: v90_hpet.total_ticks, nanoseconds: hpet_now_ns(v90_hpet), reason: "too_large"}
+        end
         set v90_original to hpet_copy(v90_hpet)
         set v90_current to hpet_copy(v90_hpet)
         set v90_remaining to v90_ns
@@ -1232,6 +1233,9 @@ module SimPitHpetClock
             give back {ok: no, pit: v91_pit, fires: 0, ticks: v91_pit.ticks, nanoseconds: pit_now_ns(v91_pit), reason: "bad_ns"}
         end
         if v91_ns > MAX_ELAPSED_NS then
+            give back {ok: no, pit: v91_pit, fires: 0, ticks: v91_pit.ticks, nanoseconds: pit_now_ns(v91_pit), reason: "too_large"}
+        end
+        if pit_now_ns(v91_pit) + v91_ns >= MAX_ELAPSED_NS + MAX_ADVANCE_NS then
             give back {ok: no, pit: v91_pit, fires: 0, ticks: v91_pit.ticks, nanoseconds: pit_now_ns(v91_pit), reason: "too_large"}
         end
         set v91_original to pit_copy(v91_pit)
@@ -1558,6 +1562,19 @@ module SimPitHpetClock
                 }
             end
         end
+        if v49_ns > 0 then
+            if hpet_now_ns(v49_clock.hpet) >= MAX_ELAPSED_NS or pit_now_ns(v49_clock.pit) >= MAX_ELAPSED_NS then
+                give back {
+                    ok: no,
+                    clock: v49_clock,
+                    fires: 0,
+                    ticks: clock_ticks(v49_clock),
+                    nanoseconds: v49_before,
+                    source: v49_clock.source,
+                    reason: "too_large"
+                }
+            end
+        end
         set v49_target to v49_before + v49_ns
         set v49_work_hpet to hpet_copy(v49_clock.hpet)
         set v49_work_pit to pit_copy(v49_clock.pit)
@@ -1730,17 +1747,16 @@ module SimPitHpetClock
         if v56_at < clock_peak_now_ns(v56_clock) then
             give back {ok: no, clock: v56_clock, index: -1, reason: "in_past"}
         end
-        set v56_kept to []
+        set v56_pending to 0
         for each v56_alarm in v56_clock.alarms
             if v56_alarm.fired is not yes then
-                set v56_kept to push(v56_kept, v56_alarm)
+                set v56_pending to v56_pending + 1
             end
         end
-        if length(v56_kept) >= MAX_ALARMS then
+        if v56_pending >= MAX_ALARMS then
             give back {ok: no, clock: v56_clock, index: -1, reason: "full"}
         end
-        set v56_kept to push(v56_kept, {at: v56_at, fired: no})
-        set v56_clock.alarms to v56_kept
+        set v56_clock.alarms to push(v56_clock.alarms, {at: v56_at, fired: no})
         set v56_clock.writes to v56_clock.writes + 1
         give back {
             ok: yes,

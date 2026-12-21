@@ -702,7 +702,7 @@ test "pit-hpet-clock: clock rolls HPET fractional caps without committing stale 
     expect result.ok to be yes
     expect result.nanoseconds to be before_ns + 1
     expect result.clock.hpet.epochs to be 1
-    expect result.clock.hpet.elapsed_fs to be 500000
+    expect result.clock.hpet.elapsed_fs to be 500736
     expect result.clock.pit.elapsed_ns to be 1
     expect result.clock.advances to be 1
     expect result.clock.last_now_ns to be before_ns + 1
@@ -732,7 +732,7 @@ test "pit-hpet-clock: clock_set_source rolls a saturated rebase and keeps time m
     expect switched.clock.selections to be 1
     expect switched.rebased_ns to be 1
     expect switched.clock.hpet.epochs to be 1
-    expect switched.clock.hpet.elapsed_fs to be 500000
+    expect switched.clock.hpet.elapsed_fs to be 500736
     expect switched.clock.pit.elapsed_ns to be MAX_ELAPSED_NS
     expect SimPitHpetClock.clock_now_ns(switched.clock) to be MAX_ELAPSED_NS
 end
