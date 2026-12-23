@@ -210,6 +210,95 @@ module SimVfs
         give back no
     end
 
+    to path_cont_byte(v013b_value)
+        if v013b_value >= 128 and v013b_value <= 191 then
+            give back yes
+        end
+        give back no
+    end
+
+    to path_bytes_valid(v013c_bytes)
+        if is_list(v013c_bytes) is no then
+            give back no
+        end
+        set v013c_total to length(v013c_bytes)
+        set v013c_i to 0
+        while v013c_i < v013c_total
+            set v013c_b to v013c_bytes[v013c_i]
+            if is_whole_number(v013c_b) is no then
+                give back no
+            end
+            if v013c_b < 0 or v013c_b > 255 then
+                give back no
+            end
+            if v013c_b < 32 or v013c_b is 127 then
+                give back no
+            end
+            if v013c_b < 128 then
+                set v013c_i to v013c_i + 1
+            else if v013c_b >= 194 and v013c_b <= 223 then
+                if v013c_i + 1 >= v013c_total then
+                    give back no
+                end
+                if path_cont_byte(v013c_bytes[v013c_i + 1]) is no then
+                    give back no
+                end
+                set v013c_i to v013c_i + 2
+            else if v013c_b is 224 then
+                if v013c_i + 2 >= v013c_total then
+                    give back no
+                end
+                if v013c_bytes[v013c_i + 1] < 160 or v013c_bytes[v013c_i + 1] > 191 or path_cont_byte(v013c_bytes[v013c_i + 2]) is no then
+                    give back no
+                end
+                set v013c_i to v013c_i + 3
+            else if (v013c_b >= 225 and v013c_b <= 236) or (v013c_b >= 238 and v013c_b <= 239) then
+                if v013c_i + 2 >= v013c_total then
+                    give back no
+                end
+                if path_cont_byte(v013c_bytes[v013c_i + 1]) is no or path_cont_byte(v013c_bytes[v013c_i + 2]) is no then
+                    give back no
+                end
+                set v013c_i to v013c_i + 3
+            else if v013c_b is 237 then
+                if v013c_i + 2 >= v013c_total then
+                    give back no
+                end
+                if v013c_bytes[v013c_i + 1] < 128 or v013c_bytes[v013c_i + 1] > 159 or path_cont_byte(v013c_bytes[v013c_i + 2]) is no then
+                    give back no
+                end
+                set v013c_i to v013c_i + 3
+            else if v013c_b is 240 then
+                if v013c_i + 3 >= v013c_total then
+                    give back no
+                end
+                if v013c_bytes[v013c_i + 1] < 144 or v013c_bytes[v013c_i + 1] > 191 or path_cont_byte(v013c_bytes[v013c_i + 2]) is no or path_cont_byte(v013c_bytes[v013c_i + 3]) is no then
+                    give back no
+                end
+                set v013c_i to v013c_i + 4
+            else if v013c_b >= 241 and v013c_b <= 243 then
+                if v013c_i + 3 >= v013c_total then
+                    give back no
+                end
+                if path_cont_byte(v013c_bytes[v013c_i + 1]) is no or path_cont_byte(v013c_bytes[v013c_i + 2]) is no or path_cont_byte(v013c_bytes[v013c_i + 3]) is no then
+                    give back no
+                end
+                set v013c_i to v013c_i + 4
+            else if v013c_b is 244 then
+                if v013c_i + 3 >= v013c_total then
+                    give back no
+                end
+                if v013c_bytes[v013c_i + 1] < 128 or v013c_bytes[v013c_i + 1] > 143 or path_cont_byte(v013c_bytes[v013c_i + 2]) is no or path_cont_byte(v013c_bytes[v013c_i + 3]) is no then
+                    give back no
+                end
+                set v013c_i to v013c_i + 4
+            else
+                give back no
+            end
+        end
+        give back yes
+    end
+
     to path_prepare(v014_raw)
         if is_text(v014_raw) is no then
             give back {ok: no, path: "", reason: "bad_path"}
@@ -219,10 +308,10 @@ module SimVfs
         if v014_raw_len <= 0 then
             give back {ok: no, path: "", reason: "bad_path"}
         end
-        if v014_raw_len > MAX_PATH then
+        if v014_raw_len >= MAX_PATH then
             give back {ok: no, path: "", reason: "path_too_long"}
         end
-        if path_bytes_has_control(v014_raw_bytes) is yes then
+        if path_bytes_valid(v014_raw_bytes) is no then
             give back {ok: no, path: "", reason: "bad_path"}
         end
         set v014_work to v014_raw
@@ -240,7 +329,7 @@ module SimVfs
                             set v014_stack to take(v014_stack, length(v014_stack) - 1)
                         end
                     else
-                        if byte_len(v014_part) > MAX_NAME then
+                        if byte_len(v014_part) >= MAX_NAME then
                             give back {ok: no, path: "", reason: "path_too_long"}
                         end
                         if length(v014_stack) >= MAX_DEPTH then
@@ -259,7 +348,7 @@ module SimVfs
         if length(v014_stack) > 0 then
             set v014_out to "/" + join(v014_stack, "/")
         end
-        if byte_len(v014_out) > MAX_PATH then
+        if byte_len(v014_out) >= MAX_PATH then
             give back {ok: no, path: "", reason: "path_too_long"}
         end
         give back {ok: yes, path: v014_out, reason: "ok"}
@@ -281,6 +370,9 @@ module SimVfs
 
     to path_join(v016_base, v016_name)
         if is_text(v016_base) is no or is_text(v016_name) is no then
+            give back ""
+        end
+        if byte_len(v016_base) <= 0 or byte_len(v016_name) <= 0 then
             give back ""
         end
         if v016_base is "/" then
@@ -710,14 +802,14 @@ module SimVfs
             give back no
         end
         set v134_len to byte_len(v134_name)
-        if v134_len <= 0 or v134_len > MAX_NAME then
+        if v134_len <= 0 or v134_len >= MAX_NAME then
             give back no
         end
         if v134_name is "/" or v134_name is "." or v134_name is ".." then
             give back no
         end
         set v134_bytes to bytes_from_text(v134_name)
-        if path_bytes_has_control(v134_bytes) is yes then
+        if path_bytes_valid(v134_bytes) is no then
             give back no
         end
         set v134_i to 0
@@ -764,97 +856,129 @@ module SimVfs
         give back yes
     end
 
-    to valid_inode_depth(v136_inode, v136_depth)
-        if v136_depth > MAX_DEPTH + 2 then
-            give back no
-        end
-        if is_record(v136_inode) is no then
-            give back no
-        end
-        if valid_integer(v136_inode.id, 1, MAX_BYTES) is no then
-            give back no
-        end
-        if is_text(v136_inode.kind) is no then
-            give back no
-        end
-        if v136_inode.kind is not "dir" and v136_inode.kind is not "file" and v136_inode.kind is not "dev" then
-            give back no
-        end
-        if is_text(v136_inode.name) is no then
-            give back no
-        end
-        if byte_len(v136_inode.name) < 0 or byte_len(v136_inode.name) > MAX_NAME then
-            give back no
-        end
-        if valid_integer(v136_inode.mode, 0, 4095) is no then
-            give back no
-        end
-        if valid_integer(v136_inode.size, 0, MAX_FILE_BYTES) is no then
-            give back no
-        end
-        if is_text(v136_inode.data) is no then
-            give back no
-        end
-        if byte_len(v136_inode.data) < 0 or byte_len(v136_inode.data) > MAX_FILE_BYTES then
-            give back no
-        end
-        if is_text(v136_inode.target) is no then
-            give back no
-        end
-        if byte_len(v136_inode.target) < 0 or byte_len(v136_inode.target) > MAX_PATH then
-            give back no
-        end
-        if flag_ok(v136_inode.dev_expose) is no then
-            give back no
-        end
-        if is_list(v136_inode.children) is no then
-            give back no
-        end
-        if blocks_valid(v136_inode.blocks, v136_inode.size) is no then
-            give back no
-        end
-        if v136_inode.kind is "file" then
-            if length(v136_inode.children) is not 0 or v136_inode.target is not "" then
-                give back no
+    to inode_check_tree(v153_inode, v153_depth, v153_require_root_name)
+        set v153_ids to []
+        set v153_stack to [{node: v153_inode, depth: v153_depth, req: v153_require_root_name}]
+        while length(v153_stack) > 0
+            if length(v153_ids) > TMPFS_MAX_INODES_LIMIT then
+                give back {ok: no, ids: []}
             end
-        end
-        if v136_inode.kind is "dev" then
-            if length(v136_inode.children) is not 0 or length(v136_inode.blocks) is not 0 then
-                give back no
+            set v153_last to length(v153_stack) - 1
+            set v153_frame to v153_stack[v153_last]
+            set v153_stack to take(v153_stack, v153_last)
+            set v153_node to v153_frame.node
+            set v153_d to v153_frame.depth
+            set v153_req to v153_frame.req
+            if v153_d > MAX_DEPTH then
+                give back {ok: no, ids: []}
             end
-            if byte_len(v136_inode.target) <= 0 then
-                give back no
+            if is_record(v153_node) is no then
+                give back {ok: no, ids: []}
             end
-        end
-        if v136_inode.kind is "dir" then
-            if length(v136_inode.blocks) is not 0 then
-                give back no
+            if valid_integer(v153_node.id, 1, MAX_BYTES) is no then
+                give back {ok: no, ids: []}
             end
-            if v136_inode.target is not "" then
-                give back no
+            if contains(v153_ids, v153_node.id) is yes then
+                give back {ok: no, ids: []}
             end
-            set v136_seen to []
-            for each v136_child in v136_inode.children
-                if valid_inode_depth(v136_child, v136_depth + 1) is no then
-                    give back no
+            set v153_ids to push(v153_ids, v153_node.id)
+            if is_text(v153_node.kind) is no then
+                give back {ok: no, ids: []}
+            end
+            if v153_node.kind is not "dir" and v153_node.kind is not "file" and v153_node.kind is not "dev" then
+                give back {ok: no, ids: []}
+            end
+            if is_text(v153_node.name) is no then
+                give back {ok: no, ids: []}
+            end
+            if v153_d is 0 and v153_req is yes then
+                if v153_node.name is not "/" or v153_node.kind is not "dir" then
+                    give back {ok: no, ids: []}
                 end
-                if inode_name_valid(v136_child.name) is no then
-                    give back no
+            else if v153_d is 0 and v153_node.name is "/" then
+                if v153_node.kind is not "dir" then
+                    give back {ok: no, ids: []}
                 end
-                if contains(v136_seen, v136_child.name) is yes then
-                    give back no
+            else
+                if inode_name_valid(v153_node.name) is no then
+                    give back {ok: no, ids: []}
                 end
-                set v136_seen to push(v136_seen, v136_child.name)
+            end
+            if valid_integer(v153_node.mode, 0, 4095) is no then
+                give back {ok: no, ids: []}
+            end
+            if valid_integer(v153_node.size, 0, MAX_FILE_BYTES) is no then
+                give back {ok: no, ids: []}
+            end
+            if is_text(v153_node.data) is no or byte_len(v153_node.data) is not 0 then
+                give back {ok: no, ids: []}
+            end
+            if is_text(v153_node.target) is no then
+                give back {ok: no, ids: []}
+            end
+            set v153_tlen to byte_len(v153_node.target)
+            if v153_tlen < 0 or v153_tlen > MAX_PATH then
+                give back {ok: no, ids: []}
+            end
+            if flag_ok(v153_node.dev_expose) is no then
+                give back {ok: no, ids: []}
+            end
+            if is_list(v153_node.children) is no or is_list(v153_node.blocks) is no then
+                give back {ok: no, ids: []}
+            end
+            if blocks_valid(v153_node.blocks, v153_node.size) is no then
+                give back {ok: no, ids: []}
+            end
+            if v153_node.kind is "file" then
+                if length(v153_node.children) is not 0 or v153_node.target is not "" then
+                    give back {ok: no, ids: []}
+                end
+            else if v153_node.kind is "dev" then
+                if length(v153_node.children) is not 0 or length(v153_node.blocks) is not 0 then
+                    give back {ok: no, ids: []}
+                end
+                if v153_tlen <= 0 or v153_node.size is not v153_tlen then
+                    give back {ok: no, ids: []}
+                end
+                if path_bytes_valid(bytes_from_text(v153_node.target)) is no then
+                    give back {ok: no, ids: []}
+                end
+            else
+                if length(v153_node.blocks) is not 0 or length(v153_node.children) > TMPFS_MAX_INODES_LIMIT then
+                    give back {ok: no, ids: []}
+                end
+                if v153_node.target is not "" or v153_node.size is not 0 then
+                    give back {ok: no, ids: []}
+                end
+                set v153_seen to []
+                for each v153_child in v153_node.children
+                    if is_record(v153_child) is no then
+                        give back {ok: no, ids: []}
+                    end
+                    if inode_name_valid(v153_child.name) is no then
+                        give back {ok: no, ids: []}
+                    end
+                    if contains(v153_seen, v153_child.name) is yes then
+                        give back {ok: no, ids: []}
+                    end
+                    set v153_seen to push(v153_seen, v153_child.name)
+                    set v153_stack to push(v153_stack, {node: v153_child, depth: v153_d + 1, req: no})
+                end
             end
         end
-        give back yes
+        give back {ok: yes, ids: v153_ids}
     end
 
-    to valid_inode(v136_inode)
-        give back valid_inode_depth(v136_inode, 0)
+    to valid_inode_ids(v154_inode, v154_require_root_name)
+        give back inode_check_tree(v154_inode, 0, v154_require_root_name)
     end
 
-    to valid_fd_entry(v137_entry, v137_limit)
+    to valid_inode(v155_inode)
+        set v155_res to valid_inode_ids(v155_inode, no)
+        give back v155_res.ok
+    end
+
+    to valid_fd_entry(v137_entry, v137_limit, v137_index)
         if v137_entry is nothing then
             give back yes
         end
@@ -862,6 +986,9 @@ module SimVfs
             give back no
         end
         if valid_integer(v137_entry.fd, 0, v137_limit - 1) is no then
+            give back no
+        end
+        if v137_entry.fd is not v137_index then
             give back no
         end
         if is_text(v137_entry.path) is no then
@@ -896,23 +1023,24 @@ module SimVfs
             give back no
         end
         if v137_entry.inode is nothing then
-            if v137_entry.open is no and v137_entry.fs_id is not 0 - 1 then
-                give back no
-            end
-            if v137_entry.open is yes and v137_entry.fs_id is not 0 - 1 then
+            if v137_entry.open is not no or v137_entry.fs_id is not 0 - 1 or v137_entry.mounted is not no then
                 give back no
             end
             give back yes
         end
-        if valid_inode(v137_entry.inode) is no then
+        if v137_entry.open is not yes then
             give back no
         end
-        if v137_entry.fs_id < 0 then
+        if valid_integer(v137_entry.fs_id, 1, MAX_BYTES) is no then
+            give back no
+        end
+        set v137_inode_res to valid_inode_ids(v137_entry.inode, no)
+        if v137_inode_res.ok is no then
             give back no
         end
         if v137_entry.mounted is yes then
             set v137_mp to path_prepare(v137_entry.mount_path)
-            if v137_mp.ok is no or v137_mp.path is not v137_entry.mount_path then
+            if v137_mp.ok is no or v137_mp.path is not v137_entry.mount_path or v137_entry.mount_path is "/" then
                 give back no
             end
             if v137_entry.rel_path is not "/" then
@@ -942,17 +1070,17 @@ module SimVfs
             give back no
         end
         set v138_count to 0
+        set v138_i to 0
         for each v138_slot in v138_table.slots
-            if valid_fd_entry(v138_slot, v138_table.limit) is no then
+            if valid_fd_entry(v138_slot, v138_table.limit, v138_i) is no then
                 give back no
             end
-            if v138_slot is nothing then
-                set v138_count to v138_count
-            else
+            if v138_slot is not nothing then
                 if v138_slot.open is yes then
                     set v138_count to v138_count + 1
                 end
             end
+            set v138_i to v138_i + 1
         end
         if v138_count is not v138_table.open_count then
             give back no
@@ -961,6 +1089,9 @@ module SimVfs
     end
 
     to valid_mount_depth(v139_mount, v139_depth)
+        if v139_depth > 8 then
+            give back no
+        end
         if is_record(v139_mount) is no then
             give back no
         end
@@ -974,6 +1105,9 @@ module SimVfs
         if v139_pp.path is not v139_mount.path or v139_mount.path is "/" then
             give back no
         end
+        if is_record(v139_mount.fs) is no then
+            give back no
+        end
         if fs_valid_depth(v139_mount.fs, v139_depth + 1) is no then
             give back no
         end
@@ -981,107 +1115,143 @@ module SimVfs
     end
 
     to fs_valid_depth(v140_fs, v140_depth)
-        if v140_depth > 8 then
-            give back no
-        end
-        if is_record(v140_fs) is no then
-            give back no
-        end
-        if is_text(v140_fs.kind) is no then
-            give back no
-        end
-        if v140_fs.kind is not "vfs" and v140_fs.kind is not "ramfs" and v140_fs.kind is not "tmpfs" and v140_fs.kind is not "devfs" and v140_fs.kind is not "tarfs" then
-            give back no
-        end
-        if is_text(v140_fs.name) is no then
-            give back no
-        end
-        if valid_integer(v140_fs.next_inode, 1, MAX_BYTES) is no then
-            give back no
-        end
-        if valid_inode(v140_fs.root) is no then
-            give back no
-        end
-        if v140_fs.root.kind is not "dir" then
-            give back no
-        end
-        if is_list(v140_fs.mounts) is no then
-            give back no
-        end
-        if length(v140_fs.mounts) > 64 then
-            give back no
-        end
-        set v140_seen_paths to []
-        for each v140_m in v140_fs.mounts
-            if valid_mount_depth(v140_m, v140_depth) is no then
+        set v140_stack to [{fs: v140_fs, depth: v140_depth}]
+        set v140_nodes to 0
+        while length(v140_stack) > 0
+            set v140_nodes to v140_nodes + 1
+            if v140_nodes > 512 then
                 give back no
             end
-            if contains(v140_seen_paths, v140_m.path) is yes then
+            set v140_last to length(v140_stack) - 1
+            set v140_frame to v140_stack[v140_last]
+            set v140_stack to take(v140_stack, v140_last)
+            set v140_cur to v140_frame.fs
+            set v140_d to v140_frame.depth
+            if v140_d > 8 then
                 give back no
             end
-            set v140_seen_paths to push(v140_seen_paths, v140_m.path)
-            if v140_m.fs.fs_id is v140_fs.fs_id then
+            if is_record(v140_cur) is no then
                 give back no
             end
-        end
-        if valid_fd_table_full(v140_fs.fds) is no then
-            give back no
-        end
-        if valid_integer(v140_fs.next_fd, 0, MAX_BYTES) is no then
-            give back no
-        end
-        if valid_integer(v140_fs.stat_opens, 0, MAX_BYTES) is no then
-            give back no
-        end
-        if valid_integer(v140_fs.stat_reads, 0, MAX_BYTES) is no then
-            give back no
-        end
-        if valid_integer(v140_fs.stat_writes, 0, MAX_BYTES) is no then
-            give back no
-        end
-        if valid_integer(v140_fs.stat_closes, 0, MAX_BYTES) is no then
-            give back no
-        end
-        if valid_integer(v140_fs.max_bytes, 0, TMPFS_MAX_BYTES_LIMIT) is no then
-            give back no
-        end
-        if valid_integer(v140_fs.bytes_used, 0, TMPFS_MAX_BYTES_LIMIT) is no then
-            give back no
-        end
-        if valid_integer(v140_fs.bytes_peak, 0, TMPFS_MAX_BYTES_LIMIT) is no then
-            give back no
-        end
-        if valid_integer(v140_fs.max_inodes, 0, TMPFS_MAX_INODES_LIMIT) is no then
-            give back no
-        end
-        if valid_integer(v140_fs.inodes_used, 0, TMPFS_MAX_INODES_LIMIT + 1) is no then
-            give back no
-        end
-        if valid_integer(v140_fs.fs_id, 0, MAX_BYTES) is no then
-            give back no
-        end
-        if v140_fs.kind is "tmpfs" then
-            if valid_integer(v140_fs.max_bytes, 1, TMPFS_MAX_BYTES_LIMIT) is no then
+            if is_text(v140_cur.kind) is no then
                 give back no
             end
-            if valid_integer(v140_fs.max_inodes, 1, TMPFS_MAX_INODES_LIMIT) is no then
+            if v140_cur.kind is not "vfs" and v140_cur.kind is not "ramfs" and v140_cur.kind is not "tmpfs" and v140_cur.kind is not "devfs" and v140_cur.kind is not "tarfs" then
                 give back no
             end
-            if v140_fs.bytes_used > v140_fs.max_bytes then
+            if is_text(v140_cur.name) is no then
                 give back no
             end
-            if v140_fs.bytes_peak < v140_fs.bytes_used then
+            if valid_integer(v140_cur.next_inode, 1, MAX_BYTES) is no then
                 give back no
             end
-            if v140_fs.inodes_used > v140_fs.max_inodes then
+            set v140_tree to valid_inode_ids(v140_cur.root, yes)
+            if v140_tree.ok is no then
                 give back no
+            end
+            if v140_cur.root.kind is not "dir" then
+                give back no
+            end
+            for each v140_id in v140_tree.ids
+                if v140_id >= v140_cur.next_inode then
+                    give back no
+                end
+            end
+            if is_list(v140_cur.mounts) is no then
+                give back no
+            end
+            if length(v140_cur.mounts) > 64 then
+                give back no
+            end
+            set v140_seen_paths to []
+            for each v140_m in v140_cur.mounts
+                if is_record(v140_m) is no then
+                    give back no
+                end
+                if is_text(v140_m.path) is no then
+                    give back no
+                end
+                set v140_mp to path_prepare(v140_m.path)
+                if v140_mp.ok is no or v140_mp.path is not v140_m.path or v140_m.path is "/" then
+                    give back no
+                end
+                if contains(v140_seen_paths, v140_m.path) is yes then
+                    give back no
+                end
+                set v140_seen_paths to push(v140_seen_paths, v140_m.path)
+                if is_record(v140_m.fs) is no then
+                    give back no
+                end
+                if v140_m.fs.fs_id is v140_cur.fs_id then
+                    give back no
+                end
+                set v140_stack to push(v140_stack, {fs: v140_m.fs, depth: v140_d + 1})
+            end
+            if valid_fd_table_full(v140_cur.fds) is no then
+                give back no
+            end
+            if valid_integer(v140_cur.next_fd, 0, MAX_BYTES) is no then
+                give back no
+            end
+            if valid_integer(v140_cur.stat_opens, 0, MAX_BYTES) is no then
+                give back no
+            end
+            if valid_integer(v140_cur.stat_reads, 0, MAX_BYTES) is no then
+                give back no
+            end
+            if valid_integer(v140_cur.stat_writes, 0, MAX_BYTES) is no then
+                give back no
+            end
+            if valid_integer(v140_cur.stat_closes, 0, MAX_BYTES) is no then
+                give back no
+            end
+            if valid_integer(v140_cur.max_bytes, 0, TMPFS_MAX_BYTES_LIMIT) is no then
+                give back no
+            end
+            if valid_integer(v140_cur.bytes_used, 0, TMPFS_MAX_BYTES_LIMIT) is no then
+                give back no
+            end
+            if valid_integer(v140_cur.bytes_peak, 0, TMPFS_MAX_BYTES_LIMIT) is no then
+                give back no
+            end
+            if valid_integer(v140_cur.max_inodes, 0, TMPFS_MAX_INODES_LIMIT) is no then
+                give back no
+            end
+            if valid_integer(v140_cur.inodes_used, 0, TMPFS_MAX_INODES_LIMIT) is no then
+                give back no
+            end
+            if valid_integer(v140_cur.fs_id, 1, MAX_BYTES) is no then
+                give back no
+            end
+            if v140_cur.kind is "tmpfs" then
+                if valid_integer(v140_cur.max_bytes, 1, TMPFS_MAX_BYTES_LIMIT) is no then
+                    give back no
+                end
+                if valid_integer(v140_cur.max_inodes, 1, TMPFS_MAX_INODES_LIMIT) is no then
+                    give back no
+                end
+                if v140_cur.bytes_used > v140_cur.max_bytes then
+                    give back no
+                end
+                if v140_cur.bytes_peak < v140_cur.bytes_used then
+                    give back no
+                end
+                if v140_cur.inodes_used > v140_cur.max_inodes then
+                    give back no
+                end
+                if v140_cur.inodes_used < 1 then
+                    give back no
+                end
+                if v140_cur.inodes_used < length(v140_tree.ids) then
+                    give back no
+                end
             end
         end
         give back yes
     end
 
-    to fs_valid(v140_fs)
-        give back fs_valid_depth(v140_fs, 0)
+    to fs_valid(v169_fs)
+        give back fs_valid_depth(v169_fs, 0)
     end
 
     to inode_blocks(v141_inode)
@@ -1341,33 +1511,55 @@ module SimVfs
     end
 
     to replace_node_at(v039_root, v039_parts, v039_depth, v039_new_node)
-        if v039_depth >= length(v039_parts) then
+        set v039_plen to length(v039_parts)
+        if v039_depth >= v039_plen then
             give back {ok: yes, inode: v039_new_node, reason: "ok"}
         end
-        set v039_name to v039_parts[v039_depth]
-        set v039_idx to dir_child_index(v039_root, v039_name)
-        if v039_idx < 0 then
+        if v039_depth < 0 then
             give back {ok: no, inode: v039_root, reason: "not_found"}
         end
-        set v039_child to v039_root.children[v039_idx]
-        if v039_depth is (length(v039_parts) - 1) then
-            set v039_newroot to inode_clone(v039_root)
-            set v039_newroot.children to list_set(v039_newroot.children, v039_idx, v039_new_node)
-            give back {ok: yes, inode: v039_newroot, reason: "ok"}
+        set v039_cur to v039_root
+        set v039_anc to []
+        set v039_i to v039_depth
+        while v039_i < v039_plen - 1
+            set v039_name to v039_parts[v039_i]
+            set v039_idx to dir_child_index(v039_cur, v039_name)
+            if v039_idx < 0 then
+                give back {ok: no, inode: v039_root, reason: "not_found"}
+            end
+            set v039_child to v039_cur.children[v039_idx]
+            if v039_child.kind is not "dir" then
+                give back {ok: no, inode: v039_root, reason: "not_dir"}
+            end
+            set v039_anc to push(v039_anc, {node: v039_cur, idx: v039_idx})
+            set v039_cur to v039_child
+            set v039_i to v039_i + 1
         end
-        if v039_child.kind is not "dir" then
-            give back {ok: no, inode: v039_root, reason: "not_dir"}
+        set v039_last_name to v039_parts[v039_plen - 1]
+        set v039_last_idx to dir_child_index(v039_cur, v039_last_name)
+        if v039_last_idx < 0 then
+            give back {ok: no, inode: v039_root, reason: "not_found"}
         end
-        set v039_res to replace_node_at(v039_child, v039_parts, v039_depth + 1, v039_new_node)
-        if v039_res.ok is no then
-            give back v039_res
+        set v039_updated to inode_clone(v039_cur)
+        set v039_updated.children to list_set(v039_updated.children, v039_last_idx, v039_new_node)
+        while length(v039_anc) > 0
+            set v039_alast to length(v039_anc) - 1
+            set v039_frame to v039_anc[v039_alast]
+            set v039_anc to take(v039_anc, v039_alast)
+            set v039_parent_clone to inode_clone(v039_frame.node)
+            set v039_parent_clone.children to list_set(v039_parent_clone.children, v039_frame.idx, v039_updated)
+            set v039_updated to v039_parent_clone
         end
-        set v039_newroot to inode_clone(v039_root)
-        set v039_newroot.children to list_set(v039_newroot.children, v039_idx, v039_res.inode)
-        give back {ok: yes, inode: v039_newroot, reason: "ok"}
+        give back {ok: yes, inode: v039_updated, reason: "ok"}
     end
 
     to fs_set_inode(v040_fs, v040_path, v040_inode)
+        if fs_valid(v040_fs) is no then
+            give back {ok: no, fs: fs_echo(v040_fs), reason: "bad_fs"}
+        end
+        if valid_inode(v040_inode) is no then
+            give back {ok: no, fs: fs_echo(v040_fs), reason: "bad_inode"}
+        end
         set v040_prep to path_prepare(v040_path)
         if v040_prep.ok is no then
             give back {ok: no, fs: fs_echo(v040_fs), reason: v040_prep.reason}
@@ -1375,6 +1567,9 @@ module SimVfs
         set v040_norm to v040_prep.path
         set v040_newfs to fs_clone(v040_fs)
         if v040_norm is "/" then
+            if v040_inode.kind is not "dir" or v040_inode.name is not "/" then
+                give back {ok: no, fs: fs_echo(v040_fs), reason: "bad_inode"}
+            end
             set v040_newfs.root to v040_inode
             give back {ok: yes, fs: fs_echo(v040_newfs), reason: "ok"}
         end
@@ -1391,21 +1586,30 @@ module SimVfs
         if v041_fs.kind is not "tmpfs" then
             give back {ok: yes, reason: "ok"}
         end
-        if is_whole_number(v041_old_len) is no or is_whole_number(v041_new_len) is no then
+        if valid_integer(v041_old_len, 0, MAX_FILE_BYTES) is no or valid_integer(v041_new_len, 0, MAX_FILE_BYTES) is no then
             give back {ok: no, reason: "bad_length"}
         end
-        if v041_old_len < 0 or v041_new_len < 0 then
-            give back {ok: no, reason: "bad_length"}
+        if valid_integer(v041_fs.bytes_used, 0, TMPFS_MAX_BYTES_LIMIT) is no or valid_integer(v041_fs.max_bytes, 1, TMPFS_MAX_BYTES_LIMIT) is no then
+            give back {ok: no, reason: "bad_fs"}
+        end
+        if valid_integer(v041_fs.inodes_used, 1, TMPFS_MAX_INODES_LIMIT) is no or valid_integer(v041_fs.max_inodes, 1, TMPFS_MAX_INODES_LIMIT) is no then
+            give back {ok: no, reason: "bad_fs"}
+        end
+        if v041_fs.bytes_used < v041_old_len or v041_fs.bytes_used > v041_fs.max_bytes then
+            give back {ok: no, reason: "bad_fs"}
         end
         set v041_used to v041_fs.bytes_used - v041_old_len + v041_new_len
-        if v041_used < 0 then
-            set v041_used to 0
+        if v041_used < 0 or v041_used > TMPFS_MAX_BYTES_LIMIT then
+            give back {ok: no, reason: "no_space"}
         end
         if v041_used > v041_fs.max_bytes then
             give back {ok: no, reason: "no_space"}
         end
         if v041_add_inode is yes then
-            if v041_fs.inodes_used + 1 > v041_fs.max_inodes then
+            if v041_fs.inodes_used > v041_fs.max_inodes then
+                give back {ok: no, reason: "bad_fs"}
+            end
+            if v041_fs.inodes_used + 1 > v041_fs.max_inodes or v041_fs.inodes_used + 1 > TMPFS_MAX_INODES_LIMIT then
                 give back {ok: no, reason: "no_inodes"}
             end
         end
@@ -1414,25 +1618,46 @@ module SimVfs
 
     to tmpfs_apply_write(v042_fs, v042_old_len, v042_new_len)
         if v042_fs.kind is not "tmpfs" then
-            give back v042_fs
+            give back {ok: yes, fs: v042_fs, reason: "ok"}
+        end
+        if valid_integer(v042_old_len, 0, MAX_FILE_BYTES) is no or valid_integer(v042_new_len, 0, MAX_FILE_BYTES) is no then
+            give back {ok: no, fs: v042_fs, reason: "bad_length"}
+        end
+        if valid_integer(v042_fs.bytes_used, 0, TMPFS_MAX_BYTES_LIMIT) is no or valid_integer(v042_fs.max_bytes, 1, TMPFS_MAX_BYTES_LIMIT) is no then
+            give back {ok: no, fs: v042_fs, reason: "bad_fs"}
+        end
+        if valid_integer(v042_fs.bytes_peak, 0, TMPFS_MAX_BYTES_LIMIT) is no then
+            give back {ok: no, fs: v042_fs, reason: "bad_fs"}
+        end
+        if v042_fs.bytes_used < v042_old_len or v042_fs.bytes_used > v042_fs.max_bytes or v042_fs.bytes_peak < v042_fs.bytes_used then
+            give back {ok: no, fs: v042_fs, reason: "bad_fs"}
+        end
+        set v042_used to v042_fs.bytes_used - v042_old_len + v042_new_len
+        if v042_used < 0 then
+            give back {ok: no, fs: v042_fs, reason: "bad_fs"}
+        end
+        if v042_used > TMPFS_MAX_BYTES_LIMIT or v042_used > v042_fs.max_bytes then
+            give back {ok: no, fs: v042_fs, reason: "no_space"}
         end
         set v042_newfs to fs_clone(v042_fs)
-        set v042_used to v042_newfs.bytes_used - v042_old_len + v042_new_len
-        if v042_used < 0 then
-            set v042_used to 0
-        end
         set v042_newfs.bytes_used to v042_used
         if v042_used > v042_newfs.bytes_peak then
             set v042_newfs.bytes_peak to v042_used
         end
-        give back v042_newfs
+        give back {ok: yes, fs: v042_newfs, reason: "ok"}
     end
 
     to tmpfs_check_inode(v043_fs)
         if v043_fs.kind is not "tmpfs" then
             give back {ok: yes, reason: "ok"}
         end
-        if v043_fs.inodes_used + 1 > v043_fs.max_inodes then
+        if valid_integer(v043_fs.inodes_used, 1, TMPFS_MAX_INODES_LIMIT) is no or valid_integer(v043_fs.max_inodes, 1, TMPFS_MAX_INODES_LIMIT) is no then
+            give back {ok: no, reason: "bad_fs"}
+        end
+        if v043_fs.inodes_used > v043_fs.max_inodes then
+            give back {ok: no, reason: "bad_fs"}
+        end
+        if v043_fs.inodes_used + 1 > v043_fs.max_inodes or v043_fs.inodes_used + 1 > TMPFS_MAX_INODES_LIMIT then
             give back {ok: no, reason: "no_inodes"}
         end
         give back {ok: yes, reason: "ok"}
@@ -1440,15 +1665,30 @@ module SimVfs
 
     to tmpfs_apply_inode(v044_fs, v044_delta)
         if v044_fs.kind is not "tmpfs" then
-            give back v044_fs
+            give back {ok: yes, fs: v044_fs, reason: "ok"}
+        end
+        if is_whole_number(v044_delta) is no then
+            give back {ok: no, fs: v044_fs, reason: "bad_length"}
+        end
+        if v044_delta is not 1 and v044_delta is not 0 - 1 then
+            give back {ok: no, fs: v044_fs, reason: "bad_length"}
+        end
+        if valid_integer(v044_fs.inodes_used, 1, TMPFS_MAX_INODES_LIMIT) is no or valid_integer(v044_fs.max_inodes, 1, TMPFS_MAX_INODES_LIMIT) is no then
+            give back {ok: no, fs: v044_fs, reason: "bad_fs"}
+        end
+        if v044_fs.inodes_used > v044_fs.max_inodes then
+            give back {ok: no, fs: v044_fs, reason: "bad_fs"}
+        end
+        set v044_used to v044_fs.inodes_used + v044_delta
+        if v044_used < 1 then
+            give back {ok: no, fs: v044_fs, reason: "bad_fs"}
+        end
+        if v044_used > v044_fs.max_inodes or v044_used > TMPFS_MAX_INODES_LIMIT then
+            give back {ok: no, fs: v044_fs, reason: "no_inodes"}
         end
         set v044_newfs to fs_clone(v044_fs)
-        set v044_used to v044_newfs.inodes_used + v044_delta
-        if v044_used < 0 then
-            set v044_used to 0
-        end
         set v044_newfs.inodes_used to v044_used
-        give back v044_newfs
+        give back {ok: yes, fs: v044_newfs, reason: "ok"}
     end
 
     to fs_mkdir_p(v045_fs, v045_path)
@@ -1500,7 +1740,11 @@ module SimVfs
                 end
                 set v045_newfs to v045_set_res.fs
                 set v045_newfs.next_inode to v045_id + 1
-                set v045_newfs to tmpfs_apply_inode(v045_newfs, 1)
+                set v045_acct to tmpfs_apply_inode(v045_newfs, 1)
+                if v045_acct.ok is no then
+                    give back {ok: no, fs: fs_echo(v045_fs), reason: v045_acct.reason, path: v045_next_path}
+                end
+                set v045_newfs to v045_acct.fs
             end
             set v045_cur_path to v045_next_path
             set v045_i to v045_i + 1
@@ -1549,7 +1793,11 @@ module SimVfs
         end
         set v046_newfs to v046_set_res.fs
         set v046_newfs.next_inode to v046_id + 1
-        set v046_newfs to tmpfs_apply_inode(v046_newfs, 1)
+        set v046_acct to tmpfs_apply_inode(v046_newfs, 1)
+        if v046_acct.ok is no then
+            give back {ok: no, fs: fs_echo(v046_fs), reason: v046_acct.reason, path: v046_norm}
+        end
+        set v046_newfs to v046_acct.fs
         give back {ok: yes, fs: fs_echo(v046_newfs), path: v046_norm, reason: "ok"}
     end
 
@@ -1630,7 +1878,11 @@ module SimVfs
                 give back {ok: no, fs: fs_echo(v048_fs), reason: v048_set_res.reason}
             end
             set v048_newfs to v048_set_res.fs
-            set v048_newfs to tmpfs_apply_write(v048_newfs, v048_old_len, v048_new_len)
+            set v048_acct to tmpfs_apply_write(v048_newfs, v048_old_len, v048_new_len)
+            if v048_acct.ok is no then
+                give back {ok: no, fs: fs_echo(v048_fs), reason: v048_acct.reason}
+            end
+            set v048_newfs to v048_acct.fs
             give back {ok: yes, fs: fs_echo(v048_newfs), path: v048_norm, inode: inode_clone(v048_new_inode_file), reason: "ok"}
         end
         set v048_limit_new to tmpfs_check_write(v048_fs, 0, v048_new_len, yes)
@@ -1656,8 +1908,16 @@ module SimVfs
         end
         set v048_newfs2 to v048_set_res2.fs
         set v048_newfs2.next_inode to v048_id + 1
-        set v048_newfs2 to tmpfs_apply_write(v048_newfs2, 0, v048_new_len)
-        set v048_newfs2 to tmpfs_apply_inode(v048_newfs2, 1)
+        set v048_acct_w to tmpfs_apply_write(v048_newfs2, 0, v048_new_len)
+        if v048_acct_w.ok is no then
+            give back {ok: no, fs: fs_echo(v048_fs), reason: v048_acct_w.reason}
+        end
+        set v048_newfs2 to v048_acct_w.fs
+        set v048_acct_i to tmpfs_apply_inode(v048_newfs2, 1)
+        if v048_acct_i.ok is no then
+            give back {ok: no, fs: fs_echo(v048_fs), reason: v048_acct_i.reason}
+        end
+        set v048_newfs2 to v048_acct_i.fs
         give back {ok: yes, fs: fs_echo(v048_newfs2), path: v048_norm, inode: inode_clone(v048_new_file), reason: "ok"}
     end
 
@@ -1666,10 +1926,10 @@ module SimVfs
             give back no
         end
         set v049_tlen to byte_len(v049_target)
-        if v049_tlen <= 0 or v049_tlen > MAX_PATH then
+        if v049_tlen <= 0 or v049_tlen >= MAX_PATH then
             give back no
         end
-        if path_bytes_has_control(bytes_from_text(v049_target)) is yes then
+        if path_bytes_valid(bytes_from_text(v049_target)) is no then
             give back no
         end
         give back yes
@@ -1728,8 +1988,16 @@ module SimVfs
         end
         set v050_newfs to v050_set_res.fs
         set v050_newfs.next_inode to v050_id + 1
-        set v050_newfs to tmpfs_apply_write(v050_newfs, 0, v050_target_len)
-        set v050_newfs to tmpfs_apply_inode(v050_newfs, 1)
+        set v050_acct_w to tmpfs_apply_write(v050_newfs, 0, v050_target_len)
+        if v050_acct_w.ok is no then
+            give back {ok: no, fs: fs_echo(v050_fs), reason: v050_acct_w.reason, path: v050_norm}
+        end
+        set v050_newfs to v050_acct_w.fs
+        set v050_acct_i to tmpfs_apply_inode(v050_newfs, 1)
+        if v050_acct_i.ok is no then
+            give back {ok: no, fs: fs_echo(v050_fs), reason: v050_acct_i.reason, path: v050_norm}
+        end
+        set v050_newfs to v050_acct_i.fs
         give back {ok: yes, fs: fs_echo(v050_newfs), path: v050_norm, inode: inode_clone(v050_new_dev), reason: "ok"}
     end
 
@@ -1818,8 +2086,16 @@ module SimVfs
         set v052_newfs to v052_set_res.fs
         if v052_retain is no then
             set v052_freed to inode_storage_bytes(v052_target)
-            set v052_newfs to tmpfs_apply_write(v052_newfs, v052_freed, 0)
-            set v052_newfs to tmpfs_apply_inode(v052_newfs, -1)
+            set v052_acct_w to tmpfs_apply_write(v052_newfs, v052_freed, 0)
+            if v052_acct_w.ok is no then
+                give back {ok: no, fs: fs_echo(v052_fs), reason: v052_acct_w.reason}
+            end
+            set v052_newfs to v052_acct_w.fs
+            set v052_acct_i to tmpfs_apply_inode(v052_newfs, -1)
+            if v052_acct_i.ok is no then
+                give back {ok: no, fs: fs_echo(v052_fs), reason: v052_acct_i.reason}
+            end
+            set v052_newfs to v052_acct_i.fs
         end
         give back {ok: yes, fs: fs_clone(v052_newfs), path: v052_norm, reason: "ok"}
     end
@@ -1949,9 +2225,19 @@ module SimVfs
         set v061_i to 0
         while v061_i < v061_table.limit
             if v061_table.slots[v061_i] is nothing then
-                set v061_entry to fd_entry_make(v061_i, v061_prep.path, v061_flags, 0, nothing, -1, "", no, v061_prep.path)
+                set v061_entry to {
+                    fd: v061_i,
+                    path: v061_prep.path,
+                    flags: v061_flags,
+                    offset: 0,
+                    open: no,
+                    inode: nothing,
+                    fs_id: -1,
+                    mount_path: "",
+                    mounted: no,
+                    rel_path: v061_prep.path
+                }
                 set v061_newtable to fd_update_entry(v061_table, v061_i, v061_entry)
-                set v061_newtable.open_count to v061_newtable.open_count + 1
                 give back {ok: yes, table: v061_newtable, fd: v061_i, entry: fd_entry_clone(v061_entry), reason: "ok"}
             end
             set v061_i to v061_i + 1
@@ -2000,13 +2286,17 @@ module SimVfs
             give back {ok: no, table: v063_table, reason: "bad_fd"}
         end
         if v063_entry.open is no then
-            give back {ok: no, table: v063_table, reason: "bad_fd"}
+            if v063_entry.inode is not nothing or v063_entry.fs_id is not 0 - 1 then
+                give back {ok: no, table: v063_table, reason: "bad_table"}
+            end
+            set v063_newtable to fd_update_entry(v063_table, v063_fd, nothing)
+            give back {ok: yes, table: v063_newtable, reason: "ok"}
+        end
+        if v063_table.open_count <= 0 then
+            give back {ok: no, table: v063_table, reason: "bad_table"}
         end
         set v063_newtable to fd_update_entry(v063_table, v063_fd, nothing)
         set v063_newtable.open_count to v063_newtable.open_count - 1
-        if v063_newtable.open_count < 0 then
-            set v063_newtable.open_count to 0
-        end
         give back {ok: yes, table: v063_newtable, reason: "ok"}
     end
 
@@ -2069,6 +2359,7 @@ module SimVfs
         set v066_old_entry to v066_alloc.entry
         set v066_entry to fd_entry_make(v066_alloc.fd, v066_norm, v066_flags, 0, v066_inode, v066_fs.fs_id, "", no, v066_norm)
         set v066_newtable to fd_update_entry(v066_alloc.table, v066_alloc.fd, v066_entry)
+        set v066_newtable.open_count to v066_newtable.open_count + 1
         set v066_newfs to fs_clone(v066_fs)
         set v066_newfs.fds to v066_newtable
         set v066_newfs.stat_opens to v066_newfs.stat_opens + 1
@@ -2095,8 +2386,16 @@ module SimVfs
             set v067_linked to fd_entry_linked_direct(v067_newfs, v067_entry)
             if v067_linked is no then
                 if fd_references_inode(v067_closed.table, v067_entry.fs_id, v067_entry.inode.id) is no then
-                    set v067_newfs to tmpfs_apply_write(v067_newfs, inode_storage_bytes(v067_entry.inode), 0)
-                    set v067_newfs to tmpfs_apply_inode(v067_newfs, -1)
+                    set v067_acct_w to tmpfs_apply_write(v067_newfs, inode_storage_bytes(v067_entry.inode), 0)
+                    if v067_acct_w.ok is no then
+                        give back {ok: no, fs: fs_echo(v067_fs), reason: v067_acct_w.reason}
+                    end
+                    set v067_newfs to v067_acct_w.fs
+                    set v067_acct_i to tmpfs_apply_inode(v067_newfs, -1)
+                    if v067_acct_i.ok is no then
+                        give back {ok: no, fs: fs_echo(v067_fs), reason: v067_acct_i.reason}
+                    end
+                    set v067_newfs to v067_acct_i.fs
                 end
             end
         end
@@ -2267,7 +2566,11 @@ module SimVfs
             end
             set v072_newfs to v072_set_res.fs
         end
-        set v072_newfs to tmpfs_apply_write(v072_newfs, v072_old_len, v072_new_len)
+        set v072_acct to tmpfs_apply_write(v072_newfs, v072_old_len, v072_new_len)
+        if v072_acct.ok is no then
+            give back {ok: no, fs: fs_echo(v072_target_fs), reason: v072_acct.reason}
+        end
+        set v072_newfs to v072_acct.fs
         give back {ok: yes, fs: fs_echo(v072_newfs), inode: v072_new_inode_file, offset: v072_write_at + v072_mid_len, size: v072_mid_len, written: v072_mid_len, reason: "ok"}
     end
 
@@ -2794,6 +3097,7 @@ module SimVfs
             end
             set v099_entry to fd_entry_make(v099_alloc.fd, v099_norm, v099_flags, 0, inode_clone(v099_inode), v099_res.fs.fs_id, v099_res.mount_path, yes, v099_res.rel_path)
             set v099_newtable to fd_update_entry(v099_alloc.table, v099_alloc.fd, v099_entry)
+            set v099_newtable.open_count to v099_newtable.open_count + 1
             set v099_newvfs to fs_clone(v099_vfs)
             set v099_newvfs.fds to v099_newtable
             set v099_newvfs.stat_opens to v099_newvfs.stat_opens + 1
@@ -2869,10 +3173,13 @@ module SimVfs
                 set v100_linked to mounted_inode_linked(v100_m.fs, v100_entry)
                 if v100_linked is no then
                     if fd_references_inode(v100_closed.table, v100_entry.fs_id, v100_entry.inode.id) is no then
-                        set v100_mfs to v100_m.fs
-                        set v100_mfs to tmpfs_apply_write(v100_mfs, inode_storage_bytes(v100_entry.inode), 0)
-                        set v100_mfs to tmpfs_apply_inode(v100_mfs, -1)
-                        set v100_newvfs to vfs_update_mount_fs(v100_newvfs, v100_entry.mount_path, v100_mfs)
+                        set v100_acct_w to tmpfs_apply_write(v100_m.fs, inode_storage_bytes(v100_entry.inode), 0)
+                        if v100_acct_w.ok is yes then
+                            set v100_acct_i to tmpfs_apply_inode(v100_acct_w.fs, -1)
+                            if v100_acct_i.ok is yes then
+                                set v100_newvfs to vfs_update_mount_fs(v100_newvfs, v100_entry.mount_path, v100_acct_i.fs)
+                            end
+                        end
                     end
                 end
             end
