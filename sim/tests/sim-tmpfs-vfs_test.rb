@@ -1435,3 +1435,224 @@ test "tmpfs-vfs: large sparse reads reject materialization and root directory pe
     expect SimVfs.fs_lookup(dfs, "/").ok to be yes
     expect SimVfs.fs_read_file(dfs, "/a.txt").data to be "abc"
 end
+
+test "tmpfs-vfs: open descriptors remain valid after directory permission loss"
+    import SimVfs
+    set fs to SimVfs.tmpfs_new()
+    set fs to SimVfs.fs_mkdir(fs, "/locked").fs
+    set fs to SimVfs.fs_write_file(fs, "/locked/f.txt", "abc", 420).fs
+    set op to SimVfs.fs_open(fs, "/locked/f.txt", 2)
+    expect op.ok to be yes
+    set fs to op.fs
+    set root to fs.root
+    set kids to root.children
+    set locked to kids[0]
+    set locked.mode to 0
+    set kids to SimVfs.list_set(kids, 0, locked)
+    set root.children to kids
+    set fs.root to root
+    set wr to SimVfs.fs_write_fd(fs, op.fd, "XYZ")
+    expect wr.ok to be yes
+    set fs to wr.fs
+    set sk to SimVfs.fs_seek(fs, op.fd, 0)
+    expect sk.ok to be yes
+    set fs to sk.fs
+    set rd to SimVfs.fs_read_fd(fs, op.fd, 3)
+    expect rd.ok to be yes
+    expect rd.data to be "XYZ"
+    set fs to rd.fs
+    expect SimVfs.fs_read_file(fs, "/locked/f.txt").reason to be "not_searchable"
+    expect SimVfs.fs_write_file(fs, "/locked/new.txt", "x", 420).reason to be "not_searchable"
+    set cl to SimVfs.fs_close(fs, op.fd)
+    expect cl.ok to be yes
+    expect cl.fs.inodes_used to be 3
+    set vfs to SimVfs.vfs_new()
+    set vfs to SimVfs.tmpfs_mount(vfs, "/mnt/a").fs
+    set vfs to SimVfs.vfs_write_file(vfs, "/mnt/a/f.txt", "abc").fs
+    set mop to SimVfs.vfs_open(vfs, "/mnt/a/f.txt", 2)
+    expect mop.ok to be yes
+    set vfs to mop.fs
+    set mounts to vfs.mounts
+    set m0 to mounts[0]
+    set mfs to m0.fs
+    set mr to mfs.root
+    set mr.mode to 0
+    set mfs.root to mr
+    set m0.fs to mfs
+    set mounts to SimVfs.list_set(mounts, 0, m0)
+    set vfs.mounts to mounts
+    set mwr to SimVfs.vfs_write_fd(vfs, mop.fd, "Q")
+    expect mwr.ok to be yes
+    set vfs to mwr.fs
+    set msk to SimVfs.vfs_seek(vfs, mop.fd, 0)
+    expect msk.ok to be yes
+    set vfs to msk.fs
+    set mrd to SimVfs.vfs_read_fd(vfs, mop.fd, 3)
+    expect mrd.ok to be yes
+    expect mrd.data to be "Qbc"
+    set vfs to mrd.fs
+    expect SimVfs.vfs_read_file(vfs, "/mnt/a/f.txt").reason to be "not_searchable"
+    set mcl to SimVfs.vfs_close(vfs, mop.fd)
+    expect mcl.ok to be yes
+end
+
+test "tmpfs-vfs: mount replacement skips colliding preserved submounts deterministically"
+    import SimVfs
+    set vfs to SimVfs.vfs_new()
+    set vfs to SimVfs.tmpfs_mount(vfs, "/mnt/a").fs
+    set vfs to SimVfs.tmpfs_mount(vfs, "/mnt/a/sub").fs
+    set vfs to SimVfs.vfs_write_file(vfs, "/mnt/a/sub/old.txt", "old").fs
+    set tmp to SimVfs.vfs_new()
+    set tmp to SimVfs.tmpfs_mount(tmp, "/mnt/x").fs
+    set tmp to SimVfs.tmpfs_mount(tmp, "/mnt/x/sub").fs
+    set tmp to SimVfs.vfs_write_file(tmp, "/mnt/x/sub/new.txt", "new").fs
+    set tmp to SimVfs.vfs_write_file(tmp, "/mnt/x/keep.txt", "keep").fs
+    set replacement to SimVfs.resolve_mount(tmp, "/mnt/x").fs
+    set rem to SimVfs.vfs_mount(vfs, "/mnt/a", replacement)
+    expect rem.ok to be yes
+    set vfs to rem.fs
+    expect SimVfs.vfs_read_file(vfs, "/mnt/a/keep.txt").data to be "keep"
+    expect SimVfs.vfs_read_file(vfs, "/mnt/a/sub/new.txt").data to be "new"
+    expect SimVfs.vfs_read_file(vfs, "/mnt/a/sub/old.txt").ok to be no
+    set cur to SimVfs.resolve_mount(vfs, "/mnt/a").fs
+    expect length(cur.mounts) to be 1
+    expect cur.mounts[0].path to be "/sub"
+end
+
+test "tmpfs-vfs: mountpoints enforce writability for existing directories"
+    import SimVfs
+    set host to SimVfs.tmpfs_new()
+    set host to SimVfs.fs_mkdir(host, "/locked").fs
+    set host to SimVfs.fs_write_file(host, "/locked/file.txt", "hi", 420).fs
+    set hr to host.root
+    set hkids to hr.children
+    set hlocked to hkids[0]
+    set hlocked.mode to 365
+    set hkids to SimVfs.list_set(hkids, 0, hlocked)
+    set hr.children to hkids
+    set host.root to hr
+    set vfs to SimVfs.vfs_new()
+    set hm to SimVfs.vfs_mount(vfs, "/mnt/host", host)
+    expect hm.ok to be yes
+    set vfs to hm.fs
+    set deny to SimVfs.tmpfs_mount(vfs, "/mnt/host/locked")
+    expect deny.ok to be no
+    expect deny.reason to be "not_writable"
+    set deny2 to SimVfs.tmpfs_mount(vfs, "/mnt/host/locked/sub")
+    expect deny2.ok to be no
+    expect deny2.reason to be "not_writable"
+    expect SimVfs.vfs_read_file(deny.fs, "/mnt/host/locked/file.txt").data to be "hi"
+    expect SimVfs.vfs_lookup(deny2.fs, "/mnt/host/locked/sub").ok to be no
+end
+
+
+test "tmpfs-vfs: Unicode format zero-width tag controls and NFC NFD spoofing are rejected"
+    import SimVfs
+    set fs to SimVfs.tmpfs_new()
+    expect SimVfs.normalize_path(bytes_text([47, 97, 194, 173])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 226, 128, 139])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 226, 128, 140])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 226, 128, 141])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 226, 128, 142])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 226, 128, 143])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 225, 160, 142])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 226, 129, 160])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 226, 129, 165])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 239, 187, 191])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 239, 191, 185])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 243, 160, 128, 129])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 243, 160, 129, 191])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 243, 160, 132, 128])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 204, 129])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 225, 170, 176])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 225, 183, 128])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 226, 131, 144])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 239, 184, 160])) to be ""
+    expect SimVfs.fs_write_file(fs, bytes_text([47, 97, 226, 128, 139]), "x", 420).reason to be "bad_path"
+    expect SimVfs.fs_write_file(fs, bytes_text([47, 97, 239, 187, 191]), "x", 420).reason to be "bad_path"
+    expect SimVfs.fs_write_file(fs, bytes_text([47, 97, 194, 173]), "x", 420).reason to be "bad_path"
+    set nfc to bytes_text([47, 99, 97, 102, 195, 169])
+    set nfd to bytes_text([47, 99, 97, 102, 101, 204, 129])
+    set nfc_wr to SimVfs.fs_write_file(fs, nfc, "ok", 420)
+    expect nfc_wr.ok to be yes
+    set fs to nfc_wr.fs
+    expect SimVfs.fs_read_file(fs, nfc).data to be "ok"
+    expect SimVfs.fs_write_file(fs, nfd, "spoof", 420).reason to be "bad_path"
+    expect SimVfs.fs_lookup(fs, nfd).reason to be "bad_path"
+    set listed to SimVfs.fs_list(fs, "/")
+    expect listed.ok to be yes
+    expect length(listed.entries) to be 1
+    expect length(bytes_from_text(listed.entries[0])) to be 5
+end
+
+test "tmpfs-vfs: mount updates fail explicitly and preserve the original VFS"
+    import SimVfs
+    set vfs to SimVfs.vfs_new()
+    set vfs to SimVfs.tmpfs_mount(vfs, "/mnt/a").fs
+    set missing to SimVfs.vfs_update_mount_fs(vfs, "/mnt/missing", SimVfs.tmpfs_new())
+    expect missing.ok to be no
+    expect missing.reason to be "not_found"
+    expect SimVfs.vfs_lookup(missing.fs, "/mnt/a").ok to be yes
+    set bad_new to SimVfs.vfs_update_mount_fs(vfs, "/mnt/a", nothing)
+    expect bad_new.ok to be no
+    expect bad_new.reason to be "bad_fs"
+    set bad_path to SimVfs.vfs_update_mount_fs(vfs, "/mnt/a/../b", SimVfs.tmpfs_new())
+    expect bad_path.ok to be no
+    expect bad_path.reason to be "bad_path"
+    set broken to SimVfs.tmpfs_new()
+    set broken.max_bytes to 0
+    set bad_fs to SimVfs.vfs_update_mount_fs(vfs, "/mnt/a", broken)
+    expect bad_fs.ok to be no
+    expect bad_fs.reason to be "bad_fs"
+    set replacement to SimVfs.tmpfs_new()
+    set replacement to SimVfs.fs_write_file(replacement, "/r.txt", "r", 420).fs
+    set ok_upd to SimVfs.vfs_update_mount_fs(vfs, "/mnt/a", replacement)
+    expect ok_upd.ok to be yes
+    expect SimVfs.vfs_read_file(ok_upd.fs, "/mnt/a/r.txt").data to be "r"
+end
+
+test "tmpfs-vfs: extent fragmentation and inode limits enforce tightened bounds"
+    import SimVfs
+    set small_limit to SimVfs.tmpfs_new_with(1073741824, 1025)
+    expect small_limit.max_inodes to be 256
+    set max_limit to SimVfs.tmpfs_new_with(1073741824, 1024)
+    expect max_limit.max_inodes to be 1024
+    set e256 to SimVfs.tmpfs_new_with(1073741824, 8)
+    set e256 to SimVfs.fs_write_file(e256, "/e", "a", 420).fs
+    set er to e256.root
+    set ek to er.children
+    set ei to ek[0]
+    set eblocks to []
+    set ecount to 0
+    while ecount < 256
+        set eblocks to push(eblocks, {start: ecount * 2, data: "a"})
+        set ecount to ecount + 1
+    end
+    set ei.blocks to eblocks
+    set ei.size to 512
+    set ek to SimVfs.list_set(ek, 0, ei)
+    set er.children to ek
+    set e256.root to er
+    set e256.bytes_used to 512
+    set e256.bytes_peak to 512
+    expect SimVfs.fs_lookup(e256, "/e").ok to be yes
+    set e257 to SimVfs.tmpfs_new_with(1073741824, 8)
+    set e257 to SimVfs.fs_write_file(e257, "/e", "a", 420).fs
+    set e2r to e257.root
+    set e2k to e2r.children
+    set e2i to e2k[0]
+    set e2blocks to []
+    set e2count to 0
+    while e2count < 257
+        set e2blocks to push(e2blocks, {start: e2count * 2, data: "a"})
+        set e2count to e2count + 1
+    end
+    set e2i.blocks to e2blocks
+    set e2i.size to 513
+    set e2k to SimVfs.list_set(e2k, 0, e2i)
+    set e2r.children to e2k
+    set e257.root to e2r
+    set e257.bytes_used to 513
+    set e257.bytes_peak to 513
+    expect SimVfs.fs_lookup(e257, "/e").reason to be "bad_fs"
+end

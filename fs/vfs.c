@@ -145,6 +145,17 @@ static int unicode_control_rejected(uint32_t cp)
     if (cp == 0x00ADu || cp == 0x061Cu || cp == 0x180Eu) {
         return 1;
     }
+    /*
+     * Combining marks are rejected so visually identical NFC/NFD
+     * decompositions cannot create distinct colliding names.
+     */
+    if ((cp >= 0x0300u && cp <= 0x036Fu) ||
+        (cp >= 0x1AB0u && cp <= 0x1AFFu) ||
+        (cp >= 0x1DC0u && cp <= 0x1DFFu) ||
+        (cp >= 0x20D0u && cp <= 0x20FFu) ||
+        (cp >= 0xFE20u && cp <= 0xFE2Fu)) {
+        return 1;
+    }
     /* Zero width and bidi embedding/override/isolate controls. */
     if (cp >= 0x200Bu && cp <= 0x200Fu) {
         return 1;
@@ -159,7 +170,9 @@ static int unicode_control_rejected(uint32_t cp)
     if (cp == 0xFEFFu || (cp >= 0xFFF9u && cp <= 0xFFFBu)) {
         return 1;
     }
-    if (cp == 0xE0001u || (cp >= 0xE0020u && cp <= 0xE007Fu)) {
+    /* Unicode tags and variation selectors supplement. */
+    if ((cp >= 0xE0000u && cp <= 0xE007Fu) ||
+        (cp >= 0xE0100u && cp <= 0xE01EFu)) {
         return 1;
     }
     return 0;
@@ -1216,6 +1229,15 @@ int vfs_mount(struct vfs *vfs, const char *path, struct vfs_node *root,
 
     if (vfs_mkdir_p(vfs, normalized, 0755u) != 0) {
         return -1;
+    }
+    {
+        struct vfs_node *mountpoint = vfs_lookup(vfs, normalized);
+
+        if (mountpoint == 0 || mountpoint->type != VFS_NODE_DIR ||
+            mode_executable(mountpoint->mode) == 0 ||
+            mode_writable(mountpoint->mode) == 0) {
+            return -1;
+        }
     }
 
     for (index = 0; index < VFS_MAX_MOUNTS; ++index) {
