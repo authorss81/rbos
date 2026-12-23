@@ -46,9 +46,10 @@ int ul_runtime_init(void)
     if (dev == 0) {
         return -1;
     }
-    if (vfs_mount(&runtime_vfs, "/dev", dev, "devfs", 0, devfs_ops()) != 0) {
+    if (vfs_mount(&runtime_vfs, "/dev", dev, "devfs", 1, devfs_ops()) != 0) {
         return -1;
     }
+    vfs_node_release(dev);
 
     initrd = tarfs_create(rbos_initrd_tar, rbos_initrd_tar_len);
     if (initrd == 0) {
@@ -58,6 +59,7 @@ int ul_runtime_init(void)
                   tarfs_ops()) != 0) {
         return -1;
     }
+    vfs_node_release(initrd);
 
     if (vfs_mkdir_p(&runtime_vfs, "/tmp", 0755u) != 0) {
         return -1;

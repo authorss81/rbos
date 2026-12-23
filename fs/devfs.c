@@ -108,6 +108,9 @@ static const struct vfs_ops devfs_file_ops = {
     devfs_truncate,
     devfs_remove,
     0,
+    0,
+    0,
+    0,
     0
 };
 

@@ -1,9 +1,13 @@
+#include "vfs_internal.h"
 #include "ramfs.h"
 
 static const struct vfs_ops ramfs_file_ops = {
     vfs_node_read_data,
-    vfs_node_write_data,
-    vfs_node_truncate_data,
+    vfs_node_write_data_raw,
+    vfs_node_truncate_data_raw,
+    0,
+    0,
+    0,
     0,
     0,
     0

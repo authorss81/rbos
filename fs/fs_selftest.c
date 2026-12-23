@@ -16,6 +16,7 @@
 #include "smp.h"
 #include "sysfs.h"
 #include "tarfs.h"
+#include "tmpfs.h"
 #include "vfs.h"
 
 #define L5_RAMFS_PATH "/tmp/l5/ramfs.txt"
@@ -60,6 +61,7 @@ static uint8_t simplefs_large_source[L5_SIMPLEFS_LARGE_BYTES];
 static uint8_t simplefs_large_buffer[L5_SIMPLEFS_LARGE_BYTES];
 static uint8_t ext2_indirect_buffer[L5_EXT2_INDIRECT_BYTES];
 static uint8_t ext2_range_buffer[4096];
+static uint8_t tmpfs_large_payload[32768];
 
 static uint32_t checksum32(const void *data, uint32_t length)
 {
@@ -147,6 +149,603 @@ static int test_ramfs(struct vfs *vfs)
     return 0;
 }
 
+
+static int test_tmpfs(struct vfs *vfs)
+{
+    struct vfs_node *root;
+    uint8_t buffer[32];
+    uint32_t length = 0;
+    uint32_t written = 0;
+    int fd = -1;
+
+    root = tmpfs_create_root(8u);
+    if (root == 0) {
+        return fail("tmpfs_create");
+    }
+    if (vfs_mount(vfs, "/mnt/tmp", root, "tmpfs", 1, tmpfs_ops()) != 0) {
+        return fail("tmpfs_mount");
+    }
+    vfs_node_release(root);
+    if (vfs_write_file(vfs, "/mnt/tmp/data.txt", "abcdef", 6u) != 0) {
+        return fail("tmpfs_write");
+    }
+    if (vfs_open(vfs, "/mnt/tmp/data.txt", VFS_O_RDWR, &fd) != 0) {
+        return fail("tmpfs_open");
+    }
+    if (vfs_seek(vfs, fd, 2u) != 0 ||
+        vfs_write_fd(vfs, fd, "XY", 2u, &written) != 0 ||
+        written != 2u) {
+        return fail("tmpfs_suffix_write");
+    }
+    if (vfs_seek(vfs, fd, 0u) != 0 || vfs_read_fd(vfs, fd, buffer,
+                                                   sizeof(buffer),
+                                                   &length) != 0 ||
+        length != 6u || memcmp(buffer, "abXYef", 6u) != 0) {
+        return fail("tmpfs_suffix_compare");
+    }
+    serial_puts("RBOS_L5_TMPFS_SUFFIX_OK SIZE=");
+    serial_write_hex(length);
+    serial_puts("\n");
+
+    written = 99u;
+    if (vfs_seek(vfs, fd, 2u) != 0 ||
+        vfs_write_fd(vfs, fd, "1234567", 7u, &written) == 0 ||
+        written != 0u) {
+        return fail("tmpfs_quota_enforce");
+    }
+    if (vfs_seek(vfs, fd, 0u) != 0 || vfs_read_fd(vfs, fd, buffer,
+                                                   sizeof(buffer),
+                                                   &length) != 0 ||
+        length != 6u || memcmp(buffer, "abXYef", 6u) != 0 ||
+        tmpfs_bytes_used(root) != 6u) {
+        return fail("tmpfs_quota_atomic");
+    }
+    if (vfs_seek(vfs, fd, 6u) != 0 ||
+        vfs_write_fd(vfs, fd, "GH", 2u, &written) != 0 ||
+        written != 2u || tmpfs_bytes_used(root) != 8u) {
+        return fail("tmpfs_quota_fill");
+    }
+    serial_puts("RBOS_L5_TMPFS_QUOTA_OK BYTES=");
+    serial_write_hex(tmpfs_bytes_used(root));
+    serial_puts(" MAX=8\n");
+    if (vfs_close(vfs, fd) != 0) {
+        return fail("tmpfs_close");
+    }
+    fd = -1;
+
+    if (vfs_write_file(vfs, "/mnt/tmp/data.txt", "ab", 2u) != 0 ||
+        vfs_open(vfs, "/mnt/tmp/data.txt", VFS_O_RDWR, &fd) != 0 ||
+        vfs_seek(vfs, fd, 4u) != 0 ||
+        vfs_write_fd(vfs, fd, "Z", 1u, &written) != 0 ||
+        written != 1u) {
+        return fail("tmpfs_eof_write");
+    }
+    if (vfs_seek(vfs, fd, 0u) != 0 || vfs_read_fd(vfs, fd, buffer,
+                                                   sizeof(buffer),
+                                                   &length) != 0 ||
+        length != 5u || buffer[0] != 'a' || buffer[1] != 'b' ||
+        buffer[2] != 0u || buffer[3] != 0u || buffer[4] != 'Z') {
+        return fail("tmpfs_eof_compare");
+    }
+    serial_puts("RBOS_L5_TMPFS_EOF_OK SIZE=");
+    serial_write_hex(length);
+    serial_puts("\n");
+    if (vfs_close(vfs, fd) != 0) {
+        return fail("tmpfs_close_eof");
+    }
+    fd = -1;
+
+    if (vfs_unlink(vfs, "/mnt/tmp/data.txt") != 0 ||
+        tmpfs_bytes_used(root) != 0u) {
+        return fail("tmpfs_unlink");
+    }
+    serial_puts("RBOS_L5_TMPFS_UNLINK_OK BYTES=");
+    serial_write_hex(tmpfs_bytes_used(root));
+    serial_puts("\n");
+
+    if (vfs_write_file(vfs, "/mnt/tmp/refill.txt", "12345678", 8u) != 0 ||
+        tmpfs_bytes_used(root) != 8u) {
+        return fail("tmpfs_refill");
+    }
+    if (vfs_open(vfs, "/mnt/tmp/refill.txt", VFS_O_RDWR, &fd) != 0 ||
+        vfs_seek(vfs, fd, 8u) != 0 ||
+        vfs_write_fd(vfs, fd, "9", 1u, &written) == 0) {
+        return fail("tmpfs_refill_quota");
+    }
+    if (vfs_close(vfs, fd) != 0) {
+        return fail("tmpfs_close_refill");
+    }
+
+    serial_puts("RBOS_L5_TMPFS_OK\n");
+    return 0;
+}
+
+static int test_tmpfs_adversarial(struct vfs *vfs)
+{
+    struct vfs_node *root;
+    struct vfs_node *root_new;
+    struct vfs_node *node;
+    uint8_t buffer[64];
+    uint32_t length = 0;
+    uint32_t written = 0;
+    uint64_t baseline;
+    uint64_t fail_base;
+    int fd = -1;
+    int fd2 = -1;
+
+    for (uint32_t index = 0; index < sizeof(tmpfs_large_payload); ++index) {
+        tmpfs_large_payload[index] = (uint8_t)(index * 13u + 5u);
+    }
+
+    root = tmpfs_create_root(4u);
+    if (root == 0 ||
+        vfs_mount(vfs, "/mnt/tmp", root, "tmpfs", 1, tmpfs_ops()) != 0) {
+        return fail("adv_quota_mount");
+    }
+    vfs_node_release(root);
+    if (vfs_write_file(vfs, "/mnt/tmp/a.txt", "abcd", 4u) != 0 ||
+        tmpfs_bytes_used(root) != 4u) {
+        return fail("adv_quota_seed");
+    }
+    if (vfs_write_file(vfs, "/mnt/tmp/a.txt", "abcdef", 6u) == 0 ||
+        tmpfs_bytes_used(root) != 4u) {
+        return fail("adv_quota_grow_reject");
+    }
+    length = 0;
+    if (vfs_read_file(vfs, "/mnt/tmp/a.txt", buffer, sizeof(buffer),
+                      &length) != 0 ||
+        length != 4u || memcmp(buffer, "abcd", 4u) != 0) {
+        return fail("adv_quota_preserved");
+    }
+    if (vfs_write_file(vfs, "/mnt/tmp/b.txt", "xy", 2u) == 0 ||
+        tmpfs_bytes_used(root) != 4u ||
+        vfs_lookup(vfs, "/mnt/tmp/b.txt") != 0) {
+        return fail("adv_quota_new_reject");
+    }
+    if (vfs_write_file(vfs, "/mnt/tmp/a.txt", "z", 1u) != 0 ||
+        tmpfs_bytes_used(root) != 1u) {
+        return fail("adv_quota_shrink");
+    }
+    length = 0;
+    if (vfs_read_file(vfs, "/mnt/tmp/a.txt", buffer, sizeof(buffer),
+                      &length) != 0 ||
+        length != 1u || buffer[0] != 'z') {
+        return fail("adv_quota_shrink_preserved");
+    }
+    if (vfs_unlink(vfs, "/mnt/tmp/a.txt") != 0 ||
+        tmpfs_bytes_used(root) != 0u) {
+        return fail("adv_quota_unlink");
+    }
+
+    root = tmpfs_create_root(8u);
+    if (root == 0 ||
+        vfs_mount(vfs, "/mnt/tmp", root, "tmpfs", 1, tmpfs_ops()) != 0 ||
+        vfs_write_file(vfs, "/mnt/tmp/f.txt", "abc", 3u) != 0 ||
+        vfs_open(vfs, "/mnt/tmp/f.txt", VFS_O_RDWR, &fd) != 0 ||
+        vfs_open(vfs, "/mnt/tmp/f.txt", VFS_O_RDWR, &fd2) != 0) {
+        return fail("adv_unlink_setup");
+    }
+    vfs_node_release(root);
+    if (vfs_unlink(vfs, "/mnt/tmp/f.txt") != 0 ||
+        vfs_lookup(vfs, "/mnt/tmp/f.txt") != 0 ||
+        tmpfs_bytes_used(root) != 3u) {
+        return fail("adv_unlink_retain");
+    }
+    if (vfs_write_file(vfs, "/mnt/tmp/g.txt", "123456", 6u) == 0 ||
+        tmpfs_bytes_used(root) != 3u ||
+        vfs_lookup(vfs, "/mnt/tmp/g.txt") != 0) {
+        return fail("adv_unlink_quota_block");
+    }
+    if (vfs_seek(vfs, fd, 0u) != 0 ||
+        vfs_write_fd(vfs, fd, "1234", 4u, &written) != 0 ||
+        written != 4u || tmpfs_bytes_used(root) != 4u) {
+        return fail("adv_unlink_detached_grow");
+    }
+    if (vfs_write_fd(vfs, fd2, "123456789", 9u, &written) == 0 ||
+        tmpfs_bytes_used(root) != 4u) {
+        return fail("adv_unlink_detached_quota");
+    }
+    if (vfs_close(vfs, fd) != 0) {
+        return fail("adv_unlink_close_one");
+    }
+    fd = -1;
+    if (tmpfs_bytes_used(root) != 4u) {
+        return fail("adv_unlink_quota_until_last");
+    }
+    if (vfs_close(vfs, fd2) != 0) {
+        return fail("adv_unlink_close_two");
+    }
+    fd2 = -1;
+    if (tmpfs_bytes_used(root) != 0u) {
+        return fail("adv_unlink_release_last");
+    }
+
+    root = tmpfs_create_root(128u);
+    if (root == 0 ||
+        vfs_mount(vfs, "/mnt/tmp", root, "tmpfs", 1, tmpfs_ops()) != 0 ||
+        vfs_write_file(vfs, "/mnt/tmp/f.txt", "old", 3u) != 0 ||
+        vfs_open(vfs, "/mnt/tmp/f.txt", VFS_O_RDWR, &fd) != 0) {
+        return fail("adv_fd_setup");
+    }
+    vfs_node_release(root);
+    if (vfs_unlink(vfs, "/mnt/tmp/f.txt") != 0 ||
+        vfs_mkdir(vfs, "/mnt/tmp/f.txt", 0755u) != 0) {
+        return fail("adv_fd_recreate_dir");
+    }
+    if (vfs_write_fd(vfs, fd, "X", 1u, &written) != 0 ||
+        written != 1u || vfs_seek(vfs, fd, 0u) != 0) {
+        return fail("adv_fd_write_bound");
+    }
+    length = 0;
+    if (vfs_read_fd(vfs, fd, buffer, sizeof(buffer), &length) != 0 ||
+        length != 3u || memcmp(buffer, "Xld", 3u) != 0) {
+        return fail("adv_fd_read_bound");
+    }
+    if (vfs_read_file(vfs, "/mnt/tmp/f.txt", buffer, sizeof(buffer),
+                      &length) == 0) {
+        return fail("adv_fd_recreated_dir");
+    }
+    if (vfs_close(vfs, fd) != 0) {
+        return fail("adv_fd_close_bound");
+    }
+    fd = -1;
+    if (tmpfs_bytes_used(root) != 0u) {
+        return fail("adv_fd_quota_release");
+    }
+    if (vfs_unlink(vfs, "/mnt/tmp/f.txt") != 0) {
+        return fail("adv_fd_dir_cleanup");
+    }
+
+    root = tmpfs_create_root(64u);
+    if (root == 0 ||
+        vfs_mount(vfs, "/mnt/tmp", root, "tmpfs", 1, tmpfs_ops()) != 0 ||
+        vfs_write_file(vfs, "/mnt/tmp/file.txt", "first", 5u) != 0 ||
+        vfs_open(vfs, "/mnt/tmp/file.txt", VFS_O_RDWR, &fd) != 0) {
+        return fail("adv_remount_setup");
+    }
+    vfs_node_release(root);
+    root_new = tmpfs_create_root(64u);
+    if (root_new == 0 ||
+        vfs_mount(vfs, "/mnt/tmp", root_new, "tmpfs", 1,
+                  tmpfs_ops()) != 0) {
+        return fail("adv_remount_replace");
+    }
+    vfs_node_release(root_new);
+    if (vfs_lookup(vfs, "/mnt/tmp/file.txt") != 0) {
+        return fail("adv_remount_empty");
+    }
+    length = 0;
+    if (vfs_read_fd(vfs, fd, buffer, sizeof(buffer), &length) != 0 ||
+        length != 5u || memcmp(buffer, "first", 5u) != 0) {
+        return fail("adv_remount_fd_read");
+    }
+    if (vfs_seek(vfs, fd, 5u) != 0 ||
+        vfs_write_fd(vfs, fd, "-tail", 5u, &written) != 0 ||
+        written != 5u || vfs_seek(vfs, fd, 0u) != 0) {
+        return fail("adv_remount_fd_write");
+    }
+    length = 0;
+    if (vfs_read_fd(vfs, fd, buffer, sizeof(buffer), &length) != 0 ||
+        length != 10u || memcmp(buffer, "first-tail", 10u) != 0) {
+        return fail("adv_remount_fd_data");
+    }
+    if (vfs_lookup(vfs, "/mnt/tmp/file.txt") != 0 ||
+        tmpfs_bytes_used(root_new) != 0u ||
+        vfs_close(vfs, fd) != 0) {
+        return fail("adv_remount_isolated");
+    }
+    fd = -1;
+
+    root = tmpfs_create_root(16u * 1024u * 1024u);
+    if (root == 0 ||
+        vfs_mount(vfs, "/mnt/tmp", root, "tmpfs", 1, tmpfs_ops()) != 0 ||
+        vfs_write_file(vfs, "/mnt/tmp/sparse.txt", "abcd", 4u) != 0 ||
+        vfs_open(vfs, "/mnt/tmp/sparse.txt", VFS_O_RDWR, &fd) != 0) {
+        return fail("adv_sparse_setup");
+    }
+    vfs_node_release(root);
+    baseline = heap_used_bytes();
+    if (vfs_seek(vfs, fd, 8u * 1024u * 1024u) != 0 ||
+        vfs_write_fd(vfs, fd, "x", 1u, &written) == 0 ||
+        written != 0u || tmpfs_bytes_used(root) != 4u ||
+        heap_used_bytes() != baseline) {
+        return fail("adv_sparse_bounded");
+    }
+    if (vfs_seek(vfs, fd, VFS_MAX_FILE_BYTES) != 0 ||
+        vfs_write_fd(vfs, fd, "y", 1u, &written) == 0 ||
+        tmpfs_bytes_used(root) != 4u ||
+        vfs_seek(vfs, fd, 0u) != 0) {
+        return fail("adv_sparse_max_offset");
+    }
+    length = 0;
+    if (vfs_read_fd(vfs, fd, buffer, sizeof(buffer), &length) != 0 ||
+        length != 4u || memcmp(buffer, "abcd", 4u) != 0 ||
+        vfs_close(vfs, fd) != 0) {
+        return fail("adv_sparse_preserved");
+    }
+    fd = -1;
+
+    root = tmpfs_create_root(131072u);
+    if (root == 0 ||
+        vfs_mount(vfs, "/mnt/tmp", root, "tmpfs", 1, tmpfs_ops()) != 0) {
+        return fail("adv_reclaim_mount");
+    }
+    vfs_node_release(root);
+    baseline = heap_used_bytes();
+    for (uint32_t cycle = 0; cycle < 8u; ++cycle) {
+        if (vfs_write_file(vfs, "/mnt/tmp/churn.bin",
+                           tmpfs_large_payload, 4096u) != 0 ||
+            vfs_write_file(vfs, "/mnt/tmp/churn.bin",
+                           tmpfs_large_payload, 16384u) != 0 ||
+            vfs_write_file(vfs, "/mnt/tmp/churn.bin",
+                           tmpfs_large_payload, 8192u) != 0 ||
+            tmpfs_bytes_used(root) != 8192u ||
+            vfs_unlink(vfs, "/mnt/tmp/churn.bin") != 0 ||
+            tmpfs_bytes_used(root) != 0u) {
+            return fail("adv_reclaim_churn");
+        }
+        if (heap_used_bytes() != baseline) {
+            return fail("adv_reclaim_heap");
+        }
+    }
+    if (vfs_write_file(vfs, "/mnt/tmp/trunc.bin",
+                       tmpfs_large_payload, 4096u) != 0) {
+        return fail("adv_truncate_seed");
+    }
+    node = vfs_lookup(vfs, "/mnt/tmp/trunc.bin");
+    if (node == 0 || node->ops == 0 || node->ops->truncate == 0 ||
+        node->ops->truncate(node, 16384u) != 0 ||
+        tmpfs_bytes_used(root) != 16384u ||
+        node->ops->truncate(node, 32768u) != 0 ||
+        tmpfs_bytes_used(root) != 32768u ||
+        node->ops->truncate(node, 8192u) != 0 ||
+        tmpfs_bytes_used(root) != 8192u ||
+        node->ops->truncate(node, 0u) != 0 ||
+        tmpfs_bytes_used(root) != 0u) {
+        return fail("adv_truncate_reclaim");
+    }
+    if (vfs_unlink(vfs, "/mnt/tmp/trunc.bin") != 0 ||
+        heap_used_bytes() != baseline) {
+        return fail("adv_truncate_unlink");
+    }
+    if (vfs_write_file(vfs, "/mnt/tmp/fail.bin", "abcd", 4u) != 0) {
+        return fail("adv_alloc_fail_seed");
+    }
+    node = vfs_lookup(vfs, "/mnt/tmp/fail.bin");
+    if (node == 0) {
+        return fail("adv_alloc_fail_lookup");
+    }
+    fail_base = heap_used_bytes();
+    written = 0;
+    if (vfs_node_write_data(node, 8u * 1024u * 1024u, "x", 1u,
+                            &written) == 0 ||
+        written != 0u || node->size != 4u ||
+        heap_used_bytes() != fail_base ||
+        vfs_unlink(vfs, "/mnt/tmp/fail.bin") != 0 ||
+        heap_used_bytes() != baseline) {
+        return fail("adv_alloc_fail_atomic");
+    }
+
+    root = tmpfs_create_root(65536u);
+    if (root == 0 ||
+        vfs_mount(vfs, "/mnt/tmp", root, "tmpfs", 1, tmpfs_ops()) != 0 ||
+        vfs_write_file(vfs, "/mnt/tmp/big.bin", tmpfs_large_payload,
+                       16384u) != 0) {
+        return fail("adv_mount_free_setup");
+    }
+    vfs_node_release(root);
+    root_new = tmpfs_create_root(65536u);
+    if (root_new == 0) {
+        return fail("adv_mount_free_new");
+    }
+    baseline = heap_used_bytes();
+    if (vfs_mount(vfs, "/mnt/tmp", root_new, "tmpfs", 1,
+                  tmpfs_ops()) != 0) {
+        return fail("adv_mount_free_replace");
+    }
+    vfs_node_release(root_new);
+    fail_base = heap_used_bytes();
+    if (baseline <= fail_base || baseline - fail_base < 16384u ||
+        vfs_lookup(vfs, "/mnt/tmp/big.bin") != 0) {
+        return fail("adv_mount_free_reclaim");
+    }
+
+    serial_puts("RBOS_L5_TMPFS_ADVERSARIAL_OK\n");
+    return 0;
+}
+
+static int test_vfs_paths(struct vfs *vfs)
+{
+    struct vfs_node *root;
+    char out[VFS_PATH_MAX];
+    char name63[65];
+    char name64[65];
+    char path_buf[VFS_PATH_MAX + 32];
+    char too_long[320];
+    char deep[80];
+    uint8_t buffer[8];
+    uint32_t length = 0;
+
+    for (uint32_t index = 0; index < 63u; ++index) {
+        name63[index] = 'a';
+    }
+    name63[63] = '\0';
+    for (uint32_t index = 0; index < 64u; ++index) {
+        name64[index] = 'a';
+    }
+    name64[64] = '\0';
+
+    if (vfs_normalize_path(0, out) == 0 ||
+        vfs_normalize_path("", out) == 0 ||
+        vfs_normalize_path("/a\nb", out) == 0 ||
+        vfs_normalize_path("/a\tb", out) == 0 ||
+        vfs_normalize_path("/a\x7f" "b", out) == 0) {
+        return fail("adv_path_controls");
+    }
+    if (vfs_node_create(name64, VFS_NODE_FILE, 0644u) != 0 ||
+        vfs_node_create("bad\nname", VFS_NODE_FILE, 0644u) != 0 ||
+        vfs_node_create("bad\x7f" "name", VFS_NODE_FILE, 0644u) != 0 ||
+        vfs_node_create("bad/name", VFS_NODE_FILE, 0644u) != 0 ||
+        vfs_node_create("", VFS_NODE_FILE, 0644u) != 0 ||
+        vfs_node_create(".", VFS_NODE_FILE, 0644u) != 0 ||
+        vfs_node_create("..", VFS_NODE_FILE, 0644u) != 0) {
+        return fail("adv_name_validate");
+    }
+
+    root = tmpfs_create_root(1024u);
+    if (root == 0) {
+        return fail("adv_root_path_alloc");
+    }
+    if (vfs_mount(vfs, "/", root, "tmpfs", 1, tmpfs_ops()) == 0 ||
+        vfs_mount(vfs, "", root, "tmpfs", 1, tmpfs_ops()) == 0 ||
+        vfs_mounted(vfs, "/") != 0) {
+        vfs_node_release(root);
+        return fail("adv_mount_root_reject");
+    }
+    vfs_node_release(root);
+    if (vfs_lookup(vfs, "/") == 0) {
+        return fail("adv_root_lookup_preserved");
+    }
+
+    root = tmpfs_create_root(4096u);
+    if (root == 0 ||
+        vfs_mount(vfs, "/mnt/tmp", root, "tmpfs", 1, tmpfs_ops()) != 0) {
+        return fail("adv_path_mount");
+    }
+    vfs_node_release(root);
+    memcpy(path_buf, "/mnt/tmp/", 9u);
+    memcpy(path_buf + 9u, name63, 64u);
+    if (vfs_write_file(vfs, path_buf, "ok", 2u) != 0) {
+        return fail("adv_name_max_valid");
+    }
+    memcpy(path_buf + 9u, name64, 65u);
+    if (vfs_write_file(vfs, path_buf, "no", 2u) == 0 ||
+        vfs_lookup(vfs, path_buf) != 0 ||
+        vfs_mkdir(vfs, path_buf, 0755u) == 0) {
+        return fail("adv_name_overlong_reject");
+    }
+    memcpy(path_buf + 9u, name63, 64u);
+    length = 0;
+    if (vfs_read_file(vfs, path_buf, buffer, sizeof(buffer), &length) != 0 ||
+        length != 2u || memcmp(buffer, "ok", 2u) != 0) {
+        return fail("adv_name_no_alias");
+    }
+
+    for (size_t index = 0; index < 300u; ++index) {
+        too_long[index] = (index % 17u == 0u) ? '/' : 'a';
+    }
+    too_long[300] = '\0';
+    if (vfs_normalize_path(too_long, out) == 0 ||
+        vfs_lookup(vfs, too_long) != 0 ||
+        vfs_write_file(vfs, too_long, "x", 1u) == 0) {
+        return fail("adv_path_overlong");
+    }
+    for (uint32_t index = 0; index < 33u; ++index) {
+        deep[index * 2u] = '/';
+        deep[index * 2u + 1u] = 'd';
+    }
+    deep[66] = '\0';
+    if (vfs_normalize_path(deep, out) == 0 ||
+        vfs_mkdir_p(vfs, deep, 0755u) == 0) {
+        return fail("adv_path_overdeep");
+    }
+    if (vfs_lookup(vfs, 0) != 0 || vfs_lookup(vfs, "") != 0 ||
+        vfs_write_file(vfs, 0, "x", 1u) == 0 ||
+        vfs_mkdir(vfs, 0, 0755u) == 0) {
+        return fail("adv_path_nil_empty");
+    }
+    if (vfs_write_file(vfs, "/mnt/tmp/a\nb", "x", 1u) == 0 ||
+        vfs_mkdir(vfs, "/mnt/tmp/a\tb", 0755u) == 0 ||
+        vfs_lookup(vfs, "/mnt/tmp/a\nb") != 0) {
+        return fail("adv_path_control_ops");
+    }
+
+    serial_puts("RBOS_L5_VFS_PATHS_OK\n");
+    return 0;
+}
+
+static int test_vfs_mount_replacement(struct vfs *vfs)
+{
+    struct vfs_node *root_a;
+    struct vfs_node *root_b;
+    struct vfs_node *root_c;
+    struct vfs_node *root_b2;
+    struct vfs_node *root_d;
+    uint8_t buffer[16];
+    uint32_t length = 0;
+
+    root_a = tmpfs_create_root(1024u);
+    root_b = tmpfs_create_root(1024u);
+    root_c = tmpfs_create_root(1024u);
+    if (root_a == 0 || root_b == 0 || root_c == 0 ||
+        vfs_mount(vfs, "/mnt/tmp", root_a, "tmpfs", 1, tmpfs_ops()) != 0 ||
+        vfs_write_file(vfs, "/mnt/tmp/a.txt", "A", 1u) != 0 ||
+        vfs_mount(vfs, "/mnt/tmp/child", root_b, "tmpfs", 1,
+                  tmpfs_ops()) != 0 ||
+        vfs_write_file(vfs, "/mnt/tmp/child/b.txt", "B", 1u) != 0 ||
+        vfs_mount(vfs, "/mnt/tmp/child/deep", root_c, "tmpfs", 1,
+                  tmpfs_ops()) != 0 ||
+        vfs_write_file(vfs, "/mnt/tmp/child/deep/c.txt", "C", 1u) != 0) {
+        return fail("adv_mount_tree_setup");
+    }
+    vfs_node_release(root_a);
+    vfs_node_release(root_b);
+    vfs_node_release(root_c);
+    length = 0;
+    if (vfs_read_file(vfs, "/mnt/tmp/a.txt", buffer, sizeof(buffer),
+                      &length) != 0 || length != 1u || buffer[0] != 'A' ||
+        vfs_read_file(vfs, "/mnt/tmp/child/b.txt", buffer, sizeof(buffer),
+                      &length) != 0 || length != 1u || buffer[0] != 'B' ||
+        vfs_read_file(vfs, "/mnt/tmp/child/deep/c.txt", buffer,
+                      sizeof(buffer), &length) != 0 ||
+        length != 1u || buffer[0] != 'C') {
+        return fail("adv_mount_tree_longest");
+    }
+    root_b2 = tmpfs_create_root(1024u);
+    if (root_b2 == 0 ||
+        vfs_mount(vfs, "/mnt/tmp/child", root_b2, "tmpfs", 1,
+                  tmpfs_ops()) != 0) {
+        return fail("adv_mount_child_replace");
+    }
+    vfs_node_release(root_b2);
+    if (vfs_lookup(vfs, "/mnt/tmp/child/deep/c.txt") != 0) {
+        return fail("adv_mount_child_deep_c");
+    }
+    if (vfs_lookup(vfs, "/mnt/tmp/child/b.txt") != 0) {
+        return fail("adv_mount_child_old_b");
+    }
+    length = 0;
+    if (vfs_read_file(vfs, "/mnt/tmp/a.txt", buffer, sizeof(buffer),
+                      &length) != 0 || length != 1u || buffer[0] != 'A') {
+        return fail("adv_mount_child_parent_a");
+    }
+    if (vfs_write_file(vfs, "/mnt/tmp/child/b2.txt", "B2", 2u) != 0) {
+        return fail("adv_mount_child_replacement_usable");
+    }
+    root_d = tmpfs_create_root(1024u);
+    if (root_d == 0 ||
+        vfs_mount(vfs, "/mnt/tmp", root_d, "tmpfs", 1, tmpfs_ops()) != 0) {
+        return fail("adv_mount_parent_replace");
+    }
+    vfs_node_release(root_d);
+    if (vfs_lookup(vfs, "/mnt/tmp/child/b2.txt") != 0 ||
+        vfs_lookup(vfs, "/mnt/tmp/a.txt") != 0 ||
+        vfs_lookup(vfs, "/mnt/tmp/child") != 0) {
+        return fail("adv_mount_parent_descendant_stale");
+    }
+    if (vfs_write_file(vfs, "/mnt/tmp/d.txt", "D", 1u) != 0) {
+        return fail("adv_mount_parent_usable");
+    }
+    length = 0;
+    if (vfs_read_file(vfs, "/mnt/tmp/d.txt", buffer, sizeof(buffer),
+                      &length) != 0 || length != 1u || buffer[0] != 'D') {
+        return fail("adv_mount_parent_data");
+    }
+
+    serial_puts("RBOS_L5_VFS_MOUNT_REPLACE_OK\n");
+    return 0;
+}
+
 static int test_devfs(struct vfs *vfs)
 {
     struct vfs_node *root = devfs_create();
@@ -156,14 +755,58 @@ static int test_devfs(struct vfs *vfs)
     if (root == 0) {
         return fail("devfs_create");
     }
-    if (vfs_mount(vfs, "/dev", root, "devfs", 0, devfs_ops()) != 0) {
+    if (vfs_mount(vfs, "/dev", root, "devfs", 1, devfs_ops()) != 0) {
         return fail("devfs_mount");
     }
+    vfs_node_release(root);
     if (vfs_lookup(vfs, "/dev/uart") == 0 ||
         vfs_lookup(vfs, "/dev/null") == 0 ||
         vfs_lookup(vfs, "/dev/random") == 0 ||
         vfs_lookup(vfs, "/dev/urandom") == 0) {
         return fail("devfs_lookup");
+    }
+    {
+        struct vfs_node *null_node = vfs_lookup(vfs, "/dev/null");
+        uint32_t mode;
+        int tfd = -1;
+        uint32_t written = 0;
+
+        if (null_node == 0) {
+            return fail("devfs_mode_lookup");
+        }
+        mode = null_node->mode;
+        if (vfs_open(vfs, "/dev/null", VFS_O_RDWR, &tfd) != 0) {
+            return fail("devfs_mode_open_initial");
+        }
+        null_node->mode = 0u;
+        length = 1u;
+        if (vfs_read_file(vfs, "/dev/null", buffer, sizeof(buffer),
+                          &length) == 0 ||
+            vfs_write_file(vfs, "/dev/null", "x", 1u) == 0 ||
+            vfs_open(vfs, "/dev/null", VFS_O_READ, &tfd) == 0 ||
+            vfs_open(vfs, "/dev/null", VFS_O_WRITE, &tfd) == 0 ||
+            vfs_read_fd(vfs, tfd, buffer, sizeof(buffer), &length) == 0 ||
+            vfs_write_fd(vfs, tfd, "x", 1u, &written) == 0) {
+            return fail("devfs_mode_none");
+        }
+        null_node->mode = 0444u;
+        if (vfs_write_file(vfs, "/dev/null", "x", 1u) == 0 ||
+            vfs_open(vfs, "/dev/null", VFS_O_WRITE, &tfd) == 0 ||
+            vfs_read_file(vfs, "/dev/null", buffer, sizeof(buffer),
+                          &length) != 0) {
+            return fail("devfs_mode_readonly");
+        }
+        null_node->mode = 0222u;
+        if (vfs_read_file(vfs, "/dev/null", buffer, sizeof(buffer),
+                          &length) == 0 ||
+            vfs_open(vfs, "/dev/null", VFS_O_READ, &tfd) == 0) {
+            return fail("devfs_mode_writeonly");
+        }
+        null_node->mode = mode;
+        if (vfs_close(vfs, tfd) != 0) {
+            return fail("devfs_mode_close");
+        }
+        serial_puts("RBOS_L5_DEVFS_MODE_OK\n");
     }
     if (vfs_write_file(vfs, "/dev/null", "discard", 7) != 0) {
         return fail("devfs_null_write");
@@ -370,6 +1013,7 @@ static int test_procfs(struct vfs *vfs)
     if (vfs_mount(vfs, "/proc", root, "procfs", 0, procfs_ops()) != 0) {
         return fail("procfs_mount");
     }
+    vfs_node_release(root);
     if (vfs_lookup(vfs, "/proc/cpuinfo") == 0 ||
         vfs_lookup(vfs, "/proc/meminfo") == 0 ||
         vfs_lookup(vfs, "/proc/uptime") == 0 ||
@@ -451,6 +1095,7 @@ static int test_sysfs(struct vfs *vfs)
     if (vfs_mount(vfs, "/sys", root, "sysfs", 0, sysfs_ops()) != 0) {
         return fail("sysfs_mount");
     }
+    vfs_node_release(root);
     if (cpus == 0) {
         cpus = 1;
     }
@@ -576,6 +1221,7 @@ static int test_tarfs(struct vfs *vfs)
     if (vfs_mount(vfs, "/initrd", root, "tarfs", 0, tarfs_ops()) != 0) {
         return fail("tarfs_mount");
     }
+    vfs_node_release(root);
 
     if (vfs_read_file(vfs, "/initrd/etc/motd", buffer, sizeof(buffer),
                       &length) != 0) {
@@ -1312,6 +1958,18 @@ int fs_selftest(void)
     vfs_init(&vfs, "rbos");
 
     if (test_ramfs(&vfs) != 0) {
+        return -1;
+    }
+    if (test_tmpfs(&vfs) != 0) {
+        return -1;
+    }
+    if (test_tmpfs_adversarial(&vfs) != 0) {
+        return -1;
+    }
+    if (test_vfs_paths(&vfs) != 0) {
+        return -1;
+    }
+    if (test_vfs_mount_replacement(&vfs) != 0) {
         return -1;
     }
     if (test_devfs(&vfs) != 0) {

@@ -147,6 +147,9 @@ static const struct vfs_ops kobjfs_ops = {
     kobjfs_truncate,
     kobjfs_remove,
     0,
+    0,
+    0,
+    0,
     0
 };
 

@@ -73,6 +73,7 @@ KERNEL_OBJS := \
 	build/kernel/fs/initrd_blob.o \
 	build/kernel/fs/vfs.o \
 	build/kernel/fs/ramfs.o \
+	build/kernel/fs/tmpfs.o \
 	build/kernel/fs/devfs.o \
 	build/kernel/fs/kobjfs.o \
 	build/kernel/fs/procfs.o \

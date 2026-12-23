@@ -870,7 +870,10 @@ static const struct vfs_ops ext2_file_ops = {
     ext2_truncate,
     ext2_remove,
     ext2_lookup,
-    ext2_readdir
+    ext2_readdir,
+    0,
+    0,
+    0
 };
 
 const struct vfs_ops *ext2_ops(void)

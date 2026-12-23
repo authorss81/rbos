@@ -50,6 +50,15 @@ require_marker() {
 run_boot "$LOG1"
 
 require_marker "$LOG1" 'RBOS_L5_RAMFS_OK' 'RAMFS create/write/read failed'
+require_marker "$LOG1" 'RBOS_L5_TMPFS_SUFFIX_OK SIZE=6' 'TmpFS fd write did not preserve suffix'
+require_marker "$LOG1" 'RBOS_L5_TMPFS_EOF_OK SIZE=5' 'TmpFS fd write did not zero-fill past EOF'
+require_marker "$LOG1" 'RBOS_L5_TMPFS_QUOTA_OK BYTES=8 MAX=8' 'TmpFS quota accounting failed'
+require_marker "$LOG1" 'RBOS_L5_TMPFS_UNLINK_OK BYTES=0' 'TmpFS unlink did not reclaim quota'
+require_marker "$LOG1" 'RBOS_L5_TMPFS_OK' 'TmpFS layer did not complete'
+require_marker "$LOG1" 'RBOS_L5_TMPFS_ADVERSARIAL_OK' 'TmpFS adversarial quota/reclamation/fd checks failed'
+require_marker "$LOG1" 'RBOS_L5_VFS_PATHS_OK' 'VFS strict path validation checks failed'
+require_marker "$LOG1" 'RBOS_L5_VFS_MOUNT_REPLACE_OK' 'VFS descendant mount cleanup checks failed'
+require_marker "$LOG1" 'RBOS_L5_DEVFS_MODE_OK' 'DevFS mode permission checks failed'
 require_marker "$LOG1" 'RBOS_L5_DEVFS_OK' 'DevFS device nodes were not mounted'
 require_marker "$LOG1" 'RBOS_L5_VFS_MOUNT_OK' 'VFS mount layer did not register mounts'
 require_marker "$LOG1" 'RBOS_L5_TARFS_LIST_OK' 'TarFS listing failed'
@@ -90,4 +99,4 @@ if ! grep -Eq 'RBOS_L5_SIMPLEFS_PERSIST_OK.*CHECKSUM=' "$LOG2"; then
     exit 1
 fi
 
-echo "[PASS] vfs-storage: VFS mount layer, RAMFS, DevFS, TarFS listing and persistent SimpleFS verified in headless QEMU"
+echo "[PASS] vfs-storage: VFS mount layer, RAMFS, TmpFS, DevFS, TarFS listing and persistent SimpleFS verified in headless QEMU"

@@ -1,4 +1,5 @@
 #include "simplefs.h"
+#include "vfs_internal.h"
 
 #include "heap.h"
 #include "memutil.h"
@@ -425,7 +426,7 @@ static int simplefs_write(struct vfs_node *node, uint64_t offset,
                           const void *buffer, uint32_t length,
                           uint32_t *out_length)
 {
-    int result = vfs_node_write_data(node, offset, buffer, length, out_length);
+    int result = vfs_node_write_data_raw(node, offset, buffer, length, out_length);
 
     if (result != 0) {
         return result;
@@ -436,7 +437,7 @@ static int simplefs_write(struct vfs_node *node, uint64_t offset,
 
 static int simplefs_truncate(struct vfs_node *node, uint64_t size)
 {
-    int result = vfs_node_truncate_data(node, size);
+    int result = vfs_node_truncate_data_raw(node, size);
 
     if (result != 0) {
         return result;
@@ -475,6 +476,9 @@ static const struct vfs_ops simplefs_file_ops = {
     simplefs_write,
     simplefs_truncate,
     simplefs_remove,
+    0,
+    0,
+    0,
     0,
     0
 };
@@ -606,6 +610,7 @@ int simplefs_mount(struct vfs *vfs, const char *mountpoint, int *out_fresh)
                   &simplefs_file_ops) != 0) {
         return -1;
     }
+    vfs_node_release(root);
 
     if (out_fresh != 0) {
         *out_fresh = simplefs.fresh;

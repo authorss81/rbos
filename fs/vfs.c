@@ -1,8 +1,57 @@
 #include "vfs.h"
+#include "vfs_internal.h"
 
 #include "heap.h"
 #include "memutil.h"
 #include "ramfs.h"
+#include "smp.h"
+
+static struct smp_spinlock vfs_state_lock_word;
+static volatile uint32_t vfs_state_lock_owner;
+static volatile uint32_t vfs_state_lock_depth;
+
+static uint32_t vfs_cpu_token(void)
+{
+    uint32_t eax = 1u;
+    uint32_t ebx = 0;
+    uint32_t ecx = 0;
+    uint32_t edx = 0;
+
+    __asm__ volatile("cpuid"
+                     : "+a"(eax), "=b"(ebx), "+c"(ecx), "+d"(edx));
+    return ebx >> 24;
+}
+
+uint64_t vfs_lock_state(void)
+{
+    uint64_t flags;
+    uint32_t token;
+
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    token = vfs_cpu_token();
+    if (vfs_state_lock_depth != 0 && vfs_state_lock_owner == token) {
+        vfs_state_lock_depth++;
+        return flags;
+    }
+    smp_spin_lock(&vfs_state_lock_word);
+    vfs_state_lock_owner = token;
+    vfs_state_lock_depth = 1;
+    return flags;
+}
+
+void vfs_unlock_state(uint64_t flags)
+{
+    if (vfs_state_lock_depth != 0) {
+        vfs_state_lock_depth--;
+        if (vfs_state_lock_depth == 0) {
+            vfs_state_lock_owner = 0xFFFFFFFFu;
+            smp_spin_unlock(&vfs_state_lock_word);
+        }
+    }
+    if ((flags & (1ULL << 9)) != 0) {
+        __asm__ volatile("sti" : : : "memory");
+    }
+}
 
 static size_t copy_string(char *destination, size_t capacity,
                           const char *source)
@@ -57,6 +106,147 @@ int vfs_streq(const char *left, const char *right)
     return left[index] == right[index];
 }
 
+static int utf8_continuation(unsigned char value)
+{
+    return value >= 0x80u && value <= 0xBFu;
+}
+
+static int path_bytes_valid(const char *text, size_t length)
+{
+    size_t index = 0;
+
+    while (index < length) {
+        unsigned char value = (unsigned char)text[index];
+
+        if (value < 0x20u || value == 0x7Fu) {
+            return 0;
+        }
+        if (value < 0x80u) {
+            ++index;
+            continue;
+        }
+        if (value >= 0xC2u && value <= 0xDFu) {
+            if (index + 1u >= length ||
+                utf8_continuation((unsigned char)text[index + 1u]) == 0) {
+                return 0;
+            }
+            index += 2u;
+            continue;
+        }
+        if (value == 0xE0u) {
+            unsigned char second;
+
+            if (index + 2u >= length) {
+                return 0;
+            }
+            second = (unsigned char)text[index + 1u];
+            if (second < 0xA0u || second > 0xBFu ||
+                utf8_continuation((unsigned char)text[index + 2u]) == 0) {
+                return 0;
+            }
+            index += 3u;
+            continue;
+        }
+        if ((value >= 0xE1u && value <= 0xECu) ||
+            (value >= 0xEEu && value <= 0xEFu)) {
+            if (index + 2u >= length ||
+                utf8_continuation((unsigned char)text[index + 1u]) == 0 ||
+                utf8_continuation((unsigned char)text[index + 2u]) == 0) {
+                return 0;
+            }
+            index += 3u;
+            continue;
+        }
+        if (value == 0xEDu) {
+            unsigned char second;
+
+            if (index + 2u >= length) {
+                return 0;
+            }
+            second = (unsigned char)text[index + 1u];
+            if (second < 0x80u || second > 0x9Fu ||
+                utf8_continuation((unsigned char)text[index + 2u]) == 0) {
+                return 0;
+            }
+            index += 3u;
+            continue;
+        }
+        if (value == 0xF0u) {
+            unsigned char second;
+
+            if (index + 3u >= length) {
+                return 0;
+            }
+            second = (unsigned char)text[index + 1u];
+            if (second < 0x90u || second > 0xBFu ||
+                utf8_continuation((unsigned char)text[index + 2u]) == 0 ||
+                utf8_continuation((unsigned char)text[index + 3u]) == 0) {
+                return 0;
+            }
+            index += 4u;
+            continue;
+        }
+        if (value >= 0xF1u && value <= 0xF3u) {
+            if (index + 3u >= length ||
+                utf8_continuation((unsigned char)text[index + 1u]) == 0 ||
+                utf8_continuation((unsigned char)text[index + 2u]) == 0 ||
+                utf8_continuation((unsigned char)text[index + 3u]) == 0) {
+                return 0;
+            }
+            index += 4u;
+            continue;
+        }
+        if (value == 0xF4u) {
+            unsigned char second;
+
+            if (index + 3u >= length) {
+                return 0;
+            }
+            second = (unsigned char)text[index + 1u];
+            if (second < 0x80u || second > 0x8Fu ||
+                utf8_continuation((unsigned char)text[index + 2u]) == 0 ||
+                utf8_continuation((unsigned char)text[index + 3u]) == 0) {
+                return 0;
+            }
+            index += 4u;
+            continue;
+        }
+        return 0;
+    }
+
+    return 1;
+}
+
+static int name_valid(const char *name)
+{
+    size_t length;
+    size_t index;
+
+    if (name == 0) {
+        return 0;
+    }
+
+    length = vfs_strlen(name);
+    if (length == 0 || length >= VFS_NAME_MAX) {
+        return 0;
+    }
+    if (vfs_streq(name, ".") || vfs_streq(name, "..")) {
+        return 0;
+    }
+    if (path_bytes_valid(name, length) == 0) {
+        return 0;
+    }
+    for (index = 0; index < length; ++index) {
+        unsigned char value = (unsigned char)name[index];
+
+        if (value == '/' && !(length == 1 && name[0] == '/')) {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
 static int starts_with(const char *text, const char *prefix)
 {
     size_t index = 0;
@@ -71,93 +261,144 @@ static int starts_with(const char *text, const char *prefix)
     return 1;
 }
 
-int vfs_normalize_path(const char *path, char *out)
+static int equals_mount_boundary(struct vfs *vfs,
+                                 const char segments[VFS_MAX_SEGMENTS][VFS_NAME_MAX],
+                                 int count)
 {
-    char work[VFS_PATH_MAX];
+    char candidate[VFS_PATH_MAX];
+    size_t output = 0;
+
+    if (vfs == 0 || count <= 0) {
+        return 0;
+    }
+
+    for (int index = 0; index < count; ++index) {
+        size_t part_length = vfs_strlen(segments[index]);
+
+        if (output + 1u + part_length >= sizeof(candidate)) {
+            return 0;
+        }
+        candidate[output++] = '/';
+        memcpy(candidate + output, segments[index], part_length);
+        output += part_length;
+    }
+    candidate[output] = '\0';
+
+    for (uint32_t index = 0; index < VFS_MAX_MOUNTS; ++index) {
+        if (vfs->mounts[index].used != 0 &&
+            vfs_streq(vfs->mounts[index].path, candidate)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int normalize_path_internal(const char *path, size_t length, char *out,
+                                   struct vfs *vfs, int reject_escape)
+{
     char segments[VFS_MAX_SEGMENTS][VFS_NAME_MAX];
     int count = 0;
     size_t input = 0;
     size_t output = 0;
 
-    if (out == 0) {
+    if (out == 0 || path == 0 || length == 0 ||
+        length >= VFS_PATH_MAX) {
+        return -1;
+    }
+    for (size_t index = 0; index < length; ++index) {
+        if (path[index] == '\0') {
+            return -1;
+        }
+    }
+    if (path_bytes_valid(path, length) == 0) {
         return -1;
     }
 
-    if (path == 0 || path[0] == '\0') {
-        copy_string(out, VFS_PATH_MAX, "/");
-        return 0;
-    }
-
-    if (path[0] != '/') {
-        work[output++] = '/';
-    }
-
-    while (path[input] != '\0' && output + 1 < sizeof(work)) {
-        work[output++] = path[input++];
-    }
-    work[output] = '\0';
-
-    input = 0;
-    while (work[input] != '\0') {
+    while (input < length) {
         size_t start;
-        size_t length;
+        size_t part_length;
 
-        while (work[input] == '/') {
+        while (input < length && path[input] == '/') {
             ++input;
         }
-        if (work[input] == '\0') {
+        if (input >= length) {
             break;
         }
 
         start = input;
-        while (work[input] != '\0' && work[input] != '/') {
+        while (input < length && path[input] != '/') {
             ++input;
         }
-        length = input - start;
+        part_length = input - start;
 
-        if (length == 1 && work[start] == '.') {
+        if (part_length == 1 && path[start] == '.') {
             continue;
         }
-        if (length == 2 && work[start] == '.' && work[start + 1] == '.') {
-            if (count > 0) {
-                --count;
+        if (part_length == 2 && path[start] == '.' &&
+            path[start + 1] == '.') {
+            if (count == 0) {
+                if (reject_escape != 0) {
+                    return -1;
+                }
+                continue;
             }
+            if (vfs != 0 && equals_mount_boundary(vfs, segments, count)) {
+                return -1;
+            }
+            --count;
             continue;
         }
 
+        if (part_length >= VFS_NAME_MAX) {
+            return -1;
+        }
         if (count >= VFS_MAX_SEGMENTS) {
             return -1;
         }
-        if (length >= VFS_NAME_MAX) {
-            length = VFS_NAME_MAX - 1;
-        }
-
-        memcpy(segments[count], work + start, length);
-        segments[count][length] = '\0';
+        memcpy(segments[count], path + start, part_length);
+        segments[count][part_length] = '\0';
         ++count;
     }
 
     if (count == 0) {
-        copy_string(out, VFS_PATH_MAX, "/");
+        out[0] = '/';
+        out[1] = '\0';
         return 0;
     }
 
-    output = 0;
-    for (int index = 0; index < count; ++index) {
-        size_t length = vfs_strlen(segments[index]);
+    if (length <= VFS_PATH_MAX) {
+        for (int index = 0; index < count; ++index) {
+            size_t part_length = vfs_strlen(segments[index]);
 
-        if (output + 1 < VFS_PATH_MAX) {
+            if (output + 1u + part_length >= VFS_PATH_MAX) {
+                return -1;
+            }
             out[output++] = '/';
+            memcpy(out + output, segments[index], part_length);
+            output += part_length;
         }
-        if (output + length >= VFS_PATH_MAX) {
-            length = VFS_PATH_MAX - 1 - output;
-        }
-        memcpy(out + output, segments[index], length);
-        output += length;
     }
     out[output] = '\0';
 
     return 0;
+}
+
+int vfs_normalize_path(const char *path, char *out)
+{
+    return normalize_path_internal(path, vfs_strlen(path), out, 0, 0);
+}
+
+int vfs_normalize_path_len(const char *path, size_t length, char *out)
+{
+    if (path == 0) {
+        return -1;
+    }
+    return normalize_path_internal(path, length, out, 0, 1);
+}
+
+static int normalize_vfs_path(struct vfs *vfs, const char *path, char *out)
+{
+    return normalize_path_internal(path, vfs_strlen(path), out, vfs, 1);
 }
 
 int vfs_path_split(const char *path, char *parent, char *name)
@@ -166,14 +407,13 @@ int vfs_path_split(const char *path, char *parent, char *name)
     size_t length;
     size_t split;
 
-    if (vfs_normalize_path(path, normalized) != 0) {
+    if (parent == 0 || name == 0 ||
+        vfs_normalize_path(path, normalized) != 0) {
         return -1;
     }
 
     length = vfs_strlen(normalized);
     if (length == 0 || vfs_streq(normalized, "/")) {
-        copy_string(parent, VFS_PATH_MAX, "/");
-        copy_string(name, VFS_NAME_MAX, "/");
         return -1;
     }
 
@@ -182,6 +422,9 @@ int vfs_path_split(const char *path, char *parent, char *name)
         --split;
     }
 
+    if (name_valid(normalized + split) == 0) {
+        return -1;
+    }
     copy_string(name, VFS_NAME_MAX, normalized + split);
 
     if (split == 1) {
@@ -190,7 +433,7 @@ int vfs_path_split(const char *path, char *parent, char *name)
         size_t parent_length = split - 1;
 
         if (parent_length >= VFS_PATH_MAX) {
-            parent_length = VFS_PATH_MAX - 1;
+            return -1;
         }
         memcpy(parent, normalized, parent_length);
         parent[parent_length] = '\0';
@@ -202,8 +445,20 @@ int vfs_path_split(const char *path, char *parent, char *name)
 struct vfs_node *vfs_node_create(const char *name, enum vfs_node_type type,
                                  uint32_t mode)
 {
-    struct vfs_node *node = (struct vfs_node *)kzalloc(sizeof(*node));
+    struct vfs_node *node;
 
+    if (name_valid(name) == 0) {
+        return 0;
+    }
+    if (type != VFS_NODE_DIR && type != VFS_NODE_FILE &&
+        type != VFS_NODE_DEV) {
+        return 0;
+    }
+    if (mode > 07777u) {
+        return 0;
+    }
+
+    node = (struct vfs_node *)kzalloc(sizeof(*node));
     if (node == 0) {
         return 0;
     }
@@ -211,19 +466,95 @@ struct vfs_node *vfs_node_create(const char *name, enum vfs_node_type type,
     copy_string(node->name, VFS_NAME_MAX, name);
     node->type = type;
     node->mode = mode;
+    node->refs = 1;
 
     return node;
+}
+
+void vfs_node_retain(struct vfs_node *node)
+{
+    uint64_t lock_flags;
+
+    if (node == 0) {
+        return;
+    }
+    lock_flags = vfs_lock_state();
+    node->refs++;
+    vfs_unlock_state(lock_flags);
+}
+
+void vfs_node_release(struct vfs_node *node)
+{
+    struct vfs_node *child;
+    uint64_t lock_flags;
+
+    if (node == 0) {
+        return;
+    }
+    lock_flags = vfs_lock_state();
+    if (node->refs == 0) {
+        vfs_unlock_state(lock_flags);
+        return;
+    }
+
+    node->refs--;
+    if (node->refs != 0) {
+        vfs_unlock_state(lock_flags);
+        return;
+    }
+
+    child = node->first_child;
+    node->first_child = 0;
+    while (child != 0) {
+        struct vfs_node *next = child->next_sibling;
+
+        child->parent = 0;
+        child->next_sibling = 0;
+        vfs_node_release(child);
+        child = next;
+    }
+
+    if (node->ops != 0 && node->ops->release != 0) {
+        node->ops->release(node);
+    }
+    if (node->data != 0) {
+        kfree(node->data);
+        node->data = 0;
+        node->capacity = 0;
+    }
+    node->size = 0;
+    kfree(node);
+    vfs_unlock_state(lock_flags);
 }
 
 int vfs_node_add_child(struct vfs_node *parent, struct vfs_node *child)
 {
     struct vfs_node *cursor;
+    uint32_t children = 0;
+    uint64_t lock_flags;
 
     if (parent == 0 || child == 0 || parent->type != VFS_NODE_DIR) {
         return -1;
     }
-    if (vfs_node_find_child(parent, child->name) != 0) {
+    lock_flags = vfs_lock_state();
+    cursor = parent->first_child;
+    while (cursor != 0) {
+        if (vfs_streq(cursor->name, child->name)) {
+            vfs_unlock_state(lock_flags);
+            return -1;
+        }
+        cursor = cursor->next_sibling;
+        ++children;
+    }
+    if (children >= VFS_MAX_DIR_ENTRIES) {
+        vfs_unlock_state(lock_flags);
         return -1;
+    }
+    if (parent->ops != 0 && parent->ops->reserve_node != 0) {
+        if (parent->ops->reserve_node(parent) != 0) {
+            vfs_unlock_state(lock_flags);
+            return -1;
+        }
     }
 
     child->parent = parent;
@@ -231,15 +562,17 @@ int vfs_node_add_child(struct vfs_node *parent, struct vfs_node *child)
 
     if (parent->first_child == 0) {
         parent->first_child = child;
-        return 0;
+    } else {
+        cursor = parent->first_child;
+        while (cursor->next_sibling != 0) {
+            cursor = cursor->next_sibling;
+        }
+        cursor->next_sibling = child;
     }
-
-    cursor = parent->first_child;
-    while (cursor->next_sibling != 0) {
-        cursor = cursor->next_sibling;
+    if (parent->ops != 0 && parent->ops->reserve_node != 0) {
+        child->fs_quota_counted = 1u;
     }
-    cursor->next_sibling = child;
-
+    vfs_unlock_state(lock_flags);
     return 0;
 }
 
@@ -247,18 +580,22 @@ struct vfs_node *vfs_node_find_child(struct vfs_node *parent,
                                      const char *name)
 {
     struct vfs_node *cursor;
+    uint64_t lock_flags;
 
     if (parent == 0 || parent->type != VFS_NODE_DIR) {
         return 0;
     }
 
+    lock_flags = vfs_lock_state();
     cursor = parent->first_child;
     while (cursor != 0) {
         if (vfs_streq(cursor->name, name)) {
+            vfs_unlock_state(lock_flags);
             return cursor;
         }
         cursor = cursor->next_sibling;
     }
+    vfs_unlock_state(lock_flags);
 
     return 0;
 }
@@ -269,11 +606,16 @@ struct vfs_node *vfs_node_lookup(struct vfs_node *root, const char *path)
     char segment[VFS_NAME_MAX];
     struct vfs_node *current = root;
     size_t index = 0;
+    uint64_t lock_flags;
 
-    if (root == 0 || vfs_normalize_path(path, normalized) != 0) {
+    if (root == 0 ||
+        normalize_path_internal(path, vfs_strlen(path), normalized, 0, 1) !=
+            0) {
         return 0;
     }
+    lock_flags = vfs_lock_state();
     if (vfs_streq(normalized, "/")) {
+        vfs_unlock_state(lock_flags);
         return root;
     }
 
@@ -294,6 +636,11 @@ struct vfs_node *vfs_node_lookup(struct vfs_node *root, const char *path)
         }
         length = index - start;
         if (length >= VFS_NAME_MAX) {
+            vfs_unlock_state(lock_flags);
+            return 0;
+        }
+        if (current->type != VFS_NODE_DIR) {
+            vfs_unlock_state(lock_flags);
             return 0;
         }
 
@@ -304,57 +651,118 @@ struct vfs_node *vfs_node_lookup(struct vfs_node *root, const char *path)
             struct vfs_node *directory = current;
 
             current = vfs_node_find_child(directory, segment);
-            if (current == 0 && directory->ops != 0 &&
-                directory->ops->lookup != 0) {
+            if (current == 0 && directory->type == VFS_NODE_DIR &&
+                directory->ops != 0 && directory->ops->lookup != 0) {
                 if (directory->ops->lookup(directory, segment) == 0) {
                     current = vfs_node_find_child(directory, segment);
                 }
             }
         }
         if (current == 0) {
+            vfs_unlock_state(lock_flags);
             return 0;
         }
     }
 
+    vfs_unlock_state(lock_flags);
     return current;
 }
 
-int vfs_node_set_data(struct vfs_node *node, const void *data, uint32_t length)
+int vfs_node_set_data_raw(struct vfs_node *node, const void *data,
+                          uint32_t length)
 {
     uint8_t *buffer;
+    uint64_t lock_flags;
 
-    if (node == 0) {
+    if (node == 0 || length > VFS_MAX_FILE_BYTES) {
         return -1;
     }
     if (length == 0) {
+        lock_flags = vfs_lock_state();
+        if (node->data != 0) {
+            kfree(node->data);
+        }
+        node->data = 0;
+        node->capacity = 0;
         node->size = 0;
+        vfs_unlock_state(lock_flags);
         return 0;
+    }
+    if (data == 0) {
+        return -1;
     }
 
     buffer = (uint8_t *)kmalloc(length);
     if (buffer == 0) {
         return -1;
     }
-
     memcpy(buffer, data, length);
+
+    lock_flags = vfs_lock_state();
+    if (node->data != 0) {
+        kfree(node->data);
+    }
     node->data = buffer;
     node->capacity = length;
     node->size = length;
-
+    vfs_unlock_state(lock_flags);
     return 0;
+}
+
+int vfs_node_set_data(struct vfs_node *node, const void *data, uint32_t length)
+{
+    uint64_t lock_flags;
+    int result;
+
+    if (node == 0 || length > VFS_MAX_FILE_BYTES) {
+        return -1;
+    }
+    lock_flags = vfs_lock_state();
+    if (node->ops != 0 && node->ops->write != 0 &&
+        node->ops->truncate != 0 &&
+        node->ops->write != vfs_node_write_data_raw &&
+        node->ops->truncate != vfs_node_truncate_data_raw) {
+        uint32_t written = 0;
+
+        if (length > 0) {
+            if (data == 0 ||
+                node->ops->write(node, 0, data, length, &written) != 0 ||
+                written != length) {
+                vfs_unlock_state(lock_flags);
+                return -1;
+            }
+        }
+        result = node->ops->truncate(node, length);
+        vfs_unlock_state(lock_flags);
+        return result;
+    }
+    result = vfs_node_set_data_raw(node, data, length);
+    vfs_unlock_state(lock_flags);
+    return result;
 }
 
 int vfs_node_read_data(struct vfs_node *node, uint64_t offset, void *buffer,
                        uint32_t length, uint32_t *out_length)
 {
     uint32_t available;
+    uint64_t lock_flags;
 
-    if (node == 0 || buffer == 0 || out_length == 0) {
+    if (node == 0 || out_length == 0) {
         return -1;
     }
-    if (offset >= node->size) {
-        *out_length = 0;
+    lock_flags = vfs_lock_state();
+    *out_length = 0;
+    if (length == 0) {
+        vfs_unlock_state(lock_flags);
         return 0;
+    }
+    if (buffer == 0 || offset >= node->size) {
+        vfs_unlock_state(lock_flags);
+        return buffer == 0 ? -1 : 0;
+    }
+    if (node->data == 0) {
+        vfs_unlock_state(lock_flags);
+        return -1;
     }
 
     available = (uint32_t)(node->size - offset);
@@ -364,40 +772,57 @@ int vfs_node_read_data(struct vfs_node *node, uint64_t offset, void *buffer,
 
     memcpy(buffer, node->data + offset, length);
     *out_length = length;
+    vfs_unlock_state(lock_flags);
 
     return 0;
 }
 
-int vfs_node_write_data(struct vfs_node *node, uint64_t offset,
-                        const void *buffer, uint32_t length,
-                        uint32_t *out_length)
+int vfs_node_write_data_raw(struct vfs_node *node, uint64_t offset,
+                            const void *buffer, uint32_t length,
+                            uint32_t *out_length)
 {
     uint64_t end;
-    uint32_t needed;
+    uint64_t rounded;
     uint32_t new_capacity;
     uint8_t *grown;
+    uint64_t lock_flags;
 
     if (node == 0 || out_length == 0) {
         return -1;
     }
+    *out_length = 0;
     if (length == 0) {
-        *out_length = 0;
         return 0;
     }
     if (buffer == 0) {
         return -1;
     }
-
-    end = offset + length;
-    if (end > 0x7FFFFFFFULL) {
+    if (offset > VFS_MAX_FILE_BYTES ||
+        (uint64_t)length > VFS_MAX_FILE_BYTES - offset) {
+        return -1;
+    }
+    end = offset + (uint64_t)length;
+    if (end > VFS_MAX_FILE_BYTES) {
         return -1;
     }
 
-    needed = (uint32_t)end;
-    if (needed > node->capacity) {
-        new_capacity = (needed + 255u) & ~255u;
+    lock_flags = vfs_lock_state();
+    if (node->size > VFS_MAX_FILE_BYTES ||
+        node->size > node->capacity) {
+        vfs_unlock_state(lock_flags);
+        return -1;
+    }
+
+    if (end > node->capacity) {
+        rounded = ((uint64_t)end + 255ULL) & ~255ULL;
+        if (rounded > VFS_MAX_FILE_BYTES) {
+            vfs_unlock_state(lock_flags);
+            return -1;
+        }
+        new_capacity = (uint32_t)rounded;
         grown = (uint8_t *)kmalloc(new_capacity);
         if (grown == 0) {
+            vfs_unlock_state(lock_flags);
             return -1;
         }
         memset(grown, 0, new_capacity);
@@ -409,54 +834,132 @@ int vfs_node_write_data(struct vfs_node *node, uint64_t offset,
             }
             memcpy(grown, node->data, (size_t)copy);
         }
+        if (node->data != 0) {
+            kfree(node->data);
+        }
         node->data = grown;
         node->capacity = new_capacity;
     }
 
+    if (offset > node->size) {
+        memset(node->data + node->size, 0, (size_t)(offset - node->size));
+    }
     memcpy(node->data + offset, buffer, length);
     if (end > node->size) {
         node->size = end;
     }
     *out_length = length;
+    vfs_unlock_state(lock_flags);
 
     return 0;
 }
 
-int vfs_node_truncate_data(struct vfs_node *node, uint64_t size)
+int vfs_node_write_data(struct vfs_node *node, uint64_t offset,
+                        const void *buffer, uint32_t length,
+                        uint32_t *out_length)
 {
-    if (node == 0) {
+    uint64_t lock_flags;
+    int result;
+
+    if (node == 0 || out_length == 0) {
         return -1;
     }
-    if (size > 0x7FFFFFFFULL) {
+    lock_flags = vfs_lock_state();
+    if (node->ops != 0 && node->ops->write != 0 &&
+        node->ops->write != vfs_node_write_data_raw) {
+        result = node->ops->write(node, offset, buffer, length, out_length);
+    } else {
+        result = vfs_node_write_data_raw(node, offset, buffer, length,
+                                         out_length);
+    }
+    vfs_unlock_state(lock_flags);
+    return result;
+}
+
+int vfs_node_truncate_data_raw(struct vfs_node *node, uint64_t size)
+{
+    uint64_t lock_flags;
+
+    if (node == 0 || size > VFS_MAX_FILE_BYTES ||
+        node->size > VFS_MAX_FILE_BYTES ||
+        node->size > node->capacity) {
         return -1;
+    }
+    lock_flags = vfs_lock_state();
+
+    if (size == 0) {
+        if (node->data != 0) {
+            kfree(node->data);
+        }
+        node->data = 0;
+        node->capacity = 0;
+        node->size = 0;
+        vfs_unlock_state(lock_flags);
+        return 0;
     }
 
     if (size > node->size && size > node->capacity) {
+        uint64_t rounded = (size + 255ULL) & ~255ULL;
         uint8_t *grown;
-        uint32_t new_capacity = ((uint32_t)size + 255u) & ~255u;
+        uint32_t new_capacity;
 
+        if (rounded > VFS_MAX_FILE_BYTES) {
+            vfs_unlock_state(lock_flags);
+            return -1;
+        }
+        new_capacity = (uint32_t)rounded;
         grown = (uint8_t *)kmalloc(new_capacity);
         if (grown == 0) {
+            vfs_unlock_state(lock_flags);
             return -1;
         }
         memset(grown, 0, new_capacity);
         if (node->data != 0 && node->size > 0) {
             memcpy(grown, node->data, (size_t)node->size);
         }
+        if (node->data != 0) {
+            kfree(node->data);
+        }
         node->data = grown;
         node->capacity = new_capacity;
     }
 
-    if (size > node->size && size <= node->capacity) {
+    if (size > node->size) {
+        if (node->data == 0) {
+            vfs_unlock_state(lock_flags);
+            return -1;
+        }
         memset(node->data + node->size, 0, (size_t)(size - node->size));
     }
 
     node->size = size;
+    vfs_unlock_state(lock_flags);
     return 0;
+}
+
+int vfs_node_truncate_data(struct vfs_node *node, uint64_t size)
+{
+    uint64_t lock_flags;
+    int result;
+
+    if (node == 0) {
+        return -1;
+    }
+    lock_flags = vfs_lock_state();
+    if (node->ops != 0 && node->ops->truncate != 0 &&
+        node->ops->truncate != vfs_node_truncate_data_raw) {
+        result = node->ops->truncate(node, size);
+    } else {
+        result = vfs_node_truncate_data_raw(node, size);
+    }
+    vfs_unlock_state(lock_flags);
+    return result;
 }
 
 void vfs_init(struct vfs *vfs, const char *name)
 {
+    VFS_LOCK_GUARD();
+
     if (vfs == 0) {
         return;
     }
@@ -472,11 +975,97 @@ void vfs_init(struct vfs *vfs, const char *name)
 
 struct vfs_node *vfs_root(struct vfs *vfs)
 {
+    VFS_LOCK_GUARD();
+
     if (vfs == 0) {
         return 0;
     }
 
     return vfs->root;
+}
+
+static int mode_readable(uint32_t mode)
+{
+    return (mode & 0444u) != 0;
+}
+
+static int mode_writable(uint32_t mode)
+{
+    return (mode & 0222u) != 0;
+}
+
+static int normalize_open_flags(uint32_t *flags)
+{
+    uint32_t value;
+
+    if (flags == 0) {
+        return -1;
+    }
+    value = *flags;
+    /* Preserve the historical numeric value 3 as write-only append. */
+    if (value == 3u) {
+        *flags = VFS_O_WRITE_APPEND;
+        return 0;
+    }
+    if ((value & ~(uint32_t)(VFS_O_ACCESS_MASK | VFS_O_APPEND)) != 0) {
+        return -1;
+    }
+    if ((value & VFS_O_ACCESS_MASK) == VFS_O_ACCESS_MASK) {
+        return -1;
+    }
+    *flags = value;
+    return 0;
+}
+
+static int flags_is_append(uint32_t flags)
+{
+    return (flags & VFS_O_APPEND) != 0;
+}
+
+static int flags_can_read(uint32_t flags)
+{
+    uint32_t access = flags & VFS_O_ACCESS_MASK;
+
+    return access == VFS_O_READ || access == VFS_O_RDWR;
+}
+
+static int flags_can_write(uint32_t flags)
+{
+    uint32_t access = flags & VFS_O_ACCESS_MASK;
+
+    return access == VFS_O_WRITE || access == VFS_O_RDWR;
+}
+
+static int access_allowed(const struct vfs_node *node, uint32_t flags)
+{
+    if (node == 0) {
+        return 0;
+    }
+    if (flags_can_read(flags) != 0 && mode_readable(node->mode) == 0) {
+        return 0;
+    }
+    if (flags_can_write(flags) != 0 && mode_writable(node->mode) == 0) {
+        return 0;
+    }
+    return 1;
+}
+
+static void node_attach_fs(struct vfs_node *node, struct vfs_node *root)
+{
+    if (node == 0) {
+        return;
+    }
+    node->fs_data = root != 0 ? root->fs_data : 0;
+    if (node->ops != 0 && node->ops->retain != 0) {
+        node->ops->retain(node);
+    }
+}
+
+static int starts_with_component(const char *path, const char *prefix)
+{
+    size_t length = vfs_strlen(prefix);
+
+    return length > 0 && starts_with(path, prefix) && path[length] == '/';
 }
 
 static const struct vfs_mount *resolve_mount(struct vfs *vfs,
@@ -533,21 +1122,24 @@ int vfs_mount(struct vfs *vfs, const char *path, struct vfs_node *root,
 {
     char normalized[VFS_PATH_MAX];
     struct vfs_mount *slot = 0;
+    uint32_t index;
+    VFS_LOCK_GUARD();
 
-    if (vfs == 0 || root == 0) {
+    if (vfs == 0 || root == 0 || root->type != VFS_NODE_DIR) {
         return -1;
     }
-    if (vfs_normalize_path(path, normalized) != 0) {
+    if (normalize_vfs_path(vfs, path, normalized) != 0) {
+        return -1;
+    }
+    if (vfs_streq(normalized, "/")) {
         return -1;
     }
 
-    if (!vfs_streq(normalized, "/")) {
-        if (vfs_mkdir_p(vfs, normalized, 0755u) != 0) {
-            return -1;
-        }
+    if (vfs_mkdir_p(vfs, normalized, 0755u) != 0) {
+        return -1;
     }
 
-    for (uint32_t index = 0; index < VFS_MAX_MOUNTS; ++index) {
+    for (index = 0; index < VFS_MAX_MOUNTS; ++index) {
         if (vfs->mounts[index].used != 0 &&
             vfs_streq(vfs->mounts[index].path, normalized)) {
             slot = &vfs->mounts[index];
@@ -562,11 +1154,30 @@ int vfs_mount(struct vfs *vfs, const char *path, struct vfs_node *root,
         return -1;
     }
 
+    /* The mount table owns its own reference to the root. */
+    vfs_node_retain(root);
+    for (index = 0; index < VFS_MAX_MOUNTS; ++index) {
+        struct vfs_mount *existing = &vfs->mounts[index];
+
+        if (existing->used == 0) {
+            continue;
+        }
+        if (vfs_streq(existing->path, normalized) ||
+            starts_with_component(existing->path, normalized)) {
+            struct vfs_node *old_root = existing->root;
+
+            memset(existing, 0, sizeof(*existing));
+            if (old_root != 0) {
+                vfs_node_release(old_root);
+            }
+        }
+    }
+
     memset(slot, 0, sizeof(*slot));
     slot->used = 1;
-    slot->writable = writable;
+    slot->writable = writable != 0;
     copy_string(slot->path, VFS_PATH_MAX, normalized);
-    slot->type = type;
+    copy_string(slot->type, sizeof(slot->type), type);
     slot->ops = ops;
     slot->root = root;
     vfs->stats.mounts++;
@@ -580,8 +1191,9 @@ int vfs_mounted(struct vfs *vfs, const char *path)
     struct vfs_node *root;
     const char *relative;
     const struct vfs_ops *ops;
+    VFS_LOCK_GUARD();
 
-    if (vfs == 0 || vfs_normalize_path(path, normalized) != 0) {
+    if (vfs == 0 || normalize_vfs_path(vfs, path, normalized) != 0) {
         return 0;
     }
 
@@ -594,8 +1206,9 @@ struct vfs_node *vfs_lookup(struct vfs *vfs, const char *path)
     struct vfs_node *root;
     const char *relative;
     const struct vfs_ops *ops;
+    VFS_LOCK_GUARD();
 
-    if (vfs == 0 || vfs_normalize_path(path, normalized) != 0) {
+    if (vfs == 0 || normalize_vfs_path(vfs, path, normalized) != 0) {
         return 0;
     }
 
@@ -615,8 +1228,10 @@ int vfs_mkdir(struct vfs *vfs, const char *path, uint32_t mode)
     const char *relative;
     const struct vfs_ops *ops;
     const struct vfs_mount *mount;
+    VFS_LOCK_GUARD();
 
-    if (vfs == 0 || vfs_normalize_path(path, normalized) != 0) {
+    if (vfs == 0 || normalize_vfs_path(vfs, path, normalized) != 0 ||
+        mode > 07777u) {
         return -1;
     }
     if (vfs_streq(normalized, "/")) {
@@ -650,7 +1265,9 @@ int vfs_mkdir(struct vfs *vfs, const char *path, uint32_t mode)
         return -1;
     }
     node->ops = mount != 0 ? mount->ops : root->ops;
+    node_attach_fs(node, root);
     if (vfs_node_add_child(parent, node) != 0) {
+        vfs_node_release(node);
         return -1;
     }
 
@@ -664,8 +1281,10 @@ int vfs_mkdir_p(struct vfs *vfs, const char *path, uint32_t mode)
     char current[VFS_PATH_MAX];
     size_t index = 0;
     size_t output = 0;
+    VFS_LOCK_GUARD();
 
-    if (vfs == 0 || vfs_normalize_path(path, normalized) != 0) {
+    if (vfs == 0 || normalize_vfs_path(vfs, path, normalized) != 0 ||
+        mode > 07777u) {
         return -1;
     }
     if (vfs_streq(normalized, "/")) {
@@ -733,8 +1352,10 @@ int vfs_create(struct vfs *vfs, const char *path, uint32_t mode)
     const char *relative;
     const struct vfs_ops *ops;
     const struct vfs_mount *mount;
+    VFS_LOCK_GUARD();
 
-    if (vfs == 0 || vfs_normalize_path(path, normalized) != 0) {
+    if (vfs == 0 || normalize_vfs_path(vfs, path, normalized) != 0 ||
+        mode > 07777u) {
         return -1;
     }
     if (vfs_streq(normalized, "/")) {
@@ -765,11 +1386,41 @@ int vfs_create(struct vfs *vfs, const char *path, uint32_t mode)
         return -1;
     }
     node->ops = mount != 0 ? mount->ops : root->ops;
+    node_attach_fs(node, root);
     if (vfs_node_add_child(parent, node) != 0) {
+        vfs_node_release(node);
         return -1;
     }
 
     vfs->stats.creates++;
+    return 0;
+}
+
+#define VFS_TX_BACKUP_LIMIT (1024u * 1024u)
+
+static int restore_file_content(struct vfs_node *node, uint64_t old_size,
+                                const uint8_t *backup)
+{
+    uint32_t restored = 0;
+
+    if (node == 0 || node->ops == 0 || node->ops->truncate == 0 ||
+        node->ops->write == 0) {
+        return -1;
+    }
+    if (node->ops->truncate(node, old_size) != 0) {
+        return -1;
+    }
+    if (old_size == 0) {
+        return 0;
+    }
+    if (backup == 0 || old_size > 0xFFFFFFFFULL) {
+        return -1;
+    }
+    if (node->ops->write(node, 0, backup, (uint32_t)old_size,
+                         &restored) != 0 ||
+        restored != (uint32_t)old_size) {
+        return -1;
+    }
     return 0;
 }
 
@@ -782,9 +1433,19 @@ int vfs_write_file(struct vfs *vfs, const char *path, const void *data,
     const char *relative;
     const struct vfs_ops *mount_ops;
     const struct vfs_mount *mount;
+    uint8_t *backup = 0;
+    uint64_t old_size = 0;
     uint32_t written = 0;
+    int created = 0;
+    int has_truncate = 0;
+    int result = -1;
+    VFS_LOCK_GUARD();
 
-    if (vfs == 0 || vfs_normalize_path(path, normalized) != 0) {
+    if (vfs == 0 || normalize_vfs_path(vfs, path, normalized) != 0) {
+        return -1;
+    }
+    if ((uint64_t)length > VFS_MAX_FILE_BYTES ||
+        (length > 0 && data == 0)) {
         return -1;
     }
 
@@ -794,35 +1455,99 @@ int vfs_write_file(struct vfs *vfs, const char *path, const void *data,
             return -1;
         }
         node = vfs_lookup(vfs, normalized);
+        created = 1;
     }
-    if (node == 0 || node->type == VFS_NODE_DIR) {
+    if (node == 0 || node->type == VFS_NODE_DIR ||
+        mode_writable(node->mode) == 0) {
+        if (created != 0) {
+            (void)vfs_unlink(vfs, normalized);
+        }
         return -1;
     }
 
-    if (node->type != VFS_NODE_DEV) {
-        mount = resolve_mount(vfs, normalized, &mount_root, &relative,
-                              &mount_ops);
-        if (mount != 0 && mount->writable == 0) {
-            return -1;
+    mount = resolve_mount(vfs, normalized, &mount_root, &relative, &mount_ops);
+    if (mount != 0 && mount->writable == 0) {
+        if (created != 0) {
+            (void)vfs_unlink(vfs, normalized);
         }
+        return -1;
     }
 
     if (node->ops == 0 || node->ops->write == 0) {
+        if (created != 0) {
+            (void)vfs_unlink(vfs, normalized);
+        }
         return -1;
     }
 
-    if (node->type == VFS_NODE_FILE && node->ops->truncate != 0) {
-        if (node->ops->truncate(node, 0) != 0) {
+    old_size = node->size;
+    has_truncate = node->type == VFS_NODE_FILE &&
+                   node->ops->truncate != 0;
+    if (has_truncate) {
+        if (node->ops->truncate(node, old_size) != 0) {
+            if (created != 0) {
+                (void)vfs_unlink(vfs, normalized);
+            }
+            return -1;
+        }
+        if (old_size > 0 && old_size <= VFS_TX_BACKUP_LIMIT &&
+            node->ops->read != 0) {
+            uint32_t got = 0;
+
+            backup = (uint8_t *)kmalloc((uint32_t)old_size);
+            if (backup == 0) {
+                if (created != 0) {
+                    (void)vfs_unlink(vfs, normalized);
+                }
+                return -1;
+            }
+            if (node->ops->read(node, 0, backup, (uint32_t)old_size,
+                                &got) != 0 ||
+                got != (uint32_t)old_size) {
+                kfree(backup);
+                if (created != 0) {
+                    (void)vfs_unlink(vfs, normalized);
+                }
+                return -1;
+            }
+        }
+    }
+
+    if (length > 0) {
+        if (node->ops->write(node, 0, data, length, &written) != 0 ||
+            written != length) {
+            if (created != 0) {
+                (void)vfs_unlink(vfs, normalized);
+            } else if (has_truncate != 0) {
+                (void)restore_file_content(node, old_size, backup);
+            }
+            if (backup != 0) {
+                kfree(backup);
+            }
             return -1;
         }
     }
 
-    if (node->ops->write(node, 0, data, length, &written) != 0) {
-        return -1;
+    if (has_truncate != 0) {
+        if (node->ops->truncate(node, length) != 0) {
+            if (created != 0) {
+                (void)vfs_unlink(vfs, normalized);
+            } else {
+                (void)restore_file_content(node, old_size, backup);
+            }
+            if (backup != 0) {
+                kfree(backup);
+            }
+            return -1;
+        }
     }
 
+    if (backup != 0) {
+        kfree(backup);
+    }
     vfs->stats.writes++;
-    return written == length ? 0 : -1;
+    result = 0;
+    return result;
 }
 
 int vfs_read_file(struct vfs *vfs, const char *path, void *buffer,
@@ -830,6 +1555,7 @@ int vfs_read_file(struct vfs *vfs, const char *path, void *buffer,
 {
     struct vfs_node *node;
     uint32_t read_length = 0;
+    VFS_LOCK_GUARD();
 
     if (out_length == 0) {
         return -1;
@@ -837,7 +1563,8 @@ int vfs_read_file(struct vfs *vfs, const char *path, void *buffer,
     *out_length = 0;
 
     node = vfs_lookup(vfs, path);
-    if (node == 0 || node->type == VFS_NODE_DIR) {
+    if (node == 0 || node->type == VFS_NODE_DIR ||
+        mode_readable(node->mode) == 0) {
         return -1;
     }
     if (node->ops == 0 || node->ops->read == 0) {
@@ -847,7 +1574,9 @@ int vfs_read_file(struct vfs *vfs, const char *path, void *buffer,
         return -1;
     }
 
-    vfs->stats.reads++;
+    if (vfs != 0) {
+        vfs->stats.reads++;
+    }
     *out_length = read_length;
     return 0;
 }
@@ -858,6 +1587,7 @@ int vfs_list(struct vfs *vfs, const char *path, struct vfs_dirent *entries,
     struct vfs_node *node;
     struct vfs_node *cursor;
     uint32_t count = 0;
+    VFS_LOCK_GUARD();
 
     if (out_count == 0) {
         return -1;
@@ -865,7 +1595,8 @@ int vfs_list(struct vfs *vfs, const char *path, struct vfs_dirent *entries,
     *out_count = 0;
 
     node = vfs_lookup(vfs, path);
-    if (node == 0 || node->type != VFS_NODE_DIR) {
+    if (node == 0 || node->type != VFS_NODE_DIR ||
+        mode_readable(node->mode) == 0) {
         return -1;
     }
     if (node->ops != 0 && node->ops->readdir != 0) {
@@ -902,8 +1633,9 @@ int vfs_unlink(struct vfs *vfs, const char *path)
     const char *relative;
     const struct vfs_ops *ops;
     const struct vfs_mount *mount;
+    VFS_LOCK_GUARD();
 
-    if (vfs == 0 || vfs_normalize_path(path, normalized) != 0) {
+    if (vfs == 0 || normalize_vfs_path(vfs, path, normalized) != 0) {
         return -1;
     }
     if (vfs_streq(normalized, "/")) {
@@ -932,12 +1664,6 @@ int vfs_unlink(struct vfs *vfs, const char *path)
         return -1;
     }
 
-    if (target->ops != 0 && target->ops->remove != 0) {
-        if (target->ops->remove(target) != 0) {
-            return -1;
-        }
-    }
-
     cursor = parent->first_child;
     while (cursor != 0 && cursor != target) {
         previous = cursor;
@@ -945,6 +1671,12 @@ int vfs_unlink(struct vfs *vfs, const char *path)
     }
     if (cursor == 0) {
         return -1;
+    }
+
+    if (target->ops != 0 && target->ops->remove != 0) {
+        if (target->ops->remove(target) != 0) {
+            return -1;
+        }
     }
 
     if (previous == 0) {
@@ -956,12 +1688,14 @@ int vfs_unlink(struct vfs *vfs, const char *path)
     target->next_sibling = 0;
 
     vfs->stats.unlinks++;
+    vfs_node_release(target);
     return 0;
 }
 
 int vfs_stat(struct vfs *vfs, const char *path, struct vfs_stat *out)
 {
     struct vfs_node *node;
+    VFS_LOCK_GUARD();
 
     if (out == 0) {
         return -1;
@@ -987,21 +1721,23 @@ int vfs_open(struct vfs *vfs, const char *path, uint32_t flags, int *out_fd)
     const char *relative;
     const struct vfs_ops *mount_ops;
     const struct vfs_mount *mount;
+    uint32_t normalized_flags = flags;
     int slot = -1;
+    VFS_LOCK_GUARD();
 
     if (vfs == 0 || out_fd == 0) {
         return -1;
     }
-    if (flags > VFS_O_APPEND) {
+    if (normalize_open_flags(&normalized_flags) != 0) {
         return -1;
     }
-    if (vfs_normalize_path(path, normalized) != 0) {
+    if (normalize_vfs_path(vfs, path, normalized) != 0) {
         return -1;
     }
 
     node = vfs_lookup(vfs, normalized);
     if (node == 0) {
-        if (flags == VFS_O_READ) {
+        if (flags_can_write(normalized_flags) == 0) {
             return -1;
         }
         if (vfs_create(vfs, normalized, 0644u) != 0) {
@@ -1009,11 +1745,12 @@ int vfs_open(struct vfs *vfs, const char *path, uint32_t flags, int *out_fd)
         }
         node = vfs_lookup(vfs, normalized);
     }
-    if (node == 0 || node->type == VFS_NODE_DIR) {
+    if (node == 0 || node->type == VFS_NODE_DIR ||
+        access_allowed(node, normalized_flags) == 0) {
         return -1;
     }
 
-    if (flags != VFS_O_READ && node->type != VFS_NODE_DEV) {
+    if (flags_can_write(normalized_flags) != 0) {
         mount = resolve_mount(vfs, normalized, &mount_root, &relative,
                               &mount_ops);
         if (mount != 0 && mount->writable == 0) {
@@ -1034,8 +1771,11 @@ int vfs_open(struct vfs *vfs, const char *path, uint32_t flags, int *out_fd)
     memset(&vfs->fds[slot], 0, sizeof(vfs->fds[slot]));
     vfs->fds[slot].used = 1;
     copy_string(vfs->fds[slot].path, VFS_PATH_MAX, normalized);
-    vfs->fds[slot].flags = flags;
-    vfs->fds[slot].offset = flags == VFS_O_APPEND ? node->size : 0;
+    vfs->fds[slot].flags = normalized_flags;
+    vfs->fds[slot].offset =
+        flags_is_append(normalized_flags) ? node->size : 0;
+    vfs->fds[slot].node = node;
+    vfs_node_retain(node);
     vfs->stats.opens++;
     *out_fd = slot;
 
@@ -1044,6 +1784,9 @@ int vfs_open(struct vfs *vfs, const char *path, uint32_t flags, int *out_fd)
 
 int vfs_close(struct vfs *vfs, int fd)
 {
+    struct vfs_node *node;
+    VFS_LOCK_GUARD();
+
     if (vfs == 0 || fd < 0 || fd >= VFS_MAX_FDS) {
         return -1;
     }
@@ -1051,7 +1794,11 @@ int vfs_close(struct vfs *vfs, int fd)
         return -1;
     }
 
-    vfs->fds[fd].used = 0;
+    node = vfs->fds[fd].node;
+    memset(&vfs->fds[fd], 0, sizeof(vfs->fds[fd]));
+    if (node != 0) {
+        vfs_node_release(node);
+    }
     vfs->stats.closes++;
     return 0;
 }
@@ -1061,17 +1808,20 @@ int vfs_read_fd(struct vfs *vfs, int fd, void *buffer, uint32_t length,
 {
     struct vfs_node *node;
     uint32_t read_length = 0;
+    VFS_LOCK_GUARD();
 
     if (vfs == 0 || out_length == 0 || fd < 0 || fd >= VFS_MAX_FDS) {
         return -1;
     }
     *out_length = 0;
-    if (vfs->fds[fd].used == 0 || vfs->fds[fd].flags == VFS_O_WRITE) {
+    if (vfs->fds[fd].used == 0 || vfs->fds[fd].node == 0 ||
+        flags_can_read(vfs->fds[fd].flags) == 0) {
         return -1;
     }
 
-    node = vfs_lookup(vfs, vfs->fds[fd].path);
-    if (node == 0 || node->ops == 0 || node->ops->read == 0) {
+    node = vfs->fds[fd].node;
+    if (node->type == VFS_NODE_DIR || mode_readable(node->mode) == 0 ||
+        node->ops == 0 || node->ops->read == 0) {
         return -1;
     }
     if (node->ops->read(node, vfs->fds[fd].offset, buffer, length,
@@ -1090,55 +1840,61 @@ int vfs_write_fd(struct vfs *vfs, int fd, const void *buffer, uint32_t length,
                  uint32_t *out_length)
 {
     struct vfs_node *node;
-    struct vfs_node *mount_root;
-    const char *relative;
-    const struct vfs_ops *mount_ops;
-    const struct vfs_mount *mount;
+    uint64_t write_offset;
+    uint64_t end;
     uint32_t written = 0;
+    VFS_LOCK_GUARD();
 
     if (vfs == 0 || out_length == 0 || fd < 0 || fd >= VFS_MAX_FDS) {
         return -1;
     }
     *out_length = 0;
-    if (vfs->fds[fd].used == 0 || vfs->fds[fd].flags == VFS_O_READ) {
+    if (vfs->fds[fd].used == 0 || vfs->fds[fd].node == 0 ||
+        flags_can_write(vfs->fds[fd].flags) == 0) {
         return -1;
     }
 
-    node = vfs_lookup(vfs, vfs->fds[fd].path);
-    if (node == 0 || node->ops == 0 || node->ops->write == 0) {
+    node = vfs->fds[fd].node;
+    if (node->type == VFS_NODE_DIR || mode_writable(node->mode) == 0 ||
+        node->ops == 0 || node->ops->write == 0) {
+        return -1;
+    }
+    if (length > 0 && buffer == 0) {
         return -1;
     }
 
-    if (node->type != VFS_NODE_DEV) {
-        mount = resolve_mount(vfs, vfs->fds[fd].path, &mount_root, &relative,
-                              &mount_ops);
-        if (mount != 0 && mount->writable == 0) {
-            return -1;
-        }
+    write_offset = flags_is_append(vfs->fds[fd].flags)
+                       ? node->size
+                       : vfs->fds[fd].offset;
+    if (write_offset > VFS_MAX_FILE_BYTES ||
+        (uint64_t)length > VFS_MAX_FILE_BYTES - write_offset) {
+        return -1;
     }
+    end = write_offset + (uint64_t)length;
 
-    if (vfs->fds[fd].flags == VFS_O_APPEND) {
-        vfs->fds[fd].offset = node->size;
-    }
-
-    if (node->ops->write(node, vfs->fds[fd].offset, buffer, length,
-                         &written) != 0) {
+    if (node->ops->write(node, write_offset, buffer, length, &written) != 0) {
         return -1;
     }
 
-    vfs->fds[fd].offset += written;
+    vfs->fds[fd].offset = written == 0 && length == 0
+                              ? write_offset
+                              : write_offset + written;
     vfs->stats.writes++;
     *out_length = written;
 
+    (void)end;
     return 0;
 }
 
 int vfs_seek(struct vfs *vfs, int fd, uint64_t offset)
 {
+    VFS_LOCK_GUARD();
+
     if (vfs == 0 || fd < 0 || fd >= VFS_MAX_FDS) {
         return -1;
     }
-    if (vfs->fds[fd].used == 0) {
+    if (vfs->fds[fd].used == 0 || vfs->fds[fd].node == 0 ||
+        offset > VFS_MAX_FILE_BYTES) {
         return -1;
     }
 

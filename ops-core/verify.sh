@@ -52,6 +52,11 @@ case "$cmd" in
   ext2-readonly)
     make test-ext2-readonly-headless
     ;;
+  tmpfs-vfs)
+    rb test sim/tests/sim-vfs_test.rb
+    rb test sim/tests/sim-tmpfs-vfs_test.rb
+    make test-vfs-headless
+    ;;
   sim-*)
     name="${cmd#sim-}"
     test_file="sim/tests/sim-${name}_test.rb"

@@ -5,1168 +5,2989 @@ module SimVfs
     constant O_WRITE to 1
     constant O_RDWR to 2
     constant O_APPEND to 3
+    constant TMPFS_DEFAULT_MAX_BYTES to 1048576
+    constant TMPFS_DEFAULT_MAX_INODES to 256
+    constant TMPFS_MAX_BYTES_LIMIT to 1073741824
+    constant TMPFS_MAX_INODES_LIMIT to 65536
+    constant MAX_PATH to 256
+    constant MAX_NAME to 64
+    constant MAX_DEPTH to 32
+    constant MAX_BYTES to 9007199254740991
+    constant MAX_FILE_BYTES to 1073741824
+    constant MAX_MATERIALIZE_BYTES to 1048576
+    constant MAX_COPY_DEPTH to 24
 
-    to list_set(v1_items, v1_index, v1_value)
-        set v1_out to []
-        set v1_i to 0
-        for each v1_item in v1_items
-            if v1_i is v1_index then
-                set v1_out to push(v1_out, v1_value)
+    set VFS_FS_SERIAL to 0
+
+    to list_set(v001_items, v001_index, v001_value)
+        set v001_out to []
+        set v001_i to 0
+        for each v001_item in v001_items
+            if v001_i is v001_index then
+                set v001_out to push(v001_out, v001_value)
             else
-                set v1_out to push(v1_out, v1_item)
+                set v001_out to push(v001_out, v001_item)
             end
-            set v1_i to v1_i + 1
+            set v001_i to v001_i + 1
         end
-        give back v1_out
+        give back v001_out
     end
 
-    to clamp_nonneg(v2_n)
-        if v2_n < 0 then
-            give back 0
-        end
-        give back v2_n
-    end
-
-    to str_len(v3_s)
-        give back length(v3_s)
-    end
-
-    to str_slice(v4_s, v4_start, v4_count)
-        set v4_total to length(v4_s)
-        if v4_start < 0 then
-            set v4_start to 0
-        end
-        if v4_start >= v4_total then
-            give back ""
-        end
-        set v4_avail to v4_total - v4_start
-        set v4_take to v4_count
-        if v4_take < 0 then
-            set v4_take to v4_avail
-        end
-        if v4_take > v4_avail then
-            set v4_take to v4_avail
-        end
-        if v4_take <= 0 then
-            give back ""
-        end
-        give back text.slice(v4_s, v4_start, v4_take)
-    end
-
-    to starts_with(v5_s, v5_prefix)
-        set v5_slen to str_len(v5_s)
-        set v5_plen to str_len(v5_prefix)
-        if v5_plen > v5_slen then
+    to is_whole_number(v002_value)
+        if is_number(v002_value) is no then
             give back no
         end
-        if str_slice(v5_s, 0, v5_plen) is v5_prefix then
+        if v002_value is not v002_value then
+            give back no
+        end
+        if v002_value - v002_value is not 0 then
+            give back no
+        end
+        if v002_value < 0 - MAX_BYTES or v002_value > MAX_BYTES then
+            give back no
+        end
+        if floor(v002_value) is not v002_value then
+            give back no
+        end
+        give back yes
+    end
+
+    to valid_integer(v003_value, v003_lo, v003_hi)
+        if is_whole_number(v003_value) is no then
+            give back no
+        end
+        if v003_value < v003_lo or v003_value > v003_hi then
+            give back no
+        end
+        give back yes
+    end
+
+    to clamp_nonneg(v004_n)
+        if is_whole_number(v004_n) is no then
+            give back 0
+        end
+        if v004_n < 0 then
+            give back 0
+        end
+        give back v004_n
+    end
+
+    to byte_len(v005_s)
+        if is_text(v005_s) is no then
+            give back 0 - 1
+        end
+        give back length(bytes_from_text(v005_s))
+    end
+
+    to str_len(v006_s)
+        set v006_n to byte_len(v006_s)
+        if v006_n < 0 then
+            give back 0
+        end
+        give back v006_n
+    end
+
+    to str_slice(v007_s, v007_start, v007_count)
+        if is_text(v007_s) is no then
+            give back ""
+        end
+        set v007_bytes to bytes_from_text(v007_s)
+        set v007_total to length(v007_bytes)
+        if v007_start < 0 then
+            set v007_start to 0
+        end
+        if v007_start >= v007_total then
+            give back ""
+        end
+        set v007_avail to v007_total - v007_start
+        set v007_take_n to v007_count
+        if is_whole_number(v007_take_n) is no then
+            set v007_take_n to v007_avail
+        end
+        if v007_take_n < 0 then
+            set v007_take_n to v007_avail
+        end
+        if v007_take_n > v007_avail then
+            set v007_take_n to v007_avail
+        end
+        if v007_take_n <= 0 then
+            give back ""
+        end
+        set v007_out to []
+        set v007_i to 0
+        while v007_i < v007_take_n
+            set v007_out to push(v007_out, v007_bytes[v007_start + v007_i])
+            set v007_i to v007_i + 1
+        end
+        give back bytes_text(v007_out)
+    end
+
+    to byte_slice(v008_bytes, v008_start, v008_count)
+        set v008_out to []
+        if is_list(v008_bytes) is no then
+            give back v008_out
+        end
+        set v008_total to length(v008_bytes)
+        if v008_start < 0 then
+            set v008_start to 0
+        end
+        if v008_start >= v008_total or v008_count <= 0 then
+            give back v008_out
+        end
+        set v008_take_n to v008_count
+        if v008_start + v008_take_n > v008_total then
+            set v008_take_n to v008_total - v008_start
+        end
+        set v008_i to 0
+        while v008_i < v008_take_n
+            set v008_out to push(v008_out, v008_bytes[v008_start + v008_i])
+            set v008_i to v008_i + 1
+        end
+        give back v008_out
+    end
+
+    to zero_bytes(v009_count)
+        set v009_out to []
+        set v009_i to 0
+        while v009_i < v009_count
+            set v009_out to push(v009_out, 0)
+            set v009_i to v009_i + 1
+        end
+        give back v009_out
+    end
+
+    to bytes_splice(v010_base, v010_start, v010_mid)
+        set v010_total to length(v010_base)
+        set v010_out to []
+        if v010_start > v010_total then
+            set v010_out to chain(v010_out, v010_base)
+            set v010_out to chain(v010_out, zero_bytes(v010_start - v010_total))
+        else
+            set v010_out to chain(v010_out, take(v010_base, v010_start))
+        end
+        set v010_out to chain(v010_out, v010_mid)
+        set v010_suffix_start to v010_start + length(v010_mid)
+        if v010_suffix_start < v010_total then
+            set v010_out to chain(v010_out, skip(v010_base, v010_suffix_start))
+        end
+        give back v010_out
+    end
+
+    to starts_with(v011_s, v011_prefix)
+        if is_text(v011_s) is no or is_text(v011_prefix) is no then
+            give back no
+        end
+        set v011_slen to str_len(v011_s)
+        set v011_plen to str_len(v011_prefix)
+        if v011_plen > v011_slen then
+            give back no
+        end
+        if str_slice(v011_s, 0, v011_plen) is v011_prefix then
             give back yes
         end
         give back no
     end
 
-    to path_is_abs(v6_path)
-        give back starts_with(v6_path, "/")
+    to path_is_abs(v012_path)
+        if is_text(v012_path) is no then
+            give back no
+        end
+        give back starts_with(v012_path, "/")
     end
 
-    to normalize_path(v7_path)
-        set v7_raw to v7_path
-        if str_len(v7_raw) is 0 then
-            give back "/"
+    to path_bytes_has_control(v013_bytes)
+        set v013_i to 0
+        while v013_i < length(v013_bytes)
+            set v013_b to v013_bytes[v013_i]
+            if is_whole_number(v013_b) is no then
+                give back yes
+            end
+            if v013_b < 32 or v013_b is 127 then
+                give back yes
+            end
+            set v013_i to v013_i + 1
         end
-        if path_is_abs(v7_raw) is no then
-            set v7_raw to "/" + v7_raw
+        give back no
+    end
+
+    to path_prepare(v014_raw)
+        if is_text(v014_raw) is no then
+            give back {ok: no, path: "", reason: "bad_path"}
         end
-        set v7_parts to split(v7_raw, "/")
-        set v7_stack to []
-        for each v7_part in v7_parts
-            if v7_part is not "" then
-                if v7_part is not "." then
-                    if v7_part is ".." then
-                        if length(v7_stack) > 0 then
-                            set v7_new to []
-                            set v7_i to 0
-                            set v7_last to length(v7_stack) - 1
-                            while v7_i < v7_last
-                                set v7_new to push(v7_new, v7_stack[v7_i])
-                                set v7_i to v7_i + 1
-                            end
-                            set v7_stack to v7_new
+        set v014_raw_bytes to bytes_from_text(v014_raw)
+        set v014_raw_len to length(v014_raw_bytes)
+        if v014_raw_len <= 0 then
+            give back {ok: no, path: "", reason: "bad_path"}
+        end
+        if v014_raw_len > MAX_PATH then
+            give back {ok: no, path: "", reason: "path_too_long"}
+        end
+        if path_bytes_has_control(v014_raw_bytes) is yes then
+            give back {ok: no, path: "", reason: "bad_path"}
+        end
+        set v014_work to v014_raw
+        if path_is_abs(v014_work) is no then
+            set v014_work to "/" + v014_work
+        end
+        set v014_parts to split(v014_work, "/")
+        set v014_stack to []
+        set v014_depth_exceeded to no
+        for each v014_part in v014_parts
+            if v014_part is not "" then
+                if v014_part is not "." then
+                    if v014_part is ".." then
+                        if length(v014_stack) > 0 then
+                            set v014_stack to take(v014_stack, length(v014_stack) - 1)
                         end
                     else
-                        set v7_stack to push(v7_stack, v7_part)
+                        if byte_len(v014_part) > MAX_NAME then
+                            give back {ok: no, path: "", reason: "path_too_long"}
+                        end
+                        if length(v014_stack) >= MAX_DEPTH then
+                            set v014_depth_exceeded to yes
+                        else
+                            set v014_stack to push(v014_stack, v014_part)
+                        end
                     end
                 end
             end
         end
-        if length(v7_stack) is 0 then
-            give back "/"
+        if v014_depth_exceeded is yes then
+            give back {ok: no, path: "", reason: "path_too_long"}
         end
-        set v7_out to ""
-        for each v7_seg in v7_stack
-            set v7_out to v7_out + "/" + v7_seg
+        set v014_out to "/"
+        if length(v014_stack) > 0 then
+            set v014_out to "/" + join(v014_stack, "/")
         end
-        give back v7_out
+        if byte_len(v014_out) > MAX_PATH then
+            give back {ok: no, path: "", reason: "path_too_long"}
+        end
+        give back {ok: yes, path: v014_out, reason: "ok"}
     end
 
-    to path_join(v8_base, v8_name)
-        if v8_base is "/" then
-            give back normalize_path("/" + v8_name)
+    to normalize_path(v015_path)
+        if is_text(v015_path) is no then
+            give back ""
         end
-        give back normalize_path(v8_base + "/" + v8_name)
-    end
-
-    to path_parent(v9_path)
-        set v9_norm to normalize_path(v9_path)
-        if v9_norm is "/" then
+        if length(bytes_from_text(v015_path)) is 0 then
             give back "/"
         end
-        set v9_parts to split(v9_norm, "/")
-        set v9_stack to []
-        for each v9_part in v9_parts
-            if v9_part is not "" then
-                set v9_stack to push(v9_stack, v9_part)
+        set v015_prep to path_prepare(v015_path)
+        if v015_prep.ok is no then
+            give back ""
+        end
+        give back v015_prep.path
+    end
+
+    to path_join(v016_base, v016_name)
+        if is_text(v016_base) is no or is_text(v016_name) is no then
+            give back ""
+        end
+        if v016_base is "/" then
+            set v016_prep_a to path_prepare("/" + v016_name)
+            if v016_prep_a.ok is no then
+                give back ""
+            end
+            give back v016_prep_a.path
+        end
+        set v016_prep_b to path_prepare(v016_base + "/" + v016_name)
+        if v016_prep_b.ok is no then
+            give back ""
+        end
+        give back v016_prep_b.path
+    end
+
+    to path_parent(v017_path)
+        set v017_prep to path_prepare(v017_path)
+        if v017_prep.ok is no then
+            if is_text(v017_path) is yes and length(bytes_from_text(v017_path)) is 0 then
+                give back "/"
+            end
+            give back ""
+        end
+        set v017_norm to v017_prep.path
+        if v017_norm is "/" then
+            give back "/"
+        end
+        set v017_stack to []
+        set v017_parts to split(v017_norm, "/")
+        for each v017_part in v017_parts
+            if v017_part is not "" then
+                set v017_stack to push(v017_stack, v017_part)
             end
         end
-        if length(v9_stack) <= 1 then
+        if length(v017_stack) <= 1 then
             give back "/"
         end
-        set v9_out to ""
-        set v9_i to 0
-        set v9_last to length(v9_stack) - 1
-        while v9_i < v9_last
-            set v9_out to v9_out + "/" + v9_stack[v9_i]
-            set v9_i to v9_i + 1
-        end
-        if v9_out is "" then
-            give back "/"
-        end
-        give back v9_out
+        set v017_out to "/" + join(take(v017_stack, length(v017_stack) - 1), "/")
+        give back v017_out
     end
 
-    to path_basename(v10_path)
-        set v10_norm to normalize_path(v10_path)
-        if v10_norm is "/" then
+    to path_basename(v018_path)
+        set v018_prep to path_prepare(v018_path)
+        if v018_prep.ok is no then
+            if is_text(v018_path) is yes and length(bytes_from_text(v018_path)) is 0 then
+                give back "/"
+            end
+            give back ""
+        end
+        set v018_norm to v018_prep.path
+        if v018_norm is "/" then
             give back "/"
         end
-        set v10_parts to split(v10_norm, "/")
-        set v10_last to ""
-        for each v10_part in v10_parts
-            if v10_part is not "" then
-                set v10_last to v10_part
+        set v018_parts to split(v018_norm, "/")
+        set v018_last to ""
+        for each v018_part in v018_parts
+            if v018_part is not "" then
+                set v018_last to v018_part
             end
         end
-        give back v10_last
+        give back v018_last
     end
 
-    to path_parts(v11_path)
-        set v11_norm to normalize_path(v11_path)
-        set v11_out to []
-        set v11_parts to split(v11_norm, "/")
-        for each v11_part in v11_parts
-            if v11_part is not "" then
-                set v11_out to push(v11_out, v11_part)
+    to path_parts(v019_path)
+        set v019_prep to path_prepare(v019_path)
+        if v019_prep.ok is no then
+            if is_text(v019_path) is yes and length(bytes_from_text(v019_path)) is 0 then
+                give back []
+            end
+            give back []
+        end
+        set v019_out to []
+        set v019_parts to split(v019_prep.path, "/")
+        for each v019_part in v019_parts
+            if v019_part is not "" then
+                set v019_out to push(v019_out, v019_part)
             end
         end
-        give back v11_out
+        give back v019_out
     end
 
-    to new_inode(v12_id, v12_kind, v12_name, v12_mode)
+    to new_inode(v020_id, v020_kind, v020_name, v020_mode)
         give back {
-            id: v12_id,
-            kind: v12_kind,
-            name: v12_name,
-            mode: v12_mode,
+            id: v020_id,
+            kind: v020_kind,
+            name: v020_name,
+            mode: v020_mode,
             size: 0,
             data: "",
+            blocks: [],
             children: [],
-            target: ""
+            target: "",
+            dev_expose: no
         }
     end
 
-    to inode_is_dir(v13_inode)
-        if v13_inode.kind is "dir" then
+    to flag_ok(v121_value)
+        if v121_value is yes or v121_value is no then
             give back yes
         end
         give back no
     end
 
-    to inode_is_file(v14_inode)
-        if v14_inode.kind is "file" then
-            give back yes
-        end
-        give back no
-    end
-
-    to inode_is_dev(v15_inode)
-        if v15_inode.kind is "dev" then
-            give back yes
-        end
-        give back no
-    end
-
-    to dir_child_index(v16_inode, v16_name)
-        set v16_i to 0
-        for each v16_child in v16_inode.children
-            if v16_child.name is v16_name then
-                give back v16_i
+    to list_insert(v122_items, v122_index, v122_value)
+        set v122_out to []
+        set v122_i to 0
+        set v122_placed to no
+        while v122_i < length(v122_items)
+            if v122_i is v122_index and v122_placed is no then
+                set v122_out to push(v122_out, v122_value)
+                set v122_placed to yes
             end
-            set v16_i to v16_i + 1
+            set v122_out to push(v122_out, v122_items[v122_i])
+            set v122_i to v122_i + 1
+        end
+        if v122_placed is no then
+            set v122_out to push(v122_out, v122_value)
+        end
+        give back v122_out
+    end
+
+    to extent_clone(v123_extent)
+        if is_record(v123_extent) is no then
+            give back v123_extent
+        end
+        set v123_data to ""
+        if is_text(v123_extent.data) is yes then
+            set v123_data to v123_extent.data
+        end
+        set v123_start to 0
+        if is_whole_number(v123_extent.start) is yes then
+            set v123_start to v123_extent.start
+        end
+        give back {start: v123_start, data: v123_data}
+    end
+
+    to blocks_clone(v124_blocks)
+        set v124_out to []
+        if is_list(v124_blocks) is no then
+            give back v124_out
+        end
+        for each v124_blk in v124_blocks
+            if is_record(v124_blk) is yes then
+                set v124_out to push(v124_out, extent_clone(v124_blk))
+            end
+        end
+        give back v124_out
+    end
+
+    to inode_clone(v021_inode)
+        if is_record(v021_inode) is no then
+            give back v021_inode
+        end
+        set v021_kids to []
+        if is_list(v021_inode.children) is yes then
+            for each v021_child in v021_inode.children
+                set v021_kids to push(v021_kids, inode_clone(v021_child))
+            end
+        end
+        set v021_data to ""
+        if is_text(v021_inode.data) is yes then
+            set v021_data to v021_inode.data
+        end
+        set v021_target to ""
+        if is_text(v021_inode.target) is yes then
+            set v021_target to v021_inode.target
+        end
+        set v021_expose to no
+        if v021_inode.dev_expose is yes then
+            set v021_expose to yes
+        end
+        give back {
+            id: v021_inode.id,
+            kind: v021_inode.kind,
+            name: v021_inode.name,
+            mode: v021_inode.mode,
+            size: v021_inode.size,
+            data: v021_data,
+            blocks: blocks_clone(v021_inode.blocks),
+            children: v021_kids,
+            target: v021_target,
+            dev_expose: v021_expose
+        }
+    end
+
+    to inode_is_dir(v022_inode)
+        if v022_inode.kind is "dir" then
+            give back yes
+        end
+        give back no
+    end
+
+    to inode_is_file(v023_inode)
+        if v023_inode.kind is "file" then
+            give back yes
+        end
+        give back no
+    end
+
+    to inode_is_dev(v024_inode)
+        if v024_inode.kind is "dev" then
+            give back yes
+        end
+        give back no
+    end
+
+    to mode_bit_on(v025_mode, v025_bit)
+        set v025_perm to v025_mode mod 512
+        if v025_perm < v025_bit then
+            give back no
+        end
+        if floor(v025_perm / v025_bit) mod 2 is 1 then
+            give back yes
+        end
+        give back no
+    end
+
+    to mode_readable(v026_mode)
+        if is_whole_number(v026_mode) is no then
+            give back no
+        end
+        if mode_bit_on(v026_mode, 256) is yes or mode_bit_on(v026_mode, 32) is yes or mode_bit_on(v026_mode, 4) is yes then
+            give back yes
+        end
+        give back no
+    end
+
+    to mode_writable(v027_mode)
+        if is_whole_number(v027_mode) is no then
+            give back no
+        end
+        if mode_bit_on(v027_mode, 128) is yes or mode_bit_on(v027_mode, 16) is yes or mode_bit_on(v027_mode, 2) is yes then
+            give back yes
+        end
+        give back no
+    end
+
+    to dir_child_index(v028_inode, v028_name)
+        set v028_i to 0
+        for each v028_child in v028_inode.children
+            if v028_child.name is v028_name then
+                give back v028_i
+            end
+            set v028_i to v028_i + 1
         end
         give back -1
     end
 
-    to dir_has_child(v17_inode, v17_name)
-        if dir_child_index(v17_inode, v17_name) >= 0 then
+    to dir_has_child(v029_inode, v029_name)
+        if dir_child_index(v029_inode, v029_name) >= 0 then
             give back yes
         end
         give back no
     end
 
-    to dir_add_child(v18_inode, v18_child)
-        if dir_has_child(v18_inode, v18_child.name) then
-            give back {ok: no, inode: v18_inode, reason: "exists"}
+    to dir_add_child(v030_inode, v030_child)
+        if dir_has_child(v030_inode, v030_child.name) then
+            give back {ok: no, inode: v030_inode, reason: "exists"}
         end
-        set v18_inode.children to push(v18_inode.children, v18_child)
-        give back {ok: yes, inode: v18_inode, reason: "ok"}
+        set v030_new_inode_dir to inode_clone(v030_inode)
+        set v030_new_inode_dir.children to push(v030_new_inode_dir.children, v030_child)
+        give back {ok: yes, inode: v030_new_inode_dir, reason: "ok"}
     end
 
-    to dir_replace_child(v19_inode, v19_name, v19_child)
-        set v19_idx to dir_child_index(v19_inode, v19_name)
-        if v19_idx < 0 then
-            give back {ok: no, inode: v19_inode, reason: "not_found"}
+    to dir_replace_child(v031_inode, v031_name, v031_child)
+        set v031_idx to dir_child_index(v031_inode, v031_name)
+        if v031_idx < 0 then
+            give back {ok: no, inode: v031_inode, reason: "not_found"}
         end
-        set v19_inode.children to list_set(v19_inode.children, v19_idx, v19_child)
-        give back {ok: yes, inode: v19_inode, reason: "ok"}
+        set v031_new_inode_dir to inode_clone(v031_inode)
+        set v031_new_inode_dir.children to list_set(v031_new_inode_dir.children, v031_idx, v031_child)
+        give back {ok: yes, inode: v031_new_inode_dir, reason: "ok"}
     end
 
-    to dir_remove_child(v20_inode, v20_name)
-        set v20_idx to dir_child_index(v20_inode, v20_name)
-        if v20_idx < 0 then
-            give back {ok: no, inode: v20_inode, reason: "not_found"}
+    to dir_remove_child(v032_inode, v032_name)
+        set v032_idx to dir_child_index(v032_inode, v032_name)
+        if v032_idx < 0 then
+            give back {ok: no, inode: v032_inode, reason: "not_found"}
         end
-        set v20_out to []
-        set v20_i to 0
-        for each v20_child in v20_inode.children
-            if v20_i is not v20_idx then
-                set v20_out to push(v20_out, v20_child)
+        set v032_out to []
+        set v032_i to 0
+        for each v032_child in v032_inode.children
+            if v032_i is not v032_idx then
+                set v032_out to push(v032_out, v032_child)
             end
-            set v20_i to v20_i + 1
+            set v032_i to v032_i + 1
         end
-        set v20_inode.children to v20_out
-        give back {ok: yes, inode: v20_inode, reason: "ok"}
+        set v032_new_inode_dir to inode_clone(v032_inode)
+        set v032_new_inode_dir.children to v032_out
+        give back {ok: yes, inode: v032_new_inode_dir, reason: "ok"}
     end
 
-    to new_fs(v21_name)
-        set v21_root to new_inode(1, "dir", "/", 493)
+    to new_fs(v033_name)
+        set VFS_FS_SERIAL to VFS_FS_SERIAL + 1
+        set v033_root to new_inode(1, "dir", "/", 493)
         give back {
             kind: "vfs",
-            name: v21_name,
+            name: v033_name,
             next_inode: 2,
-            root: v21_root,
+            root: v033_root,
             mounts: [],
             fds: [],
             next_fd: 0,
             stat_opens: 0,
             stat_reads: 0,
             stat_writes: 0,
-            stat_closes: 0
+            stat_closes: 0,
+            max_bytes: 0,
+            bytes_used: 0,
+            bytes_peak: 0,
+            max_inodes: 0,
+            inodes_used: 0,
+            fs_id: VFS_FS_SERIAL
         }
     end
 
-    to fs_root(v22_fs)
-        give back v22_fs.root
-    end
-
-    to fs_bump_inode(v23_fs)
-        set v23_id to v23_fs.next_inode
-        set v23_fs.next_inode to v23_fs.next_inode + 1
-        give back {fs: v23_fs, id: v23_id}
-    end
-
-    to walk_to(v24_root, v24_path)
-        set v24_norm to normalize_path(v24_path)
-        if v24_norm is "/" then
-            give back {ok: yes, inode: v24_root, parent: nothing, name: "/", reason: "ok"}
+    to fd_entry_clone(v125_entry)
+        if v125_entry is nothing then
+            give back nothing
         end
-        set v24_parts to path_parts(v24_norm)
-        set v24_cur to v24_root
-        set v24_parent to nothing
-        set v24_i to 0
-        set v24_last to length(v24_parts) - 1
-        while v24_i <= v24_last
-            set v24_name to v24_parts[v24_i]
-            if v24_cur.kind is not "dir" then
-                give back {ok: no, inode: nothing, parent: v24_parent, name: v24_name, reason: "not_dir"}
+        if is_record(v125_entry) is no then
+            give back v125_entry
+        end
+        set v125_inode to nothing
+        if v125_entry.inode is not nothing then
+            set v125_inode to inode_clone(v125_entry.inode)
+        end
+        give back {
+            fd: v125_entry.fd,
+            path: v125_entry.path,
+            flags: v125_entry.flags,
+            offset: v125_entry.offset,
+            open: v125_entry.open,
+            inode: v125_inode,
+            fs_id: v125_entry.fs_id,
+            mount_path: v125_entry.mount_path,
+            mounted: v125_entry.mounted,
+            rel_path: v125_entry.rel_path
+        }
+    end
+
+    to fd_table_clone(v126_table)
+        if is_record(v126_table) is no then
+            give back v126_table
+        end
+        set v126_slots to []
+        if is_list(v126_table.slots) is yes then
+            for each v126_slot in v126_table.slots
+                set v126_slots to push(v126_slots, fd_entry_clone(v126_slot))
             end
-            set v24_idx to dir_child_index(v24_cur, v24_name)
-            if v24_idx < 0 then
-                give back {ok: no, inode: nothing, parent: v24_cur, name: v24_name, reason: "not_found", remaining: v24_last - v24_i}
+        end
+        give back {limit: v126_table.limit, slots: v126_slots, open_count: v126_table.open_count}
+    end
+
+    to mount_clone_depth(v127_mount, v127_depth)
+        if is_record(v127_mount) is no then
+            give back v127_mount
+        end
+        set v127_path to ""
+        if is_text(v127_mount.path) is yes then
+            set v127_path to v127_mount.path
+        end
+        give back {path: v127_path, fs: fs_clone_depth(v127_mount.fs, v127_depth + 1)}
+    end
+
+    to fs_clone_depth(v034_fs, v128_depth)
+        if is_record(v034_fs) is no then
+            give back v034_fs
+        end
+        if v128_depth > MAX_COPY_DEPTH then
+            give back v034_fs
+        end
+        set v128_mounts to []
+        if is_list(v034_fs.mounts) is yes then
+            for each v128_m in v034_fs.mounts
+                set v128_mounts to push(v128_mounts, mount_clone_depth(v128_m, v128_depth))
             end
-            set v24_parent to v24_cur
-            set v24_cur to v24_cur.children[v24_idx]
-            set v24_i to v24_i + 1
         end
-        give back {ok: yes, inode: v24_cur, parent: v24_parent, name: path_basename(v24_norm), reason: "ok"}
+        give back {
+            kind: v034_fs.kind,
+            name: v034_fs.name,
+            next_inode: v034_fs.next_inode,
+            root: inode_clone(v034_fs.root),
+            mounts: v128_mounts,
+            fds: fd_table_clone(v034_fs.fds),
+            next_fd: v034_fs.next_fd,
+            stat_opens: v034_fs.stat_opens,
+            stat_reads: v034_fs.stat_reads,
+            stat_writes: v034_fs.stat_writes,
+            stat_closes: v034_fs.stat_closes,
+            max_bytes: v034_fs.max_bytes,
+            bytes_used: v034_fs.bytes_used,
+            bytes_peak: v034_fs.bytes_peak,
+            max_inodes: v034_fs.max_inodes,
+            inodes_used: v034_fs.inodes_used,
+            fs_id: v034_fs.fs_id
+        }
     end
 
-    to fs_lookup(v25_fs, v25_path)
-        set v25_res to walk_to(v25_fs.root, v25_path)
-        if v25_res.ok is no then
-            give back {ok: no, reason: v25_res.reason, path: normalize_path(v25_path)}
-        end
-        give back {ok: yes, inode: v25_res.inode, path: normalize_path(v25_path), reason: "ok"}
+    to fs_clone(v034_fs)
+        give back fs_clone_depth(v034_fs, 0)
     end
 
-    to replace_node_at(v26_root, v26_parts, v26_depth, v26_new_node)
-        if v26_depth >= length(v26_parts) then
-            give back {ok: yes, inode: v26_new_node, reason: "ok"}
-        end
-        set v26_name to v26_parts[v26_depth]
-        set v26_idx to dir_child_index(v26_root, v26_name)
-        if v26_idx < 0 then
-            give back {ok: no, inode: v26_root, reason: "not_found"}
-        end
-        set v26_child to v26_root.children[v26_idx]
-        if v26_depth is (length(v26_parts) - 1) then
-            set v26_root.children to list_set(v26_root.children, v26_idx, v26_new_node)
-            give back {ok: yes, inode: v26_root, reason: "ok"}
-        end
-        if v26_child.kind is not "dir" then
-            give back {ok: no, inode: v26_root, reason: "not_dir"}
-        end
-        set v26_res to replace_node_at(v26_child, v26_parts, v26_depth + 1, v26_new_node)
-        if v26_res.ok is no then
-            give back v26_res
-        end
-        set v26_root.children to list_set(v26_root.children, v26_idx, v26_res.inode)
-        give back {ok: yes, inode: v26_root, reason: "ok"}
+    to fs_root(v035_fs)
+        give back v035_fs.root
     end
 
-    to fs_set_inode(v27_fs, v27_path, v27_inode)
-        set v27_norm to normalize_path(v27_path)
-        if v27_norm is "/" then
-            set v27_fs.root to v27_inode
-            give back {ok: yes, fs: v27_fs, reason: "ok"}
-        end
-        set v27_parts to path_parts(v27_norm)
-        set v27_res to replace_node_at(v27_fs.root, v27_parts, 0, v27_inode)
-        if v27_res.ok is no then
-            give back {ok: no, fs: v27_fs, reason: v27_res.reason}
-        end
-        set v27_fs.root to v27_res.inode
-        give back {ok: yes, fs: v27_fs, reason: "ok"}
+    to vfs_bump_inode(v036_fs)
+        set v036_newfs to fs_clone(v036_fs)
+        set v036_id to v036_newfs.next_inode
+        set v036_newfs.next_inode to v036_id + 1
+        give back {fs: fs_echo(v036_newfs), id: v036_id}
     end
 
-    to fs_mkdir_p(v28_fs, v28_path)
-        set v28_norm to normalize_path(v28_path)
-        if v28_norm is "/" then
-            give back {ok: yes, fs: v28_fs, reason: "ok"}
+    to fs_echo(v133_fs)
+        if is_record(v133_fs) is yes then
+            if is_text(v133_fs.kind) is yes and is_record(v133_fs.root) is yes and is_list(v133_fs.mounts) is yes and is_list(v133_fs.fds) is yes then
+                give back fs_clone(v133_fs)
+            end
         end
-        set v28_parts to path_parts(v28_norm)
-        set v28_cur_path to "/"
-        set v28_i to 0
-        while v28_i < length(v28_parts)
-            set v28_name to v28_parts[v28_i]
-            set v28_next_path to SimVfs.path_join(v28_cur_path, v28_name)
-            set v28_lookup to fs_lookup(v28_fs, v28_next_path)
-            if v28_lookup.ok is yes then
-                if v28_lookup.inode.kind is not "dir" then
-                    give back {ok: no, fs: v28_fs, reason: "not_dir", path: v28_next_path}
+        give back v133_fs
+    end
+
+    to inode_name_valid(v134_name)
+        if is_text(v134_name) is no then
+            give back no
+        end
+        set v134_len to byte_len(v134_name)
+        if v134_len <= 0 or v134_len > MAX_NAME then
+            give back no
+        end
+        if v134_name is "/" or v134_name is "." or v134_name is ".." then
+            give back no
+        end
+        set v134_bytes to bytes_from_text(v134_name)
+        if path_bytes_has_control(v134_bytes) is yes then
+            give back no
+        end
+        set v134_i to 0
+        while v134_i < length(v134_bytes)
+            if v134_bytes[v134_i] is 47 then
+                give back no
+            end
+            set v134_i to v134_i + 1
+        end
+        give back yes
+    end
+
+    to blocks_valid(v135_blocks, v135_size)
+        if is_list(v135_blocks) is no then
+            give back no
+        end
+        set v135_prev_end to 0
+        for each v135_blk in v135_blocks
+            if is_record(v135_blk) is no then
+                give back no
+            end
+            if is_whole_number(v135_blk.start) is no then
+                give back no
+            end
+            if v135_blk.start < 0 or v135_blk.start > v135_size then
+                give back no
+            end
+            if is_text(v135_blk.data) is no then
+                give back no
+            end
+            set v135_len to byte_len(v135_blk.data)
+            if v135_len <= 0 or v135_len > MAX_FILE_BYTES then
+                give back no
+            end
+            set v135_end to v135_blk.start + v135_len
+            if v135_end > MAX_FILE_BYTES or v135_end > v135_size then
+                give back no
+            end
+            if v135_blk.start < v135_prev_end then
+                give back no
+            end
+            set v135_prev_end to v135_end
+        end
+        give back yes
+    end
+
+    to valid_inode_depth(v136_inode, v136_depth)
+        if v136_depth > MAX_DEPTH + 2 then
+            give back no
+        end
+        if is_record(v136_inode) is no then
+            give back no
+        end
+        if valid_integer(v136_inode.id, 1, MAX_BYTES) is no then
+            give back no
+        end
+        if is_text(v136_inode.kind) is no then
+            give back no
+        end
+        if v136_inode.kind is not "dir" and v136_inode.kind is not "file" and v136_inode.kind is not "dev" then
+            give back no
+        end
+        if is_text(v136_inode.name) is no then
+            give back no
+        end
+        if byte_len(v136_inode.name) < 0 or byte_len(v136_inode.name) > MAX_NAME then
+            give back no
+        end
+        if valid_integer(v136_inode.mode, 0, 4095) is no then
+            give back no
+        end
+        if valid_integer(v136_inode.size, 0, MAX_FILE_BYTES) is no then
+            give back no
+        end
+        if is_text(v136_inode.data) is no then
+            give back no
+        end
+        if byte_len(v136_inode.data) < 0 or byte_len(v136_inode.data) > MAX_FILE_BYTES then
+            give back no
+        end
+        if is_text(v136_inode.target) is no then
+            give back no
+        end
+        if byte_len(v136_inode.target) < 0 or byte_len(v136_inode.target) > MAX_PATH then
+            give back no
+        end
+        if flag_ok(v136_inode.dev_expose) is no then
+            give back no
+        end
+        if is_list(v136_inode.children) is no then
+            give back no
+        end
+        if blocks_valid(v136_inode.blocks, v136_inode.size) is no then
+            give back no
+        end
+        if v136_inode.kind is "file" then
+            if length(v136_inode.children) is not 0 or v136_inode.target is not "" then
+                give back no
+            end
+        end
+        if v136_inode.kind is "dev" then
+            if length(v136_inode.children) is not 0 or length(v136_inode.blocks) is not 0 then
+                give back no
+            end
+            if byte_len(v136_inode.target) <= 0 then
+                give back no
+            end
+        end
+        if v136_inode.kind is "dir" then
+            if length(v136_inode.blocks) is not 0 then
+                give back no
+            end
+            if v136_inode.target is not "" then
+                give back no
+            end
+            set v136_seen to []
+            for each v136_child in v136_inode.children
+                if valid_inode_depth(v136_child, v136_depth + 1) is no then
+                    give back no
+                end
+                if inode_name_valid(v136_child.name) is no then
+                    give back no
+                end
+                if contains(v136_seen, v136_child.name) is yes then
+                    give back no
+                end
+                set v136_seen to push(v136_seen, v136_child.name)
+            end
+        end
+        give back yes
+    end
+
+    to valid_inode(v136_inode)
+        give back valid_inode_depth(v136_inode, 0)
+    end
+
+    to valid_fd_entry(v137_entry, v137_limit)
+        if v137_entry is nothing then
+            give back yes
+        end
+        if is_record(v137_entry) is no then
+            give back no
+        end
+        if valid_integer(v137_entry.fd, 0, v137_limit - 1) is no then
+            give back no
+        end
+        if is_text(v137_entry.path) is no then
+            give back no
+        end
+        set v137_pp to path_prepare(v137_entry.path)
+        if v137_pp.ok is no then
+            give back no
+        end
+        if v137_pp.path is not v137_entry.path then
+            give back no
+        end
+        if valid_integer(v137_entry.flags, 0, 3) is no then
+            give back no
+        end
+        if valid_integer(v137_entry.offset, 0, MAX_FILE_BYTES) is no then
+            give back no
+        end
+        if flag_ok(v137_entry.open) is no then
+            give back no
+        end
+        if is_text(v137_entry.mount_path) is no then
+            give back no
+        end
+        if is_text(v137_entry.rel_path) is no then
+            give back no
+        end
+        if flag_ok(v137_entry.mounted) is no then
+            give back no
+        end
+        if valid_integer(v137_entry.fs_id, 0 - 1, MAX_BYTES) is no then
+            give back no
+        end
+        if v137_entry.inode is nothing then
+            if v137_entry.open is no and v137_entry.fs_id is not 0 - 1 then
+                give back no
+            end
+            if v137_entry.open is yes and v137_entry.fs_id is not 0 - 1 then
+                give back no
+            end
+            give back yes
+        end
+        if valid_inode(v137_entry.inode) is no then
+            give back no
+        end
+        if v137_entry.fs_id < 0 then
+            give back no
+        end
+        if v137_entry.mounted is yes then
+            set v137_mp to path_prepare(v137_entry.mount_path)
+            if v137_mp.ok is no or v137_mp.path is not v137_entry.mount_path then
+                give back no
+            end
+            if v137_entry.rel_path is not "/" then
+                set v137_rp to path_prepare(v137_entry.rel_path)
+                if v137_rp.ok is no or v137_rp.path is not v137_entry.rel_path then
+                    give back no
+                end
+            end
+        end
+        give back yes
+    end
+
+    to valid_fd_table_full(v138_table)
+        if is_record(v138_table) is no then
+            give back no
+        end
+        if valid_integer(v138_table.limit, 1, MAX_FDS) is no then
+            give back no
+        end
+        if is_list(v138_table.slots) is no then
+            give back no
+        end
+        if length(v138_table.slots) is not v138_table.limit then
+            give back no
+        end
+        if valid_integer(v138_table.open_count, 0, v138_table.limit) is no then
+            give back no
+        end
+        set v138_count to 0
+        for each v138_slot in v138_table.slots
+            if valid_fd_entry(v138_slot, v138_table.limit) is no then
+                give back no
+            end
+            if v138_slot is nothing then
+                set v138_count to v138_count
+            else
+                if v138_slot.open is yes then
+                    set v138_count to v138_count + 1
+                end
+            end
+        end
+        if v138_count is not v138_table.open_count then
+            give back no
+        end
+        give back yes
+    end
+
+    to valid_mount_depth(v139_mount, v139_depth)
+        if is_record(v139_mount) is no then
+            give back no
+        end
+        if is_text(v139_mount.path) is no then
+            give back no
+        end
+        set v139_pp to path_prepare(v139_mount.path)
+        if v139_pp.ok is no then
+            give back no
+        end
+        if v139_pp.path is not v139_mount.path or v139_mount.path is "/" then
+            give back no
+        end
+        if fs_valid_depth(v139_mount.fs, v139_depth + 1) is no then
+            give back no
+        end
+        give back yes
+    end
+
+    to fs_valid_depth(v140_fs, v140_depth)
+        if v140_depth > 8 then
+            give back no
+        end
+        if is_record(v140_fs) is no then
+            give back no
+        end
+        if is_text(v140_fs.kind) is no then
+            give back no
+        end
+        if v140_fs.kind is not "vfs" and v140_fs.kind is not "ramfs" and v140_fs.kind is not "tmpfs" and v140_fs.kind is not "devfs" and v140_fs.kind is not "tarfs" then
+            give back no
+        end
+        if is_text(v140_fs.name) is no then
+            give back no
+        end
+        if valid_integer(v140_fs.next_inode, 1, MAX_BYTES) is no then
+            give back no
+        end
+        if valid_inode(v140_fs.root) is no then
+            give back no
+        end
+        if v140_fs.root.kind is not "dir" then
+            give back no
+        end
+        if is_list(v140_fs.mounts) is no then
+            give back no
+        end
+        if length(v140_fs.mounts) > 64 then
+            give back no
+        end
+        set v140_seen_paths to []
+        for each v140_m in v140_fs.mounts
+            if valid_mount_depth(v140_m, v140_depth) is no then
+                give back no
+            end
+            if contains(v140_seen_paths, v140_m.path) is yes then
+                give back no
+            end
+            set v140_seen_paths to push(v140_seen_paths, v140_m.path)
+            if v140_m.fs.fs_id is v140_fs.fs_id then
+                give back no
+            end
+        end
+        if valid_fd_table_full(v140_fs.fds) is no then
+            give back no
+        end
+        if valid_integer(v140_fs.next_fd, 0, MAX_BYTES) is no then
+            give back no
+        end
+        if valid_integer(v140_fs.stat_opens, 0, MAX_BYTES) is no then
+            give back no
+        end
+        if valid_integer(v140_fs.stat_reads, 0, MAX_BYTES) is no then
+            give back no
+        end
+        if valid_integer(v140_fs.stat_writes, 0, MAX_BYTES) is no then
+            give back no
+        end
+        if valid_integer(v140_fs.stat_closes, 0, MAX_BYTES) is no then
+            give back no
+        end
+        if valid_integer(v140_fs.max_bytes, 0, TMPFS_MAX_BYTES_LIMIT) is no then
+            give back no
+        end
+        if valid_integer(v140_fs.bytes_used, 0, TMPFS_MAX_BYTES_LIMIT) is no then
+            give back no
+        end
+        if valid_integer(v140_fs.bytes_peak, 0, TMPFS_MAX_BYTES_LIMIT) is no then
+            give back no
+        end
+        if valid_integer(v140_fs.max_inodes, 0, TMPFS_MAX_INODES_LIMIT) is no then
+            give back no
+        end
+        if valid_integer(v140_fs.inodes_used, 0, TMPFS_MAX_INODES_LIMIT + 1) is no then
+            give back no
+        end
+        if valid_integer(v140_fs.fs_id, 0, MAX_BYTES) is no then
+            give back no
+        end
+        if v140_fs.kind is "tmpfs" then
+            if valid_integer(v140_fs.max_bytes, 1, TMPFS_MAX_BYTES_LIMIT) is no then
+                give back no
+            end
+            if valid_integer(v140_fs.max_inodes, 1, TMPFS_MAX_INODES_LIMIT) is no then
+                give back no
+            end
+            if v140_fs.bytes_used > v140_fs.max_bytes then
+                give back no
+            end
+            if v140_fs.bytes_peak < v140_fs.bytes_used then
+                give back no
+            end
+            if v140_fs.inodes_used > v140_fs.max_inodes then
+                give back no
+            end
+        end
+        give back yes
+    end
+
+    to fs_valid(v140_fs)
+        give back fs_valid_depth(v140_fs, 0)
+    end
+
+    to inode_blocks(v141_inode)
+        if is_record(v141_inode) is no then
+            give back []
+        end
+        if is_list(v141_inode.blocks) is yes then
+            give back v141_inode.blocks
+        end
+        set v141_out to []
+        if is_text(v141_inode.data) is yes then
+            if byte_len(v141_inode.data) > 0 then
+                set v141_out to push(v141_out, {start: 0, data: v141_inode.data})
+            end
+        end
+        give back v141_out
+    end
+
+    to blocks_write(v142_blocks, v142_at, v142_mid_bytes)
+        set v142_mid_len to length(v142_mid_bytes)
+        set v142_end to v142_at + v142_mid_len
+        set v142_parts to []
+        for each v142_blk in v142_blocks
+            set v142_bs to v142_blk.start
+            set v142_bb to bytes_from_text(v142_blk.data)
+            set v142_be to v142_bs + length(v142_bb)
+            if v142_be <= v142_at or v142_bs >= v142_end then
+                if v142_be > v142_bs then
+                    set v142_parts to push(v142_parts, {start: v142_bs, data: bytes_text(v142_bb)})
                 end
             else
-                set v28_parent_res to fs_lookup(v28_fs, v28_cur_path)
-                if v28_parent_res.ok is no then
-                    give back {ok: no, fs: v28_fs, reason: "not_found", path: v28_cur_path}
+                if v142_bs < v142_at then
+                    set v142_left to byte_slice(v142_bb, 0, v142_at - v142_bs)
+                    if length(v142_left) > 0 then
+                        set v142_parts to push(v142_parts, {start: v142_bs, data: bytes_text(v142_left)})
+                    end
                 end
-                set v28_parent to v28_parent_res.inode
-                if v28_parent.kind is not "dir" then
-                    give back {ok: no, fs: v28_fs, reason: "not_dir", path: v28_cur_path}
+                if v142_be > v142_end then
+                    set v142_roff to v142_end - v142_bs
+                    set v142_right to byte_slice(v142_bb, v142_roff, v142_be - v142_end)
+                    if length(v142_right) > 0 then
+                        set v142_parts to push(v142_parts, {start: v142_end, data: bytes_text(v142_right)})
+                    end
                 end
-                set v28_bumped to fs_bump_inode(v28_fs)
-                set v28_fs to v28_bumped.fs
-                set v28_new_dir to new_inode(v28_bumped.id, "dir", v28_name, 493)
-                set v28_added to dir_add_child(v28_parent, v28_new_dir)
-                if v28_added.ok is no then
-                    give back {ok: no, fs: v28_fs, reason: v28_added.reason, path: v28_next_path}
+            end
+        end
+        if v142_mid_len > 0 then
+            set v142_parts to push(v142_parts, {start: v142_at, data: bytes_text(v142_mid_bytes)})
+        end
+        set v142_sorted to []
+        for each v142_p in v142_parts
+            set v142_pos to 0
+            set v142_placed to no
+            while v142_pos < length(v142_sorted) and v142_placed is no
+                if v142_p.start < v142_sorted[v142_pos].start then
+                    set v142_sorted to list_insert(v142_sorted, v142_pos, v142_p)
+                    set v142_placed to yes
+                else
+                    set v142_pos to v142_pos + 1
                 end
-                set v28_set to fs_set_inode(v28_fs, v28_cur_path, v28_added.inode)
-                if v28_set.ok is no then
-                    give back {ok: no, fs: v28_fs, reason: v28_set.reason, path: v28_cur_path}
+            end
+            if v142_placed is no then
+                set v142_sorted to push(v142_sorted, v142_p)
+            end
+        end
+        give back v142_sorted
+    end
+
+    to blocks_read_bytes(v143_inode, v143_offset, v143_length)
+        set v143_out to []
+        if v143_length <= 0 then
+            give back v143_out
+        end
+        set v143_end to v143_offset + v143_length
+        set v143_pos to v143_offset
+        set v143_blocks to inode_blocks(v143_inode)
+        for each v143_blk in v143_blocks
+            if v143_pos < v143_end then
+                set v143_bs to v143_blk.start
+                set v143_bb to bytes_from_text(v143_blk.data)
+                set v143_be to v143_bs + length(v143_bb)
+                if v143_be > v143_pos and v143_bs < v143_end then
+                    set v143_from to v143_pos
+                    if v143_bs > v143_from then
+                        set v143_from to v143_bs
+                    end
+                    while v143_pos < v143_from
+                        set v143_out to push(v143_out, 0)
+                        set v143_pos to v143_pos + 1
+                    end
+                    set v143_to to v143_end
+                    if v143_be < v143_to then
+                        set v143_to to v143_be
+                    end
+                    set v143_k to v143_from - v143_bs
+                    while v143_from < v143_to
+                        set v143_out to push(v143_out, v143_bb[v143_k])
+                        set v143_from to v143_from + 1
+                        set v143_k to v143_k + 1
+                    end
+                    set v143_pos to v143_to
                 end
-                set v28_fs to v28_set.fs
-            end
-            set v28_cur_path to v28_next_path
-            set v28_i to v28_i + 1
-        end
-        give back {ok: yes, fs: v28_fs, path: v28_norm, reason: "ok"}
-    end
-
-    to fs_mkdir(v29_fs, v29_path)
-        set v29_norm to normalize_path(v29_path)
-        if v29_norm is "/" then
-            give back {ok: no, fs: v29_fs, reason: "exists", path: v29_norm}
-        end
-        set v29_parent_path to SimVfs.path_parent(v29_norm)
-        set v29_name to path_basename(v29_norm)
-        set v29_parent_res to fs_lookup(v29_fs, v29_parent_path)
-        if v29_parent_res.ok is no then
-            give back {ok: no, fs: v29_fs, reason: "not_found", path: v29_parent_path}
-        end
-        set v29_parent to v29_parent_res.inode
-        if v29_parent.kind is not "dir" then
-            give back {ok: no, fs: v29_fs, reason: "not_dir", path: v29_parent_path}
-        end
-        if dir_has_child(v29_parent, v29_name) then
-            give back {ok: no, fs: v29_fs, reason: "exists", path: v29_norm}
-        end
-        set v29_bumped to fs_bump_inode(v29_fs)
-        set v29_fs to v29_bumped.fs
-        set v29_dir to new_inode(v29_bumped.id, "dir", v29_name, 493)
-        set v29_added to dir_add_child(v29_parent, v29_dir)
-        if v29_added.ok is no then
-            give back {ok: no, fs: v29_fs, reason: v29_added.reason, path: v29_norm}
-        end
-        set v29_set to fs_set_inode(v29_fs, v29_parent_path, v29_added.inode)
-        if v29_set.ok is no then
-            give back {ok: no, fs: v29_fs, reason: v29_set.reason}
-        end
-        set v29_fs to v29_set.fs
-        give back {ok: yes, fs: v29_fs, path: v29_norm, reason: "ok"}
-    end
-
-    to fs_write_file(v30_fs, v30_path, v30_data, v30_mode)
-        set v30_norm to normalize_path(v30_path)
-        if v30_norm is "/" then
-            give back {ok: no, fs: v30_fs, reason: "is_dir"}
-        end
-        set v30_parent_path to SimVfs.path_parent(v30_norm)
-        set v30_name to path_basename(v30_norm)
-        set v30_parent_res to fs_lookup(v30_fs, v30_parent_path)
-        if v30_parent_res.ok is no then
-            give back {ok: no, fs: v30_fs, reason: "not_found", path: v30_parent_path}
-        end
-        set v30_parent to v30_parent_res.inode
-        if v30_parent.kind is not "dir" then
-            give back {ok: no, fs: v30_fs, reason: "not_dir", path: v30_parent_path}
-        end
-        set v30_existing_idx to dir_child_index(v30_parent, v30_name)
-        if v30_existing_idx >= 0 then
-            set v30_existing to v30_parent.children[v30_existing_idx]
-            if v30_existing.kind is "dir" then
-                give back {ok: no, fs: v30_fs, reason: "is_dir"}
-            end
-            set v30_existing.data to v30_data
-            set v30_existing.size to str_len(v30_data)
-            set v30_existing.mode to v30_mode
-            set v30_repl to dir_replace_child(v30_parent, v30_name, v30_existing)
-            if v30_repl.ok is no then
-                give back {ok: no, fs: v30_fs, reason: v30_repl.reason}
-            end
-            set v30_set to fs_set_inode(v30_fs, v30_parent_path, v30_repl.inode)
-            if v30_set.ok is no then
-                give back {ok: no, fs: v30_fs, reason: v30_set.reason}
-            end
-            set v30_fs to v30_set.fs
-            give back {ok: yes, fs: v30_fs, path: v30_norm, inode: v30_existing, reason: "ok"}
-        end
-        set v30_bumped to fs_bump_inode(v30_fs)
-        set v30_fs to v30_bumped.fs
-        set v30_inode to new_inode(v30_bumped.id, "file", v30_name, v30_mode)
-        set v30_inode.data to v30_data
-        set v30_inode.size to str_len(v30_data)
-        set v30_added to dir_add_child(v30_parent, v30_inode)
-        if v30_added.ok is no then
-            give back {ok: no, fs: v30_fs, reason: v30_added.reason}
-        end
-        set v30_set2 to fs_set_inode(v30_fs, v30_parent_path, v30_added.inode)
-        if v30_set2.ok is no then
-            give back {ok: no, fs: v30_fs, reason: v30_set2.reason}
-        end
-        set v30_fs to v30_set2.fs
-        give back {ok: yes, fs: v30_fs, path: v30_norm, inode: v30_inode, reason: "ok"}
-    end
-
-    to fs_mkdev(v31_fs, v31_path, v31_target, v31_mode)
-        set v31_norm to normalize_path(v31_path)
-        if v31_norm is "/" then
-            give back {ok: no, fs: v31_fs, reason: "is_dir"}
-        end
-        set v31_parent_path to SimVfs.path_parent(v31_norm)
-        set v31_name to path_basename(v31_norm)
-        set v31_parent_res to fs_lookup(v31_fs, v31_parent_path)
-        if v31_parent_res.ok is no then
-            give back {ok: no, fs: v31_fs, reason: "not_found", path: v31_parent_path}
-        end
-        set v31_parent to v31_parent_res.inode
-        if v31_parent.kind is not "dir" then
-            give back {ok: no, fs: v31_fs, reason: "not_dir"}
-        end
-        if dir_has_child(v31_parent, v31_name) then
-            give back {ok: no, fs: v31_fs, reason: "exists"}
-        end
-        set v31_bumped to fs_bump_inode(v31_fs)
-        set v31_fs to v31_bumped.fs
-        set v31_inode to new_inode(v31_bumped.id, "dev", v31_name, v31_mode)
-        set v31_inode.target to v31_target
-        set v31_added to dir_add_child(v31_parent, v31_inode)
-        if v31_added.ok is no then
-            give back {ok: no, fs: v31_fs, reason: v31_added.reason}
-        end
-        set v31_set to fs_set_inode(v31_fs, v31_parent_path, v31_added.inode)
-        if v31_set.ok is no then
-            give back {ok: no, fs: v31_fs, reason: v31_set.reason}
-        end
-        set v31_fs to v31_set.fs
-        give back {ok: yes, fs: v31_fs, path: v31_norm, inode: v31_inode, reason: "ok"}
-    end
-
-    to fs_read_file(v32_fs, v32_path)
-        set v32_norm to normalize_path(v32_path)
-        set v32_res to fs_lookup(v32_fs, v32_norm)
-        if v32_res.ok is no then
-            give back {ok: no, reason: v32_res.reason, path: v32_norm}
-        end
-        set v32_inode to v32_res.inode
-        if v32_inode.kind is "dir" then
-            give back {ok: no, reason: "is_dir", path: v32_norm}
-        end
-        if v32_inode.kind is "dev" then
-            if v32_inode.target is "null" then
-                give back {ok: yes, data: "", inode: v32_inode, path: v32_norm, reason: "ok"}
-            end
-            give back {ok: yes, data: v32_inode.target, inode: v32_inode, path: v32_norm, reason: "ok"}
-        end
-        give back {ok: yes, data: v32_inode.data, inode: v32_inode, path: v32_norm, reason: "ok"}
-    end
-
-    to fs_unlink(v33_fs, v33_path)
-        set v33_norm to normalize_path(v33_path)
-        if v33_norm is "/" then
-            give back {ok: no, fs: v33_fs, reason: "is_dir"}
-        end
-        set v33_parent_path to SimVfs.path_parent(v33_norm)
-        set v33_name to path_basename(v33_norm)
-        set v33_parent_res to fs_lookup(v33_fs, v33_parent_path)
-        if v33_parent_res.ok is no then
-            give back {ok: no, fs: v33_fs, reason: "not_found"}
-        end
-        set v33_parent to v33_parent_res.inode
-        set v33_idx to dir_child_index(v33_parent, v33_name)
-        if v33_idx < 0 then
-            give back {ok: no, fs: v33_fs, reason: "not_found"}
-        end
-        set v33_target to v33_parent.children[v33_idx]
-        if v33_target.kind is "dir" then
-            if length(v33_target.children) > 0 then
-                give back {ok: no, fs: v33_fs, reason: "not_empty"}
             end
         end
-        set v33_removed to dir_remove_child(v33_parent, v33_name)
-        if v33_removed.ok is no then
-            give back {ok: no, fs: v33_fs, reason: v33_removed.reason}
+        while v143_pos < v143_end
+            set v143_out to push(v143_out, 0)
+            set v143_pos to v143_pos + 1
         end
-        set v33_set to fs_set_inode(v33_fs, v33_parent_path, v33_removed.inode)
-        if v33_set.ok is no then
-            give back {ok: no, fs: v33_fs, reason: v33_set.reason}
-        end
-        set v33_fs to v33_set.fs
-        give back {ok: yes, fs: v33_fs, path: v33_norm, reason: "ok"}
+        give back v143_out
     end
 
-    to fs_list(v34_fs, v34_path)
-        set v34_norm to normalize_path(v34_path)
-        set v34_res to fs_lookup(v34_fs, v34_norm)
-        if v34_res.ok is no then
-            give back {ok: no, reason: v34_res.reason, entries: []}
+    to inode_storage_bytes(v144_inode)
+        if is_record(v144_inode) is no then
+            give back 0
         end
-        if v34_res.inode.kind is not "dir" then
-            give back {ok: no, reason: "not_dir", entries: []}
+        if v144_inode.kind is "file" or v144_inode.kind is "dev" then
+            if valid_integer(v144_inode.size, 0, MAX_FILE_BYTES) is yes then
+                give back v144_inode.size
+            end
         end
-        set v34_names to []
-        for each v34_child in v34_res.inode.children
-            set v34_names to push(v34_names, v34_child.name)
-        end
-        give back {ok: yes, entries: v34_names, reason: "ok"}
+        give back 0
     end
 
-    to new_fd_table(v35_limit)
-        set v35_n to v35_limit
-        if v35_n <= 0 then
-            set v35_n to MAX_FDS
+    to fd_references_inode(v145_table, v145_fs_id, v145_inode_id)
+        if is_record(v145_table) is no then
+            give back no
         end
-        set v35_slots to []
-        set v35_i to 0
-        while v35_i < v35_n
-            set v35_slots to push(v35_slots, nothing)
-            set v35_i to v35_i + 1
+        if is_list(v145_table.slots) is no then
+            give back no
         end
-        give back {limit: v35_n, slots: v35_slots, open_count: 0}
+        for each v145_slot in v145_table.slots
+            if v145_slot is not nothing then
+                if is_record(v145_slot) is yes then
+                    if v145_slot.open is yes then
+                        if v145_slot.inode is not nothing then
+                            if is_record(v145_slot.inode) is yes then
+                                if v145_slot.fs_id is v145_fs_id then
+                                    if v145_slot.inode.id is v145_inode_id then
+                                        give back yes
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        give back no
     end
 
-    to flags_valid(v65_flags)
-        if v65_flags is O_READ then
-            give back yes
+    to fd_update_inode_group(v146_table, v146_fs_id, v146_inode_id, v146_new_inode)
+        if is_record(v146_table) is no then
+            give back v146_table
         end
-        if v65_flags is O_WRITE then
-            give back yes
+        if is_list(v146_table.slots) is no then
+            give back v146_table
         end
-        if v65_flags is O_RDWR then
-            give back yes
+        set v146_slots to []
+        for each v146_slot in v146_table.slots
+            if v146_slot is not nothing then
+                if is_record(v146_slot) is yes then
+                    if v146_slot.open is yes then
+                        if v146_slot.inode is not nothing then
+                            if is_record(v146_slot.inode) is yes then
+                                if v146_slot.fs_id is v146_fs_id then
+                                    if v146_slot.inode.id is v146_inode_id then
+                                        set v146_slots to push(v146_slots, fd_entry_make(v146_slot.fd, v146_slot.path, v146_slot.flags, v146_slot.offset, v146_new_inode, v146_slot.fs_id, v146_slot.mount_path, v146_slot.mounted, v146_slot.rel_path))
+                                    else
+                                        set v146_slots to push(v146_slots, v146_slot)
+                                    end
+                                else
+                                    set v146_slots to push(v146_slots, v146_slot)
+                                end
+                            else
+                                set v146_slots to push(v146_slots, v146_slot)
+                            end
+                        else
+                            set v146_slots to push(v146_slots, v146_slot)
+                        end
+                    else
+                        set v146_slots to push(v146_slots, v146_slot)
+                    end
+                else
+                    set v146_slots to push(v146_slots, v146_slot)
+                end
+            else
+                set v146_slots to push(v146_slots, v146_slot)
+            end
         end
-        if v65_flags is O_APPEND then
+        give back {limit: v146_table.limit, slots: v146_slots, open_count: v146_table.open_count}
+    end
+
+    to fd_entry_linked_direct(v147_fs, v147_entry)
+        if is_record(v147_entry) is no then
+            give back no
+        end
+        if v147_entry.inode is nothing then
+            give back no
+        end
+        if v147_entry.fs_id is not v147_fs.fs_id then
+            give back no
+        end
+        set v147_lk to fs_lookup(v147_fs, v147_entry.path)
+        if v147_lk.ok is no then
+            give back no
+        end
+        if v147_lk.inode.id is v147_entry.inode.id then
             give back yes
         end
         give back no
     end
 
-    to fd_alloc(v36_table, v36_path, v36_flags)
-        if flags_valid(v36_flags) is no then
-            give back {ok: no, table: v36_table, fd: FD_NONE, reason: "bad_flags"}
+    to walk_to(v037_root, v037_path)
+        set v037_prep to path_prepare(v037_path)
+        if v037_prep.ok is no then
+            give back {ok: no, inode: nothing, parent: nothing, name: "", reason: v037_prep.reason}
         end
-        set v36_i to 0
-        while v36_i < v36_table.limit
-            if v36_table.slots[v36_i] is nothing then
-                set v36_entry to {fd: v36_i, path: v36_path, flags: v36_flags, offset: 0, open: yes}
-                set v36_table.slots to list_set(v36_table.slots, v36_i, v36_entry)
-                set v36_table.open_count to v36_table.open_count + 1
-                give back {ok: yes, table: v36_table, fd: v36_i, entry: v36_entry, reason: "ok"}
+        set v037_norm to v037_prep.path
+        if v037_norm is "/" then
+            give back {ok: yes, inode: v037_root, parent: nothing, name: "/", reason: "ok"}
+        end
+        set v037_parts to path_parts(v037_norm)
+        set v037_cur to v037_root
+        set v037_parent to nothing
+        set v037_i to 0
+        set v037_last to length(v037_parts) - 1
+        while v037_i <= v037_last
+            set v037_name to v037_parts[v037_i]
+            if v037_cur.kind is not "dir" then
+                give back {ok: no, inode: nothing, parent: v037_parent, name: v037_name, reason: "not_dir"}
             end
-            set v36_i to v36_i + 1
+            set v037_idx to dir_child_index(v037_cur, v037_name)
+            if v037_idx < 0 then
+                give back {ok: no, inode: nothing, parent: v037_cur, name: v037_name, reason: "not_found"}
+            end
+            set v037_parent to v037_cur
+            set v037_cur to v037_cur.children[v037_idx]
+            set v037_i to v037_i + 1
         end
-        give back {ok: no, table: v36_table, fd: FD_NONE, reason: "fd_exhausted"}
+        give back {ok: yes, inode: v037_cur, parent: v037_parent, name: path_basename(v037_norm), reason: "ok"}
     end
 
-    to fd_get(v37_table, v37_fd)
-        if v37_fd < 0 or v37_fd >= v37_table.limit then
+    to fs_lookup(v038_fs, v038_path)
+        if fs_valid(v038_fs) is no then
+            give back {ok: no, reason: "bad_fs", path: ""}
+        end
+        set v038_prep to path_prepare(v038_path)
+        if v038_prep.ok is no then
+            give back {ok: no, reason: v038_prep.reason, path: ""}
+        end
+        set v038_norm to v038_prep.path
+        set v038_res to walk_to(v038_fs.root, v038_norm)
+        if v038_res.ok is no then
+            give back {ok: no, reason: v038_res.reason, path: v038_norm}
+        end
+        give back {ok: yes, inode: inode_clone(v038_res.inode), path: v038_norm, reason: "ok"}
+    end
+
+    to replace_node_at(v039_root, v039_parts, v039_depth, v039_new_node)
+        if v039_depth >= length(v039_parts) then
+            give back {ok: yes, inode: v039_new_node, reason: "ok"}
+        end
+        set v039_name to v039_parts[v039_depth]
+        set v039_idx to dir_child_index(v039_root, v039_name)
+        if v039_idx < 0 then
+            give back {ok: no, inode: v039_root, reason: "not_found"}
+        end
+        set v039_child to v039_root.children[v039_idx]
+        if v039_depth is (length(v039_parts) - 1) then
+            set v039_newroot to inode_clone(v039_root)
+            set v039_newroot.children to list_set(v039_newroot.children, v039_idx, v039_new_node)
+            give back {ok: yes, inode: v039_newroot, reason: "ok"}
+        end
+        if v039_child.kind is not "dir" then
+            give back {ok: no, inode: v039_root, reason: "not_dir"}
+        end
+        set v039_res to replace_node_at(v039_child, v039_parts, v039_depth + 1, v039_new_node)
+        if v039_res.ok is no then
+            give back v039_res
+        end
+        set v039_newroot to inode_clone(v039_root)
+        set v039_newroot.children to list_set(v039_newroot.children, v039_idx, v039_res.inode)
+        give back {ok: yes, inode: v039_newroot, reason: "ok"}
+    end
+
+    to fs_set_inode(v040_fs, v040_path, v040_inode)
+        set v040_prep to path_prepare(v040_path)
+        if v040_prep.ok is no then
+            give back {ok: no, fs: fs_echo(v040_fs), reason: v040_prep.reason}
+        end
+        set v040_norm to v040_prep.path
+        set v040_newfs to fs_clone(v040_fs)
+        if v040_norm is "/" then
+            set v040_newfs.root to v040_inode
+            give back {ok: yes, fs: fs_echo(v040_newfs), reason: "ok"}
+        end
+        set v040_parts to path_parts(v040_norm)
+        set v040_res to replace_node_at(v040_newfs.root, v040_parts, 0, v040_inode)
+        if v040_res.ok is no then
+            give back {ok: no, fs: fs_echo(v040_fs), reason: v040_res.reason}
+        end
+        set v040_newfs.root to v040_res.inode
+        give back {ok: yes, fs: fs_echo(v040_newfs), reason: "ok"}
+    end
+
+    to tmpfs_check_write(v041_fs, v041_old_len, v041_new_len, v041_add_inode)
+        if v041_fs.kind is not "tmpfs" then
+            give back {ok: yes, reason: "ok"}
+        end
+        if is_whole_number(v041_old_len) is no or is_whole_number(v041_new_len) is no then
+            give back {ok: no, reason: "bad_length"}
+        end
+        if v041_old_len < 0 or v041_new_len < 0 then
+            give back {ok: no, reason: "bad_length"}
+        end
+        set v041_used to v041_fs.bytes_used - v041_old_len + v041_new_len
+        if v041_used < 0 then
+            set v041_used to 0
+        end
+        if v041_used > v041_fs.max_bytes then
+            give back {ok: no, reason: "no_space"}
+        end
+        if v041_add_inode is yes then
+            if v041_fs.inodes_used + 1 > v041_fs.max_inodes then
+                give back {ok: no, reason: "no_inodes"}
+            end
+        end
+        give back {ok: yes, reason: "ok"}
+    end
+
+    to tmpfs_apply_write(v042_fs, v042_old_len, v042_new_len)
+        if v042_fs.kind is not "tmpfs" then
+            give back v042_fs
+        end
+        set v042_newfs to fs_clone(v042_fs)
+        set v042_used to v042_newfs.bytes_used - v042_old_len + v042_new_len
+        if v042_used < 0 then
+            set v042_used to 0
+        end
+        set v042_newfs.bytes_used to v042_used
+        if v042_used > v042_newfs.bytes_peak then
+            set v042_newfs.bytes_peak to v042_used
+        end
+        give back v042_newfs
+    end
+
+    to tmpfs_check_inode(v043_fs)
+        if v043_fs.kind is not "tmpfs" then
+            give back {ok: yes, reason: "ok"}
+        end
+        if v043_fs.inodes_used + 1 > v043_fs.max_inodes then
+            give back {ok: no, reason: "no_inodes"}
+        end
+        give back {ok: yes, reason: "ok"}
+    end
+
+    to tmpfs_apply_inode(v044_fs, v044_delta)
+        if v044_fs.kind is not "tmpfs" then
+            give back v044_fs
+        end
+        set v044_newfs to fs_clone(v044_fs)
+        set v044_used to v044_newfs.inodes_used + v044_delta
+        if v044_used < 0 then
+            set v044_used to 0
+        end
+        set v044_newfs.inodes_used to v044_used
+        give back v044_newfs
+    end
+
+    to fs_mkdir_p(v045_fs, v045_path)
+        if fs_valid(v045_fs) is no then
+            give back {ok: no, fs: fs_echo(v045_fs), reason: "bad_fs", path: ""}
+        end
+        set v045_prep to path_prepare(v045_path)
+        if v045_prep.ok is no then
+            give back {ok: no, fs: fs_echo(v045_fs), reason: v045_prep.reason, path: ""}
+        end
+        set v045_norm to v045_prep.path
+        if v045_norm is "/" then
+            give back {ok: yes, fs: fs_echo(v045_fs), reason: "ok"}
+        end
+        set v045_parts to path_parts(v045_norm)
+        set v045_cur_path to "/"
+        set v045_newfs to v045_fs
+        set v045_i to 0
+        while v045_i < length(v045_parts)
+            set v045_name to v045_parts[v045_i]
+            set v045_next_path to SimVfs.path_join(v045_cur_path, v045_name)
+            set v045_lookup to fs_lookup(v045_newfs, v045_next_path)
+            if v045_lookup.ok is yes then
+                if v045_lookup.inode.kind is not "dir" then
+                    give back {ok: no, fs: fs_echo(v045_newfs), reason: "not_dir", path: v045_next_path}
+                end
+            else
+                set v045_parent_res to fs_lookup(v045_newfs, v045_cur_path)
+                if v045_parent_res.ok is no then
+                    give back {ok: no, fs: fs_echo(v045_newfs), reason: "not_found", path: v045_cur_path}
+                end
+                set v045_parent to v045_parent_res.inode
+                if v045_parent.kind is not "dir" then
+                    give back {ok: no, fs: fs_echo(v045_newfs), reason: "not_dir", path: v045_cur_path}
+                end
+                set v045_limit_res to tmpfs_check_inode(v045_newfs)
+                if v045_limit_res.ok is no then
+                    give back {ok: no, fs: fs_echo(v045_newfs), reason: v045_limit_res.reason, path: v045_next_path}
+                end
+                set v045_id to v045_newfs.next_inode
+                set v045_new_dir to new_inode(v045_id, "dir", v045_name, 493)
+                set v045_added to dir_add_child(v045_parent, v045_new_dir)
+                if v045_added.ok is no then
+                    give back {ok: no, fs: fs_echo(v045_newfs), reason: v045_added.reason, path: v045_next_path}
+                end
+                set v045_set_res to fs_set_inode(v045_newfs, v045_cur_path, v045_added.inode)
+                if v045_set_res.ok is no then
+                    give back {ok: no, fs: fs_echo(v045_newfs), reason: v045_set_res.reason, path: v045_cur_path}
+                end
+                set v045_newfs to v045_set_res.fs
+                set v045_newfs.next_inode to v045_id + 1
+                set v045_newfs to tmpfs_apply_inode(v045_newfs, 1)
+            end
+            set v045_cur_path to v045_next_path
+            set v045_i to v045_i + 1
+        end
+        give back {ok: yes, fs: fs_echo(v045_newfs), path: v045_norm, reason: "ok"}
+    end
+
+    to fs_mkdir(v046_fs, v046_path)
+        if fs_valid(v046_fs) is no then
+            give back {ok: no, fs: fs_echo(v046_fs), reason: "bad_fs", path: ""}
+        end
+        set v046_prep to path_prepare(v046_path)
+        if v046_prep.ok is no then
+            give back {ok: no, fs: fs_echo(v046_fs), reason: v046_prep.reason, path: ""}
+        end
+        set v046_norm to v046_prep.path
+        if v046_norm is "/" then
+            give back {ok: no, fs: fs_echo(v046_fs), reason: "exists", path: v046_norm}
+        end
+        set v046_parent_path to path_parent(v046_norm)
+        set v046_name to path_basename(v046_norm)
+        set v046_parent_res to fs_lookup(v046_fs, v046_parent_path)
+        if v046_parent_res.ok is no then
+            give back {ok: no, fs: fs_echo(v046_fs), reason: "not_found", path: v046_parent_path}
+        end
+        set v046_parent to v046_parent_res.inode
+        if v046_parent.kind is not "dir" then
+            give back {ok: no, fs: fs_echo(v046_fs), reason: "not_dir", path: v046_parent_path}
+        end
+        if dir_has_child(v046_parent, v046_name) then
+            give back {ok: no, fs: fs_echo(v046_fs), reason: "exists", path: v046_norm}
+        end
+        set v046_limit_res to tmpfs_check_inode(v046_fs)
+        if v046_limit_res.ok is no then
+            give back {ok: no, fs: fs_echo(v046_fs), reason: v046_limit_res.reason, path: v046_norm}
+        end
+        set v046_id to v046_fs.next_inode
+        set v046_new_dir to new_inode(v046_id, "dir", v046_name, 493)
+        set v046_added to dir_add_child(v046_parent, v046_new_dir)
+        if v046_added.ok is no then
+            give back {ok: no, fs: fs_echo(v046_fs), reason: v046_added.reason, path: v046_norm}
+        end
+        set v046_set_res to fs_set_inode(v046_fs, v046_parent_path, v046_added.inode)
+        if v046_set_res.ok is no then
+            give back {ok: no, fs: fs_echo(v046_fs), reason: v046_set_res.reason, path: v046_norm}
+        end
+        set v046_newfs to v046_set_res.fs
+        set v046_newfs.next_inode to v046_id + 1
+        set v046_newfs to tmpfs_apply_inode(v046_newfs, 1)
+        give back {ok: yes, fs: fs_echo(v046_newfs), path: v046_norm, reason: "ok"}
+    end
+
+    to valid_file_data(v047_data)
+        if is_text(v047_data) is no then
+            give back no
+        end
+        set v047_n to byte_len(v047_data)
+        if v047_n < 0 or v047_n > MAX_FILE_BYTES then
+            give back no
+        end
+        give back yes
+    end
+
+    to fs_write_file(v048_fs, v048_path, v048_data, v048_mode)
+        if fs_valid(v048_fs) is no then
+            give back {ok: no, fs: fs_echo(v048_fs), reason: "bad_fs"}
+        end
+        set v048_prep to path_prepare(v048_path)
+        if v048_prep.ok is no then
+            give back {ok: no, fs: fs_echo(v048_fs), reason: v048_prep.reason}
+        end
+        if valid_file_data(v048_data) is no then
+            give back {ok: no, fs: fs_echo(v048_fs), reason: "bad_data"}
+        end
+        if valid_integer(v048_mode, 0, 4095) is no then
+            give back {ok: no, fs: fs_echo(v048_fs), reason: "bad_mode"}
+        end
+        set v048_norm to v048_prep.path
+        if v048_norm is "/" then
+            give back {ok: no, fs: fs_echo(v048_fs), reason: "is_dir"}
+        end
+        set v048_parent_path to path_parent(v048_norm)
+        set v048_name to path_basename(v048_norm)
+        set v048_parent_res to fs_lookup(v048_fs, v048_parent_path)
+        if v048_parent_res.ok is no then
+            give back {ok: no, fs: fs_echo(v048_fs), reason: "not_found", path: v048_parent_path}
+        end
+        set v048_parent to v048_parent_res.inode
+        if v048_parent.kind is not "dir" then
+            give back {ok: no, fs: fs_echo(v048_fs), reason: "not_dir", path: v048_parent_path}
+        end
+        set v048_existing_idx to dir_child_index(v048_parent, v048_name)
+        set v048_new_len to byte_len(v048_data)
+        if v048_existing_idx >= 0 then
+            set v048_existing to v048_parent.children[v048_existing_idx]
+            if v048_existing.kind is "dir" then
+                give back {ok: no, fs: fs_echo(v048_fs), reason: "is_dir"}
+            end
+            if mode_writable(v048_existing.mode) is no then
+                give back {ok: no, fs: fs_echo(v048_fs), reason: "not_writable"}
+            end
+            if v048_existing.kind is "dev" then
+                if v048_fs.kind is "devfs" and v048_existing.target is "null" then
+                    give back {ok: yes, fs: fs_echo(v048_fs), path: v048_norm, inode: inode_clone(v048_existing), reason: "ok"}
+                end
+                give back {ok: no, fs: fs_echo(v048_fs), reason: "is_dev"}
+            end
+            set v048_old_len to v048_existing.size
+            set v048_limit_res to tmpfs_check_write(v048_fs, v048_old_len, v048_new_len, no)
+            if v048_limit_res.ok is no then
+                give back {ok: no, fs: fs_echo(v048_fs), reason: v048_limit_res.reason}
+            end
+            set v048_new_inode_file to inode_clone(v048_existing)
+            set v048_new_inode_file.data to ""
+            set v048_new_blocks to []
+            if v048_new_len > 0 then
+                set v048_new_blocks to push(v048_new_blocks, {start: 0, data: v048_data})
+            end
+            set v048_new_inode_file.blocks to v048_new_blocks
+            set v048_new_inode_file.size to v048_new_len
+            set v048_repl to dir_replace_child(v048_parent, v048_name, v048_new_inode_file)
+            if v048_repl.ok is no then
+                give back {ok: no, fs: fs_echo(v048_fs), reason: v048_repl.reason}
+            end
+            set v048_set_res to fs_set_inode(v048_fs, v048_parent_path, v048_repl.inode)
+            if v048_set_res.ok is no then
+                give back {ok: no, fs: fs_echo(v048_fs), reason: v048_set_res.reason}
+            end
+            set v048_newfs to v048_set_res.fs
+            set v048_newfs to tmpfs_apply_write(v048_newfs, v048_old_len, v048_new_len)
+            give back {ok: yes, fs: fs_echo(v048_newfs), path: v048_norm, inode: inode_clone(v048_new_inode_file), reason: "ok"}
+        end
+        set v048_limit_new to tmpfs_check_write(v048_fs, 0, v048_new_len, yes)
+        if v048_limit_new.ok is no then
+            give back {ok: no, fs: fs_echo(v048_fs), reason: v048_limit_new.reason}
+        end
+        set v048_id to v048_fs.next_inode
+        set v048_new_file to new_inode(v048_id, "file", v048_name, v048_mode)
+        set v048_new_file.data to ""
+        set v048_new_blocks2 to []
+        if v048_new_len > 0 then
+            set v048_new_blocks2 to push(v048_new_blocks2, {start: 0, data: v048_data})
+        end
+        set v048_new_file.blocks to v048_new_blocks2
+        set v048_new_file.size to v048_new_len
+        set v048_added to dir_add_child(v048_parent, v048_new_file)
+        if v048_added.ok is no then
+            give back {ok: no, fs: fs_echo(v048_fs), reason: v048_added.reason}
+        end
+        set v048_set_res2 to fs_set_inode(v048_fs, v048_parent_path, v048_added.inode)
+        if v048_set_res2.ok is no then
+            give back {ok: no, fs: fs_echo(v048_fs), reason: v048_set_res2.reason}
+        end
+        set v048_newfs2 to v048_set_res2.fs
+        set v048_newfs2.next_inode to v048_id + 1
+        set v048_newfs2 to tmpfs_apply_write(v048_newfs2, 0, v048_new_len)
+        set v048_newfs2 to tmpfs_apply_inode(v048_newfs2, 1)
+        give back {ok: yes, fs: fs_echo(v048_newfs2), path: v048_norm, inode: inode_clone(v048_new_file), reason: "ok"}
+    end
+
+    to valid_target(v049_target)
+        if is_text(v049_target) is no then
+            give back no
+        end
+        set v049_tlen to byte_len(v049_target)
+        if v049_tlen <= 0 or v049_tlen > MAX_PATH then
+            give back no
+        end
+        if path_bytes_has_control(bytes_from_text(v049_target)) is yes then
+            give back no
+        end
+        give back yes
+    end
+
+    to fs_mkdev(v050_fs, v050_path, v050_target, v050_mode)
+        if fs_valid(v050_fs) is no then
+            give back {ok: no, fs: fs_echo(v050_fs), reason: "bad_fs"}
+        end
+        set v050_prep to path_prepare(v050_path)
+        if v050_prep.ok is no then
+            give back {ok: no, fs: fs_echo(v050_fs), reason: v050_prep.reason}
+        end
+        if valid_target(v050_target) is no then
+            give back {ok: no, fs: fs_echo(v050_fs), reason: "bad_target"}
+        end
+        if valid_integer(v050_mode, 0, 4095) is no then
+            give back {ok: no, fs: fs_echo(v050_fs), reason: "bad_mode"}
+        end
+        set v050_norm to v050_prep.path
+        if v050_norm is "/" then
+            give back {ok: no, fs: fs_echo(v050_fs), reason: "is_dir"}
+        end
+        set v050_parent_path to path_parent(v050_norm)
+        set v050_name to path_basename(v050_norm)
+        set v050_parent_res to fs_lookup(v050_fs, v050_parent_path)
+        if v050_parent_res.ok is no then
+            give back {ok: no, fs: fs_echo(v050_fs), reason: "not_found", path: v050_parent_path}
+        end
+        set v050_parent to v050_parent_res.inode
+        if v050_parent.kind is not "dir" then
+            give back {ok: no, fs: fs_echo(v050_fs), reason: "not_dir", path: v050_parent_path}
+        end
+        if dir_has_child(v050_parent, v050_name) then
+            give back {ok: no, fs: fs_echo(v050_fs), reason: "exists", path: v050_norm}
+        end
+        set v050_target_len to byte_len(v050_target)
+        set v050_limit_res to tmpfs_check_write(v050_fs, 0, v050_target_len, yes)
+        if v050_limit_res.ok is no then
+            give back {ok: no, fs: fs_echo(v050_fs), reason: v050_limit_res.reason, path: v050_norm}
+        end
+        set v050_id to v050_fs.next_inode
+        set v050_new_dev to new_inode(v050_id, "dev", v050_name, v050_mode)
+        set v050_new_dev.target to v050_target
+        set v050_new_dev.size to v050_target_len
+        if v050_fs.kind is "devfs" then
+            set v050_new_dev.dev_expose to yes
+        end
+        set v050_added to dir_add_child(v050_parent, v050_new_dev)
+        if v050_added.ok is no then
+            give back {ok: no, fs: fs_echo(v050_fs), reason: v050_added.reason}
+        end
+        set v050_set_res to fs_set_inode(v050_fs, v050_parent_path, v050_added.inode)
+        if v050_set_res.ok is no then
+            give back {ok: no, fs: fs_echo(v050_fs), reason: v050_set_res.reason}
+        end
+        set v050_newfs to v050_set_res.fs
+        set v050_newfs.next_inode to v050_id + 1
+        set v050_newfs to tmpfs_apply_write(v050_newfs, 0, v050_target_len)
+        set v050_newfs to tmpfs_apply_inode(v050_newfs, 1)
+        give back {ok: yes, fs: fs_echo(v050_newfs), path: v050_norm, inode: inode_clone(v050_new_dev), reason: "ok"}
+    end
+
+    to fs_read_file(v051_fs, v051_path)
+        if fs_valid(v051_fs) is no then
+            give back {ok: no, reason: "bad_fs", path: ""}
+        end
+        set v051_prep to path_prepare(v051_path)
+        if v051_prep.ok is no then
+            give back {ok: no, reason: v051_prep.reason, path: ""}
+        end
+        set v051_norm to v051_prep.path
+        set v051_res to fs_lookup(v051_fs, v051_norm)
+        if v051_res.ok is no then
+            give back {ok: no, reason: v051_res.reason, path: v051_norm}
+        end
+        set v051_inode to v051_res.inode
+        if v051_inode.kind is "dir" then
+            give back {ok: no, reason: "is_dir", path: v051_norm}
+        end
+        if mode_readable(v051_inode.mode) is no then
+            give back {ok: no, reason: "not_readable", path: v051_norm}
+        end
+        if v051_inode.kind is "dev" then
+            if v051_inode.target is "null" then
+                give back {ok: yes, data: "", inode: inode_clone(v051_inode), path: v051_norm, reason: "ok"}
+            end
+            if v051_inode.dev_expose is yes then
+                give back {ok: yes, data: v051_inode.target, inode: inode_clone(v051_inode), path: v051_norm, reason: "ok"}
+            end
+            give back {ok: no, reason: "is_dev", path: v051_norm}
+        end
+        if v051_inode.size > MAX_MATERIALIZE_BYTES then
+            give back {ok: no, reason: "too_large", path: v051_norm}
+        end
+        set v051_bytes to blocks_read_bytes(v051_inode, 0, v051_inode.size)
+        set v051_data to bytes_text(v051_bytes)
+        set v051_out_inode to inode_clone(v051_inode)
+        set v051_out_inode.data to v051_data
+        give back {ok: yes, data: v051_data, inode: v051_out_inode, path: v051_norm, reason: "ok"}
+    end
+
+    to fs_unlink_with(v052_fs, v052_path, v052_external_retain)
+        if fs_valid(v052_fs) is no then
+            give back {ok: no, fs: fs_echo(v052_fs), reason: "bad_fs"}
+        end
+        set v052_prep to path_prepare(v052_path)
+        if v052_prep.ok is no then
+            give back {ok: no, fs: fs_echo(v052_fs), reason: v052_prep.reason}
+        end
+        set v052_norm to v052_prep.path
+        if v052_norm is "/" then
+            give back {ok: no, fs: fs_echo(v052_fs), reason: "is_dir"}
+        end
+        set v052_parent_path to path_parent(v052_norm)
+        set v052_name to path_basename(v052_norm)
+        set v052_parent_res to fs_lookup(v052_fs, v052_parent_path)
+        if v052_parent_res.ok is no then
+            give back {ok: no, fs: fs_echo(v052_fs), reason: "not_found"}
+        end
+        set v052_parent to v052_parent_res.inode
+        set v052_idx to dir_child_index(v052_parent, v052_name)
+        if v052_idx < 0 then
+            give back {ok: no, fs: fs_echo(v052_fs), reason: "not_found"}
+        end
+        set v052_target to v052_parent.children[v052_idx]
+        if v052_target.kind is "dir" then
+            if length(v052_target.children) > 0 then
+                give back {ok: no, fs: fs_echo(v052_fs), reason: "not_empty"}
+            end
+        end
+        set v052_retain to v052_external_retain
+        if v052_retain is no then
+            if fd_references_inode(v052_fs.fds, v052_fs.fs_id, v052_target.id) is yes then
+                set v052_retain to yes
+            end
+        end
+        set v052_removed to dir_remove_child(v052_parent, v052_name)
+        if v052_removed.ok is no then
+            give back {ok: no, fs: fs_echo(v052_fs), reason: v052_removed.reason}
+        end
+        set v052_set_res to fs_set_inode(v052_fs, v052_parent_path, v052_removed.inode)
+        if v052_set_res.ok is no then
+            give back {ok: no, fs: fs_echo(v052_fs), reason: v052_set_res.reason}
+        end
+        set v052_newfs to v052_set_res.fs
+        if v052_retain is no then
+            set v052_freed to inode_storage_bytes(v052_target)
+            set v052_newfs to tmpfs_apply_write(v052_newfs, v052_freed, 0)
+            set v052_newfs to tmpfs_apply_inode(v052_newfs, -1)
+        end
+        give back {ok: yes, fs: fs_clone(v052_newfs), path: v052_norm, reason: "ok"}
+    end
+
+    to fs_unlink(v052_fs, v052_path)
+        give back fs_unlink_with(v052_fs, v052_path, no)
+    end
+
+    to fs_list(v053_fs, v053_path)
+        if fs_valid(v053_fs) is no then
+            give back {ok: no, reason: "bad_fs", entries: []}
+        end
+        set v053_prep to path_prepare(v053_path)
+        if v053_prep.ok is no then
+            give back {ok: no, reason: v053_prep.reason, entries: []}
+        end
+        set v053_norm to v053_prep.path
+        set v053_res to fs_lookup(v053_fs, v053_norm)
+        if v053_res.ok is no then
+            give back {ok: no, reason: v053_res.reason, entries: []}
+        end
+        if v053_res.inode.kind is not "dir" then
+            give back {ok: no, reason: "not_dir", entries: []}
+        end
+        set v053_names to []
+        for each v053_child in v053_res.inode.children
+            set v053_names to push(v053_names, v053_child.name)
+        end
+        give back {ok: yes, entries: v053_names, reason: "ok"}
+    end
+
+    to new_fd_table(v054_limit)
+        set v054_n to MAX_FDS
+        if valid_integer(v054_limit, 1, MAX_FDS) is yes then
+            set v054_n to v054_limit
+        end
+        set v054_slots to []
+        set v054_i to 0
+        while v054_i < v054_n
+            set v054_slots to push(v054_slots, nothing)
+            set v054_i to v054_i + 1
+        end
+        give back {limit: v054_n, slots: v054_slots, open_count: 0}
+    end
+
+    to flags_valid(v055_flags)
+        if valid_integer(v055_flags, 0, 3) is no then
+            give back no
+        end
+        if v055_flags is O_READ or v055_flags is O_WRITE or v055_flags is O_RDWR or v055_flags is O_APPEND then
+            give back yes
+        end
+        give back no
+    end
+
+    to flags_can_read(v056_flags)
+        if v056_flags is O_READ or v056_flags is O_RDWR or v056_flags is O_APPEND then
+            give back yes
+        end
+        give back no
+    end
+
+    to flags_can_write(v057_flags)
+        if v057_flags is O_WRITE or v057_flags is O_RDWR or v057_flags is O_APPEND then
+            give back yes
+        end
+        give back no
+    end
+
+    to fd_entry_make(v058_fd, v058_path, v058_flags, v058_offset, v058_inode, v058_fs_id, v058_mount_path, v058_mounted, v058_rel_path)
+        set v058_inode_copy to nothing
+        if is_record(v058_inode) is yes then
+            set v058_inode_copy to inode_clone(v058_inode)
+        end
+        give back {
+            fd: v058_fd,
+            path: v058_path,
+            flags: v058_flags,
+            offset: v058_offset,
+            open: yes,
+            inode: v058_inode_copy,
+            fs_id: v058_fs_id,
+            mount_path: v058_mount_path,
+            mounted: v058_mounted,
+            rel_path: v058_rel_path
+        }
+    end
+
+    to fd_table_usable(v059_table)
+        if valid_fd_table_full(v059_table) is no then
+            give back no
+        end
+        give back yes
+    end
+
+    to fd_update_entry(v060_table, v060_fd, v060_entry)
+        if is_record(v060_table) is no then
+            give back v060_table
+        end
+        if is_list(v060_table.slots) is no then
+            give back v060_table
+        end
+        set v060_slots to []
+        set v060_i to 0
+        for each v060_slot in v060_table.slots
+            if v060_i is v060_fd then
+                set v060_slots to push(v060_slots, fd_entry_clone(v060_entry))
+            else
+                set v060_slots to push(v060_slots, fd_entry_clone(v060_slot))
+            end
+            set v060_i to v060_i + 1
+        end
+        give back {limit: v060_table.limit, slots: v060_slots, open_count: v060_table.open_count}
+    end
+
+    to fd_alloc(v061_table, v061_path, v061_flags)
+        if fd_table_usable(v061_table) is no then
+            give back {ok: no, table: v061_table, fd: FD_NONE, reason: "bad_table"}
+        end
+        if flags_valid(v061_flags) is no then
+            give back {ok: no, table: v061_table, fd: FD_NONE, reason: "bad_flags"}
+        end
+        set v061_prep to path_prepare(v061_path)
+        if v061_prep.ok is no then
+            give back {ok: no, table: v061_table, fd: FD_NONE, reason: v061_prep.reason}
+        end
+        set v061_i to 0
+        while v061_i < v061_table.limit
+            if v061_table.slots[v061_i] is nothing then
+                set v061_entry to fd_entry_make(v061_i, v061_prep.path, v061_flags, 0, nothing, -1, "", no, v061_prep.path)
+                set v061_newtable to fd_update_entry(v061_table, v061_i, v061_entry)
+                set v061_newtable.open_count to v061_newtable.open_count + 1
+                give back {ok: yes, table: v061_newtable, fd: v061_i, entry: fd_entry_clone(v061_entry), reason: "ok"}
+            end
+            set v061_i to v061_i + 1
+        end
+        give back {ok: no, table: v061_table, fd: FD_NONE, reason: "fd_exhausted"}
+    end
+
+    to fd_get(v062_table, v062_fd)
+        if fd_table_usable(v062_table) is no then
+            give back {ok: no, reason: "bad_table"}
+        end
+        if valid_integer(v062_fd, 0, v062_table.limit - 1) is no then
             give back {ok: no, reason: "bad_fd"}
         end
-        set v37_entry to v37_table.slots[v37_fd]
-        if v37_entry is nothing then
+        set v062_entry to v062_table.slots[v062_fd]
+        if is_record(v062_entry) is no or v062_entry is nothing then
             give back {ok: no, reason: "bad_fd"}
         end
-        if v37_entry.open is no then
+        if v062_entry.open is no then
             give back {ok: no, reason: "bad_fd"}
         end
-        give back {ok: yes, entry: v37_entry, reason: "ok"}
+        if v062_entry.fd is not v062_fd then
+            give back {ok: no, reason: "bad_fd"}
+        end
+        if flags_valid(v062_entry.flags) is no then
+            give back {ok: no, reason: "bad_fd"}
+        end
+        if valid_integer(v062_entry.offset, 0, MAX_FILE_BYTES) is no then
+            give back {ok: no, reason: "bad_fd"}
+        end
+        if is_text(v062_entry.path) is no then
+            give back {ok: no, reason: "bad_fd"}
+        end
+        give back {ok: yes, entry: fd_entry_clone(v062_entry), reason: "ok"}
     end
 
-    to fd_close(v38_table, v38_fd)
-        if v38_fd < 0 or v38_fd >= v38_table.limit then
-            give back {ok: no, table: v38_table, reason: "bad_fd"}
+    to fd_close(v063_table, v063_fd)
+        if fd_table_usable(v063_table) is no then
+            give back {ok: no, table: v063_table, reason: "bad_table"}
         end
-        set v38_entry to v38_table.slots[v38_fd]
-        if v38_entry is nothing then
-            give back {ok: no, table: v38_table, reason: "bad_fd"}
+        if valid_integer(v063_fd, 0, v063_table.limit - 1) is no then
+            give back {ok: no, table: v063_table, reason: "bad_fd"}
         end
-        if v38_entry.open is no then
-            give back {ok: no, table: v38_table, reason: "bad_fd"}
+        set v063_entry to v063_table.slots[v063_fd]
+        if v063_entry is nothing then
+            give back {ok: no, table: v063_table, reason: "bad_fd"}
         end
-        set v38_table.slots to list_set(v38_table.slots, v38_fd, nothing)
-        set v38_table.open_count to v38_table.open_count - 1
-        give back {ok: yes, table: v38_table, reason: "ok"}
+        if v063_entry.open is no then
+            give back {ok: no, table: v063_table, reason: "bad_fd"}
+        end
+        set v063_newtable to fd_update_entry(v063_table, v063_fd, nothing)
+        set v063_newtable.open_count to v063_newtable.open_count - 1
+        if v063_newtable.open_count < 0 then
+            set v063_newtable.open_count to 0
+        end
+        give back {ok: yes, table: v063_newtable, reason: "ok"}
     end
 
-    to fd_set_offset(v39_table, v39_fd, v39_offset)
-        set v39_res to fd_get(v39_table, v39_fd)
-        if v39_res.ok is no then
-            give back {ok: no, table: v39_table, reason: v39_res.reason}
+    to fd_set_offset(v064_table, v064_fd, v064_offset)
+        set v064_got to fd_get(v064_table, v064_fd)
+        if v064_got.ok is no then
+            give back {ok: no, table: v064_table, reason: v064_got.reason}
         end
-        set v39_entry to v39_res.entry
-        set v39_entry.offset to clamp_nonneg(v39_offset)
-        set v39_table.slots to list_set(v39_table.slots, v39_fd, v39_entry)
-        give back {ok: yes, table: v39_table, entry: v39_entry, reason: "ok"}
+        if valid_integer(v064_offset, 0, MAX_FILE_BYTES) is no then
+            give back {ok: no, table: v064_table, reason: "bad_offset"}
+        end
+        set v064_old to v064_got.entry
+        set v064_entry to fd_entry_make(v064_old.fd, v064_old.path, v064_old.flags, v064_offset, v064_old.inode, v064_old.fs_id, v064_old.mount_path, v064_old.mounted, v064_old.rel_path)
+        set v064_newtable to fd_update_entry(v064_table, v064_fd, v064_entry)
+        give back {ok: yes, table: v064_newtable, entry: fd_entry_clone(v064_entry), reason: "ok"}
     end
 
-    to fs_open(v40_fs, v40_path, v40_flags)
-        set v40_norm to normalize_path(v40_path)
-        set v40_lookup to fs_lookup(v40_fs, v40_norm)
-        if v40_lookup.ok is no then
-            give back {ok: no, fs: v40_fs, reason: v40_lookup.reason, path: v40_norm}
+    to inode_access_allowed(v065_inode, v065_flags)
+        if flags_can_read(v065_flags) is yes then
+            if mode_readable(v065_inode.mode) is no then
+                give back {ok: no, reason: "not_readable"}
+            end
         end
-        set v40_alloc to fd_alloc(v40_fs.fds, v40_norm, v40_flags)
-        if v40_alloc.ok is no then
-            give back {ok: no, fs: v40_fs, reason: v40_alloc.reason}
+        if flags_can_write(v065_flags) is yes then
+            if mode_writable(v065_inode.mode) is no then
+                give back {ok: no, reason: "not_writable"}
+            end
         end
-        set v40_fs.fds to v40_alloc.table
-        set v40_fs.stat_opens to v40_fs.stat_opens + 1
-        give back {ok: yes, fs: v40_fs, fd: v40_alloc.fd, path: v40_norm, reason: "ok"}
+        give back {ok: yes, reason: "ok"}
     end
 
-    to fs_close(v41_fs, v41_fd)
-        set v41_closed to fd_close(v41_fs.fds, v41_fd)
-        if v41_closed.ok is no then
-            give back {ok: no, fs: v41_fs, reason: v41_closed.reason}
+    to fs_open(v066_fs, v066_path, v066_flags)
+        if fs_valid(v066_fs) is no then
+            give back {ok: no, fs: fs_echo(v066_fs), reason: "bad_fs", path: ""}
         end
-        set v41_fs.fds to v41_closed.table
-        set v41_fs.stat_closes to v41_fs.stat_closes + 1
-        give back {ok: yes, fs: v41_fs, reason: "ok"}
+        set v066_prep to path_prepare(v066_path)
+        if v066_prep.ok is no then
+            give back {ok: no, fs: fs_echo(v066_fs), reason: v066_prep.reason, path: ""}
+        end
+        if flags_valid(v066_flags) is no then
+            give back {ok: no, fs: fs_echo(v066_fs), reason: "bad_flags", path: v066_prep.path}
+        end
+        set v066_norm to v066_prep.path
+        set v066_lookup to fs_lookup(v066_fs, v066_norm)
+        if v066_lookup.ok is no then
+            give back {ok: no, fs: fs_echo(v066_fs), reason: v066_lookup.reason, path: v066_norm}
+        end
+        set v066_inode to v066_lookup.inode
+        if v066_inode.kind is "dir" then
+            give back {ok: no, fs: fs_echo(v066_fs), reason: "is_dir", path: v066_norm}
+        end
+        set v066_access_res to inode_access_allowed(v066_inode, v066_flags)
+        if v066_access_res.ok is no then
+            give back {ok: no, fs: fs_echo(v066_fs), reason: v066_access_res.reason, path: v066_norm}
+        end
+        set v066_alloc to fd_alloc(v066_fs.fds, v066_norm, v066_flags)
+        if v066_alloc.ok is no then
+            give back {ok: no, fs: fs_echo(v066_fs), reason: v066_alloc.reason, path: v066_norm}
+        end
+        set v066_old_entry to v066_alloc.entry
+        set v066_entry to fd_entry_make(v066_alloc.fd, v066_norm, v066_flags, 0, v066_inode, v066_fs.fs_id, "", no, v066_norm)
+        set v066_newtable to fd_update_entry(v066_alloc.table, v066_alloc.fd, v066_entry)
+        set v066_newfs to fs_clone(v066_fs)
+        set v066_newfs.fds to v066_newtable
+        set v066_newfs.stat_opens to v066_newfs.stat_opens + 1
+        give back {ok: yes, fs: fs_echo(v066_newfs), fd: v066_alloc.fd, path: v066_norm, reason: "ok"}
     end
 
-    to fs_read_fd(v42_fs, v42_fd, v42_len)
-        set v42_got to fd_get(v42_fs.fds, v42_fd)
-        if v42_got.ok is no then
-            give back {ok: no, fs: v42_fs, reason: v42_got.reason}
+    to fs_close(v067_fs, v067_fd)
+        if fs_valid(v067_fs) is no then
+            give back {ok: no, fs: fs_echo(v067_fs), reason: "bad_fs"}
         end
-        set v42_entry to v42_got.entry
-        set v42_read to fs_read_file(v42_fs, v42_entry.path)
-        if v42_read.ok is no then
-            give back {ok: no, fs: v42_fs, reason: v42_read.reason}
+        set v067_got to fd_get(v067_fs.fds, v067_fd)
+        if v067_got.ok is no then
+            give back {ok: no, fs: fs_echo(v067_fs), reason: v067_got.reason}
         end
-        set v42_data to v42_read.data
-        set v42_total to str_len(v42_data)
-        set v42_off to v42_entry.offset
-        if v42_off >= v42_total then
-            give back {ok: yes, fs: v42_fs, data: "", eof: yes, reason: "ok"}
+        set v067_entry to v067_got.entry
+        set v067_closed to fd_close(v067_fs.fds, v067_fd)
+        if v067_closed.ok is no then
+            give back {ok: no, fs: fs_echo(v067_fs), reason: v067_closed.reason}
         end
-        set v42_take to v42_len
-        if v42_take < 0 then
-            set v42_take to v42_total - v42_off
+        set v067_newfs to fs_clone(v067_fs)
+        set v067_newfs.fds to v067_closed.table
+        set v067_newfs.stat_closes to v067_newfs.stat_closes + 1
+        if v067_newfs.kind is "tmpfs" and v067_entry.inode is not nothing then
+            set v067_linked to fd_entry_linked_direct(v067_newfs, v067_entry)
+            if v067_linked is no then
+                if fd_references_inode(v067_closed.table, v067_entry.fs_id, v067_entry.inode.id) is no then
+                    set v067_newfs to tmpfs_apply_write(v067_newfs, inode_storage_bytes(v067_entry.inode), 0)
+                    set v067_newfs to tmpfs_apply_inode(v067_newfs, -1)
+                end
+            end
         end
-        if v42_off + v42_take > v42_total then
-            set v42_take to v42_total - v42_off
-        end
-        set v42_chunk to str_slice(v42_data, v42_off, v42_take)
-        set v42_bumped to fd_set_offset(v42_fs.fds, v42_fd, v42_off + v42_take)
-        set v42_fs.fds to v42_bumped.table
-        set v42_fs.stat_reads to v42_fs.stat_reads + 1
-        give back {ok: yes, fs: v42_fs, data: v42_chunk, eof: no, reason: "ok"}
+        give back {ok: yes, fs: fs_echo(v067_newfs), reason: "ok"}
     end
 
-    to fs_write_fd(v43_fs, v43_fd, v43_data)
-        set v43_got to fd_get(v43_fs.fds, v43_fd)
-        if v43_got.ok is no then
-            give back {ok: no, fs: v43_fs, reason: v43_got.reason}
+    to fd_linked_inode(v068_fs, v068_entry)
+        if v068_entry.inode is nothing then
+            give back nothing
         end
-        set v43_entry to v43_got.entry
-        if v43_entry.flags is O_READ then
-            give back {ok: no, fs: v43_fs, reason: "not_writable"}
+        if v068_entry.fs_id is not v068_fs.fs_id then
+            give back v068_entry.inode
         end
-        set v43_path to v43_entry.path
-        set v43_existing to fs_read_file(v43_fs, v43_path)
-        set v43_base to ""
-        if v43_existing.ok is yes then
-            set v43_base to v43_existing.data
+        set v068_lookup to fs_lookup(v068_fs, v068_entry.path)
+        if v068_lookup.ok is yes then
+            if v068_lookup.inode.id is v068_entry.inode.id then
+                give back v068_lookup.inode
+            end
         end
-        set v43_new_data to v43_base
-        if v43_entry.flags is O_APPEND then
-            set v43_new_data to v43_base + v43_data
+        give back v068_entry.inode
+    end
+
+    to fd_inode_linked(v069_fs, v069_entry)
+        if v069_entry.inode is nothing then
+            give back no
+        end
+        if v069_entry.fs_id is not v069_fs.fs_id then
+            give back no
+        end
+        set v069_lookup to fs_lookup(v069_fs, v069_entry.path)
+        if v069_lookup.ok is no then
+            give back no
+        end
+        if v069_lookup.inode.id is v069_entry.inode.id then
+            give back yes
+        end
+        give back no
+    end
+
+    to inode_dev_read_data(v070_inode)
+        if v070_inode.target is "null" then
+            give back {ok: yes, data: "", reason: "ok"}
+        end
+        if v070_inode.dev_expose is yes then
+            give back {ok: yes, data: v070_inode.target, reason: "ok"}
+        end
+        give back {ok: no, reason: "is_dev"}
+    end
+
+    to fd_read_inode(v071_inode, v071_flags, v071_offset, v071_length)
+        if flags_can_read(v071_flags) is no then
+            give back {ok: no, reason: "not_readable"}
+        end
+        if is_record(v071_inode) is no then
+            give back {ok: no, reason: "bad_fd"}
+        end
+        if v071_inode.kind is "dir" then
+            give back {ok: no, reason: "is_dir"}
+        end
+        if mode_readable(v071_inode.mode) is no then
+            give back {ok: no, reason: "not_readable"}
+        end
+        if valid_integer(v071_offset, 0, MAX_FILE_BYTES) is no then
+            give back {ok: no, reason: "bad_offset"}
+        end
+        set v071_total to 0
+        set v071_dev_bytes to []
+        if v071_inode.kind is "dev" then
+            set v071_dev_res to inode_dev_read_data(v071_inode)
+            if v071_dev_res.ok is no then
+                give back {ok: no, reason: v071_dev_res.reason}
+            end
+            set v071_dev_bytes to bytes_from_text(v071_dev_res.data)
+            set v071_total to length(v071_dev_bytes)
         else
-            if v43_entry.offset is 0 then
-                set v43_new_data to v43_data
-            else
-                set v43_head to str_slice(v43_base, 0, v43_entry.offset)
-                set v43_new_data to v43_head + v43_data
+            if valid_integer(v071_inode.size, 0, MAX_FILE_BYTES) is no then
+                give back {ok: no, reason: "bad_fd"}
             end
+            set v071_total to v071_inode.size
         end
-        set v43_written to fs_write_file(v43_fs, v43_path, v43_new_data, 420)
-        if v43_written.ok is no then
-            give back {ok: no, fs: v43_fs, reason: v43_written.reason}
+        if v071_offset >= v071_total then
+            give back {ok: yes, data: "", eof: yes, take: 0, offset: v071_offset, reason: "ok"}
         end
-        set v43_fs to v43_written.fs
-        set v43_new_off to str_len(v43_new_data)
-        set v43_bumped to fd_set_offset(v43_fs.fds, v43_fd, v43_new_off)
-        set v43_fs.fds to v43_bumped.table
-        set v43_fs.stat_writes to v43_fs.stat_writes + 1
-        give back {ok: yes, fs: v43_fs, size: str_len(v43_data), reason: "ok"}
+        set v071_take_n to v071_length
+        set v071_avail to v071_total - v071_offset
+        if v071_take_n > v071_avail then
+            set v071_take_n to v071_avail
+        end
+        if v071_take_n > MAX_MATERIALIZE_BYTES then
+            set v071_take_n to MAX_MATERIALIZE_BYTES
+        end
+        set v071_chunk to []
+        if v071_inode.kind is "dev" then
+            set v071_chunk to byte_slice(v071_dev_bytes, v071_offset, v071_take_n)
+        else
+            set v071_chunk to blocks_read_bytes(v071_inode, v071_offset, v071_take_n)
+        end
+        set v071_new_offset to v071_offset + v071_take_n
+        set v071_at_eof to no
+        if v071_new_offset >= v071_total then
+            set v071_at_eof to yes
+        end
+        give back {ok: yes, data: bytes_text(v071_chunk), eof: v071_at_eof, take: v071_take_n, offset: v071_new_offset, reason: "ok"}
     end
 
-    to new_mount(v44_path, v44_fs)
-        give back {path: normalize_path(v44_path), fs: v44_fs}
+    to fd_write_inode(v072_target_fs, v072_inode, v072_flags, v072_offset, v072_data, v072_linked_path, v072_linked)
+        if fs_valid(v072_target_fs) is no then
+            give back {ok: no, fs: fs_echo(v072_target_fs), reason: "bad_fs"}
+        end
+        if flags_can_write(v072_flags) is no then
+            give back {ok: no, fs: fs_echo(v072_target_fs), reason: "not_writable"}
+        end
+        if is_record(v072_inode) is no then
+            give back {ok: no, fs: fs_echo(v072_target_fs), reason: "bad_fd"}
+        end
+        if v072_inode.kind is "dir" then
+            give back {ok: no, fs: fs_echo(v072_target_fs), reason: "is_dir"}
+        end
+        if mode_writable(v072_inode.mode) is no then
+            give back {ok: no, fs: fs_echo(v072_target_fs), reason: "not_writable"}
+        end
+        if v072_inode.kind is "dev" then
+            if v072_target_fs.kind is "devfs" and v072_inode.target is "null" then
+                give back {ok: yes, fs: fs_echo(v072_target_fs), inode: inode_clone(v072_inode), offset: v072_offset, size: 0, written: 0, reason: "ok"}
+            end
+            give back {ok: no, fs: fs_echo(v072_target_fs), reason: "is_dev"}
+        end
+        if valid_file_data(v072_data) is no then
+            give back {ok: no, fs: fs_echo(v072_target_fs), reason: "bad_data"}
+        end
+        set v072_old_len to v072_inode.size
+        set v072_mid to bytes_from_text(v072_data)
+        set v072_mid_len to length(v072_mid)
+        if v072_mid_len is 0 then
+            give back {ok: yes, fs: fs_echo(v072_target_fs), inode: inode_clone(v072_inode), offset: v072_offset, size: 0, written: 0, reason: "ok"}
+        end
+        set v072_write_at to v072_offset
+        if v072_flags is O_APPEND then
+            set v072_write_at to v072_old_len
+        end
+        if valid_integer(v072_write_at, 0, MAX_FILE_BYTES) is no then
+            give back {ok: no, fs: fs_echo(v072_target_fs), reason: "bad_offset"}
+        end
+        set v072_write_end to v072_write_at + v072_mid_len
+        if v072_write_end > MAX_FILE_BYTES then
+            give back {ok: no, fs: fs_echo(v072_target_fs), reason: "no_space"}
+        end
+        set v072_new_len to v072_old_len
+        if v072_write_end > v072_new_len then
+            set v072_new_len to v072_write_end
+        end
+        if v072_target_fs.kind is "tmpfs" then
+            set v072_limit_res to tmpfs_check_write(v072_target_fs, v072_old_len, v072_new_len, no)
+            if v072_limit_res.ok is no then
+                give back {ok: no, fs: fs_echo(v072_target_fs), reason: v072_limit_res.reason}
+            end
+        end
+        set v072_new_blocks to blocks_write(inode_blocks(v072_inode), v072_write_at, v072_mid)
+        set v072_new_inode_file to inode_clone(v072_inode)
+        set v072_new_inode_file.data to ""
+        set v072_new_inode_file.blocks to v072_new_blocks
+        set v072_new_inode_file.size to v072_new_len
+        set v072_newfs to fs_clone(v072_target_fs)
+        if v072_linked is yes then
+            set v072_set_res to fs_set_inode(v072_newfs, v072_linked_path, v072_new_inode_file)
+            if v072_set_res.ok is no then
+                give back {ok: no, fs: fs_echo(v072_target_fs), reason: v072_set_res.reason}
+            end
+            set v072_newfs to v072_set_res.fs
+        end
+        set v072_newfs to tmpfs_apply_write(v072_newfs, v072_old_len, v072_new_len)
+        give back {ok: yes, fs: fs_echo(v072_newfs), inode: v072_new_inode_file, offset: v072_write_at + v072_mid_len, size: v072_mid_len, written: v072_mid_len, reason: "ok"}
     end
 
-    to fs_mount(v45_fs, v45_path, v45_mounted_fs)
-        set v45_norm to normalize_path(v45_path)
-        set v45_mk to fs_mkdir_p(v45_fs, v45_norm)
-        if v45_mk.ok is no then
-            set v45_existing to fs_lookup(v45_fs, v45_norm)
-            if v45_existing.ok is no then
-                give back {ok: no, fs: v45_fs, reason: v45_mk.reason}
+    to fs_read_fd(v073_fs, v073_fd, v073_length)
+        if fs_valid(v073_fs) is no then
+            give back {ok: no, fs: fs_echo(v073_fs), reason: "bad_fs"}
+        end
+        set v073_got to fd_get(v073_fs.fds, v073_fd)
+        if v073_got.ok is no then
+            give back {ok: no, fs: fs_echo(v073_fs), reason: v073_got.reason}
+        end
+        if valid_integer(v073_length, 0, MAX_FILE_BYTES) is no then
+            give back {ok: no, fs: fs_echo(v073_fs), reason: "bad_length"}
+        end
+        set v073_entry to v073_got.entry
+        if v073_entry.inode is nothing then
+            give back {ok: no, fs: fs_echo(v073_fs), reason: "bad_fd"}
+        end
+        set v073_inode to fd_linked_inode(v073_fs, v073_entry)
+        set v073_read_res to fd_read_inode(v073_inode, v073_entry.flags, v073_entry.offset, v073_length)
+        if v073_read_res.ok is no then
+            give back {ok: no, fs: fs_echo(v073_fs), reason: v073_read_res.reason}
+        end
+        set v073_new_entry to fd_entry_make(v073_entry.fd, v073_entry.path, v073_entry.flags, v073_read_res.offset, v073_inode, v073_entry.fs_id, v073_entry.mount_path, v073_entry.mounted, v073_entry.rel_path)
+        set v073_newtable to fd_update_entry(v073_fs.fds, v073_fd, v073_new_entry)
+        set v073_newfs to fs_clone(v073_fs)
+        set v073_newfs.fds to v073_newtable
+        set v073_newfs.stat_reads to v073_newfs.stat_reads + 1
+        give back {ok: yes, fs: fs_echo(v073_newfs), data: v073_read_res.data, eof: v073_read_res.eof, read: v073_read_res.take, offset: v073_read_res.offset, reason: "ok"}
+    end
+
+    to fs_write_fd(v074_fs, v074_fd, v074_data)
+        if fs_valid(v074_fs) is no then
+            give back {ok: no, fs: fs_echo(v074_fs), reason: "bad_fs"}
+        end
+        set v074_got to fd_get(v074_fs.fds, v074_fd)
+        if v074_got.ok is no then
+            give back {ok: no, fs: fs_echo(v074_fs), reason: v074_got.reason}
+        end
+        set v074_entry to v074_got.entry
+        if v074_entry.inode is nothing then
+            give back {ok: no, fs: fs_echo(v074_fs), reason: "bad_fd"}
+        end
+        if valid_file_data(v074_data) is no then
+            give back {ok: no, fs: fs_echo(v074_fs), reason: "bad_data"}
+        end
+        set v074_linked to fd_inode_linked(v074_fs, v074_entry)
+        set v074_inode to v074_entry.inode
+        if v074_linked is yes then
+            set v074_inode to fd_linked_inode(v074_fs, v074_entry)
+        end
+        set v074_write_res to fd_write_inode(v074_fs, v074_inode, v074_entry.flags, v074_entry.offset, v074_data, v074_entry.path, v074_linked)
+        if v074_write_res.ok is no then
+            give back {ok: no, fs: fs_echo(v074_fs), reason: v074_write_res.reason}
+        end
+        set v074_table0 to fd_update_inode_group(v074_write_res.fs.fds, v074_entry.fs_id, v074_entry.inode.id, v074_write_res.inode)
+        set v074_new_entry to fd_entry_make(v074_entry.fd, v074_entry.path, v074_entry.flags, v074_write_res.offset, v074_write_res.inode, v074_entry.fs_id, v074_entry.mount_path, v074_entry.mounted, v074_entry.rel_path)
+        set v074_newtable to fd_update_entry(v074_table0, v074_fd, v074_new_entry)
+        set v074_newfs to v074_write_res.fs
+        set v074_newfs.fds to v074_newtable
+        set v074_newfs.stat_writes to v074_newfs.stat_writes + 1
+        give back {ok: yes, fs: fs_echo(v074_newfs), size: v074_write_res.size, written: v074_write_res.written, offset: v074_write_res.offset, inode: inode_clone(v074_write_res.inode), reason: "ok"}
+    end
+
+    to new_mount(v075_path, v075_fs)
+        give back {path: normalize_path(v075_path), fs: fs_echo(v075_fs)}
+    end
+
+    to fs_mount(v076_fs, v076_path, v076_mounted_fs)
+        if fs_valid(v076_fs) is no then
+            give back {ok: no, fs: fs_echo(v076_fs), reason: "bad_fs"}
+        end
+        set v076_prep to path_prepare(v076_path)
+        if v076_prep.ok is no then
+            give back {ok: no, fs: fs_echo(v076_fs), reason: v076_prep.reason}
+        end
+        if is_record(v076_mounted_fs) is no then
+            give back {ok: no, fs: fs_echo(v076_fs), reason: "bad_fs"}
+        end
+        if fs_valid(v076_mounted_fs) is no then
+            give back {ok: no, fs: fs_echo(v076_fs), reason: "bad_fs"}
+        end
+        if v076_mounted_fs.kind is not "tmpfs" and v076_mounted_fs.kind is not "devfs" and v076_mounted_fs.kind is not "tarfs" and v076_mounted_fs.kind is not "vfs" and v076_mounted_fs.kind is not "ramfs" then
+            give back {ok: no, fs: fs_echo(v076_fs), reason: "bad_fs"}
+        end
+        if v076_mounted_fs.fs_id is v076_fs.fs_id then
+            give back {ok: no, fs: fs_echo(v076_fs), reason: "bad_fs"}
+        end
+        set v076_norm to v076_prep.path
+        if v076_norm is "/" then
+            give back {ok: no, fs: fs_echo(v076_fs), reason: "bad_path"}
+        end
+        set v076_newfs to v076_fs
+        set v076_mk to fs_mkdir_p(v076_newfs, v076_norm)
+        if v076_mk.ok is no then
+            set v076_existing to fs_lookup(v076_newfs, v076_norm)
+            if v076_existing.ok is no then
+                give back {ok: no, fs: fs_echo(v076_fs), reason: v076_mk.reason}
             end
-            if v45_existing.inode.kind is not "dir" then
-                give back {ok: no, fs: v45_fs, reason: "not_dir"}
+            if v076_existing.inode.kind is not "dir" then
+                give back {ok: no, fs: fs_echo(v076_fs), reason: "not_dir"}
             end
         else
-            set v45_fs to v45_mk.fs
+            set v076_newfs to v076_mk.fs
         end
-        set v45_mounts to []
-        set v45_replaced to no
-        for each v45_m in v45_fs.mounts
-            if v45_m.path is v45_norm then
-                set v45_mounts to push(v45_mounts, new_mount(v45_norm, v45_mounted_fs))
-                set v45_replaced to yes
+        set v076_mounts to []
+        set v076_replaced to no
+        for each v076_m in v076_newfs.mounts
+            if v076_m.path is v076_norm then
+                set v076_mounts to push(v076_mounts, new_mount(v076_norm, v076_mounted_fs))
+                set v076_replaced to yes
+            else if starts_with(v076_m.path, v076_norm + "/") then
+                set v076_replaced to v076_replaced
             else
-                set v45_mounts to push(v45_mounts, v45_m)
+                set v076_mounts to push(v076_mounts, {path: v076_m.path, fs: fs_clone(v076_m.fs)})
             end
         end
-        if v45_replaced is no then
-            set v45_mounts to push(v45_mounts, new_mount(v45_norm, v45_mounted_fs))
+        if v076_replaced is no then
+            set v076_mounts to push(v076_mounts, new_mount(v076_norm, v076_mounted_fs))
         end
-        set v45_fs.mounts to v45_mounts
-        give back {ok: yes, fs: v45_fs, path: v45_norm, reason: "ok"}
+        set v076_newfs to fs_clone(v076_newfs)
+        set v076_newfs.mounts to v076_mounts
+        give back {ok: yes, fs: fs_echo(v076_newfs), path: v076_norm, reason: "ok"}
     end
 
-    to resolve_mount(v46_fs, v46_path)
-        set v46_norm to normalize_path(v46_path)
-        set v46_best to nothing
-        set v46_best_len to -1
-        for each v46_m in v46_fs.mounts
-            set v46_mp to v46_m.path
-            set v46_mplen to str_len(v46_mp)
-            set v46_match to no
-            if v46_mp is "/" then
-                set v46_match to yes
+    to resolve_mount(v077_fs, v077_path)
+        if fs_valid(v077_fs) is no then
+            give back {mounted: no, fs: fs_echo(v077_fs), rel_path: "", mount_path: "", reason: "bad_fs"}
+        end
+        set v077_prep to path_prepare(v077_path)
+        if v077_prep.ok is no then
+            give back {mounted: no, fs: fs_echo(v077_fs), rel_path: "", mount_path: "", reason: v077_prep.reason}
+        end
+        set v077_norm to v077_prep.path
+        set v077_best to nothing
+        set v077_best_len to -1
+        for each v077_m in v077_fs.mounts
+            set v077_mp to v077_m.path
+            set v077_mplen to str_len(v077_mp)
+            set v077_match to no
+            if v077_mp is "/" then
+                set v077_match to yes
             else
-                if v46_norm is v46_mp then
-                    set v46_match to yes
+                if v077_norm is v077_mp then
+                    set v077_match to yes
                 else
-                    if starts_with(v46_norm, v46_mp + "/") then
-                        set v46_match to yes
+                    if starts_with(v077_norm, v077_mp + "/") then
+                        set v077_match to yes
                     end
                 end
             end
-            if v46_match then
-                if v46_mplen > v46_best_len then
-                    set v46_best to v46_m
-                    set v46_best_len to v46_mplen
+            if v077_match then
+                if v077_mplen > v077_best_len then
+                    set v077_best to v077_m
+                    set v077_best_len to v077_mplen
                 end
             end
         end
-        if v46_best is nothing then
-            give back {mounted: no, fs: v46_fs, rel_path: v46_norm, mount_path: ""}
+        if v077_best is nothing then
+            give back {mounted: no, fs: fs_echo(v077_fs), rel_path: v077_norm, mount_path: "", reason: "ok"}
         end
-        set v46_rel to "/"
-        if v46_norm is v46_best.path then
-            set v46_rel to "/"
-        else
-            set v46_mp_len to str_len(v46_best.path)
-            set v46_rest to str_slice(v46_norm, v46_mp_len, str_len(v46_norm) - v46_mp_len)
-            set v46_rel to normalize_path(v46_rest)
+        set v077_rel to "/"
+        if v077_norm is not v077_best.path then
+            set v077_mp_len to str_len(v077_best.path)
+            set v077_rest to str_slice(v077_norm, v077_mp_len, str_len(v077_norm) - v077_mp_len)
+            set v077_rel_prep to path_prepare(v077_rest)
+            if v077_rel_prep.ok is yes then
+                set v077_rel to v077_rel_prep.path
+            end
         end
-        give back {mounted: yes, fs: v46_best.fs, rel_path: v46_rel, mount_path: v46_best.path}
+        give back {mounted: yes, fs: fs_clone(v077_best.fs), rel_path: v077_rel, mount_path: v077_best.path, reason: "ok"}
     end
 
-    to fs_lookup_any(v47_fs, v47_path)
-        set v47_norm to normalize_path(v47_path)
-        set v47_res to resolve_mount(v47_fs, v47_norm)
-        if v47_res.mounted then
-            set v47_inner to fs_lookup(v47_res.fs, v47_res.rel_path)
-            if v47_inner.ok is no then
-                give back {ok: no, reason: v47_inner.reason, path: v47_norm}
-            end
-            give back {ok: yes, inode: v47_inner.inode, path: v47_norm, mounted: yes, mount_path: v47_res.mount_path, reason: "ok"}
+    to fs_lookup_any(v078_fs, v078_path)
+        set v078_prep to path_prepare(v078_path)
+        if v078_prep.ok is no then
+            give back {ok: no, reason: v078_prep.reason, path: ""}
         end
-        give back fs_lookup(v47_fs, v47_norm)
+        set v078_norm to v078_prep.path
+        set v078_res to resolve_mount(v078_fs, v078_norm)
+        if v078_res.mounted then
+            set v078_inner to fs_lookup(v078_res.fs, v078_res.rel_path)
+            if v078_inner.ok is no then
+                give back {ok: no, reason: v078_inner.reason, path: v078_norm}
+            end
+            give back {ok: yes, inode: v078_inner.inode, path: v078_norm, mounted: yes, mount_path: v078_res.mount_path, reason: "ok"}
+        end
+        give back fs_lookup(v078_fs, v078_norm)
     end
 
     to ramfs_new()
-        set v70_fs to new_fs("ramfs")
-        set v70_fs.fds to new_fd_table(MAX_FDS)
-        give back v70_fs
+        set v079_newfs to new_fs("ramfs")
+        set v079_newfs.fds to new_fd_table(MAX_FDS)
+        give back v079_newfs
+    end
+
+    to tmpfs_new_with(v080_bytes_limit, v080_inode_limit)
+        set v080_newfs to new_fs("tmpfs")
+        set v080_newfs.kind to "tmpfs"
+        set v080_newfs.fds to new_fd_table(MAX_FDS)
+        if valid_integer(v080_bytes_limit, 1, TMPFS_MAX_BYTES_LIMIT) is yes then
+            set v080_newfs.max_bytes to v080_bytes_limit
+        else
+            set v080_newfs.max_bytes to TMPFS_DEFAULT_MAX_BYTES
+        end
+        if valid_integer(v080_inode_limit, 1, TMPFS_MAX_INODES_LIMIT) is yes then
+            set v080_newfs.max_inodes to v080_inode_limit
+        else
+            set v080_newfs.max_inodes to TMPFS_DEFAULT_MAX_INODES
+        end
+        set v080_newfs.bytes_used to 0
+        set v080_newfs.bytes_peak to 0
+        set v080_newfs.inodes_used to 1
+        give back v080_newfs
+    end
+
+    to tmpfs_new()
+        give back tmpfs_new_with(TMPFS_DEFAULT_MAX_BYTES, TMPFS_DEFAULT_MAX_INODES)
+    end
+
+    to tmpfs_mount_with(v082_vfs, v082_path, v082_bytes_limit, v082_inode_limit)
+        set v082_newfs to tmpfs_new_with(v082_bytes_limit, v082_inode_limit)
+        give back fs_mount(v082_vfs, v082_path, v082_newfs)
+    end
+
+    to tmpfs_mount(v083_vfs, v083_path)
+        set v083_newfs to tmpfs_new()
+        give back fs_mount(v083_vfs, v083_path, v083_newfs)
+    end
+
+    to tmpfs_usage(v084_fs)
+        if is_record(v084_fs) is no then
+            give back {ok: no, reason: "not_tmpfs"}
+        end
+        if is_text(v084_fs.kind) is no then
+            give back {ok: no, reason: "bad_fs"}
+        end
+        if v084_fs.kind is not "tmpfs" then
+            give back {ok: no, reason: "not_tmpfs"}
+        end
+        if fs_valid(v084_fs) is no then
+            give back {ok: no, reason: "bad_fs"}
+        end
+        give back {
+            ok: yes,
+            bytes_used: v084_fs.bytes_used,
+            bytes_peak: v084_fs.bytes_peak,
+            max_bytes: v084_fs.max_bytes,
+            inodes_used: v084_fs.inodes_used,
+            max_inodes: v084_fs.max_inodes,
+            reason: "ok"
+        }
     end
 
     to devfs_new()
-        set v48_fs to new_fs("devfs")
-        set v48_fs.fds to new_fd_table(MAX_FDS)
-        set v48_mk to fs_mkdir_p(v48_fs, "/dev")
-        set v48_fs to v48_mk.fs
-        set v48_uart to fs_mkdev(v48_fs, "/dev/uart", "uart", 438)
-        if v48_uart.ok then
-            set v48_fs to v48_uart.fs
+        set v085_newfs to new_fs("devfs")
+        set v085_newfs.kind to "devfs"
+        set v085_newfs.fds to new_fd_table(MAX_FDS)
+        set v085_mk to fs_mkdir_p(v085_newfs, "/dev")
+        if v085_mk.ok then
+            set v085_newfs to v085_mk.fs
         end
-        set v48_null to fs_mkdev(v48_fs, "/dev/null", "null", 438)
-        if v48_null.ok then
-            set v48_fs to v48_null.fs
+        set v085_uart to fs_mkdev(v085_newfs, "/dev/uart", "uart", 438)
+        if v085_uart.ok then
+            set v085_newfs to v085_uart.fs
         end
-        give back v48_fs
+        set v085_null_res to fs_mkdev(v085_newfs, "/dev/null", "null", 438)
+        if v085_null_res.ok then
+            set v085_newfs to v085_null_res.fs
+        end
+        give back v085_newfs
     end
 
-    to tar_split_fields(v49_line)
-        give back split(v49_line, ":")
+    to tar_split_fields(v086_line)
+        give back split(v086_line, ":")
     end
 
-    to tarfs_new(v50_blob)
-        set v50_fs to new_fs("tarfs")
-        set v50_fs.fds to new_fd_table(MAX_FDS)
-        set v50_lines to split(v50_blob, "\n")
-        for each v50_line in v50_lines
-            set v50_len to str_len(v50_line)
-            if v50_len > 0 then
-                set v50_parts to tar_split_fields(v50_line)
-                if length(v50_parts) >= 2 then
-                    set v50_name to v50_parts[0]
-                    set v50_data to v50_parts[1]
-                    if length(v50_parts) > 2 then
-                        set v50_i to 2
-                        while v50_i < length(v50_parts)
-                            set v50_data to v50_data + ":" + v50_parts[v50_i]
-                            set v50_i to v50_i + 1
+    to tarfs_new(v087_blob)
+        set v087_newfs to new_fs("tarfs")
+        set v087_newfs.kind to "tarfs"
+        set v087_newfs.fds to new_fd_table(MAX_FDS)
+        if is_text(v087_blob) is no then
+            give back v087_newfs
+        end
+        set v087_lines to split(v087_blob, "\n")
+        for each v087_line in v087_lines
+            set v087_line_len to str_len(v087_line)
+            if v087_line_len > 0 then
+                set v087_parts to tar_split_fields(v087_line)
+                if length(v087_parts) >= 2 then
+                    set v087_name to v087_parts[0]
+                    set v087_data to v087_parts[1]
+                    if length(v087_parts) > 2 then
+                        set v087_i to 2
+                        while v087_i < length(v087_parts)
+                            set v087_data to v087_data + ":" + v087_parts[v087_i]
+                            set v087_i to v087_i + 1
                         end
                     end
-                    set v50_path to normalize_path("/" + v50_name)
-                    set v50_parent to SimVfs.path_parent(v50_path)
-                    set v50_mk to fs_mkdir_p(v50_fs, v50_parent)
-                    set v50_fs to v50_mk.fs
-                    set v50_wr to fs_write_file(v50_fs, v50_path, v50_data, 292)
-                    if v50_wr.ok then
-                        set v50_fs to v50_wr.fs
+                    set v087_path to normalize_path("/" + v087_name)
+                    if v087_path is not "" then
+                        set v087_parent to SimVfs.path_parent(v087_path)
+                        if v087_parent is not "" then
+                            set v087_mk to fs_mkdir_p(v087_newfs, v087_parent)
+                            if v087_mk.ok then
+                                set v087_newfs to v087_mk.fs
+                                set v087_wr to fs_write_file(v087_newfs, v087_path, v087_data, 292)
+                                if v087_wr.ok then
+                                    set v087_newfs to v087_wr.fs
+                                end
+                            end
+                        end
                     end
                 end
             end
         end
-        give back v50_fs
+        give back v087_newfs
     end
 
     to vfs_new()
-        set v51_fs to new_fs("vfs")
-        set v51_fs.fds to new_fd_table(MAX_FDS)
-        set v51_mk_dev to fs_mkdir_p(v51_fs, "/dev")
-        set v51_fs to v51_mk_dev.fs
-        set v51_mk_mnt to fs_mkdir_p(v51_fs, "/mnt")
-        set v51_fs to v51_mk_mnt.fs
-        give back v51_fs
+        set v088_newfs to new_fs("vfs")
+        set v088_newfs.fds to new_fd_table(MAX_FDS)
+        set v088_mk_dev to fs_mkdir_p(v088_newfs, "/dev")
+        set v088_newfs to v088_mk_dev.fs
+        set v088_mk_mnt to fs_mkdir_p(v088_newfs, "/mnt")
+        set v088_newfs to v088_mk_mnt.fs
+        give back v088_newfs
     end
 
-    to vfs_mount(v52_vfs, v52_path, v52_fs)
-        give back fs_mount(v52_vfs, v52_path, v52_fs)
+    to vfs_mount(v089_vfs, v089_path, v089_fs)
+        give back fs_mount(v089_vfs, v089_path, v089_fs)
     end
 
-    to vfs_mkdir(v53_vfs, v53_path)
-        set v53_norm to normalize_path(v53_path)
-        set v53_res to resolve_mount(v53_vfs, v53_norm)
-        if v53_res.mounted then
-            set v53_mk to fs_mkdir(v53_res.fs, v53_res.rel_path)
-            if v53_mk.ok is no then
-                give back {ok: no, fs: v53_vfs, reason: v53_mk.reason, path: v53_norm}
-            end
-            set v53_mounts to []
-            for each v53_m in v53_vfs.mounts
-                if v53_m.path is v53_res.mount_path then
-                    set v53_mounts to push(v53_mounts, new_mount(v53_m.path, v53_mk.fs))
-                else
-                    set v53_mounts to push(v53_mounts, v53_m)
-                end
-            end
-            set v53_vfs.mounts to v53_mounts
-            give back {ok: yes, fs: v53_vfs, path: v53_norm, reason: "ok"}
+    to vfs_update_mount_fs(v090_vfs, v090_mount_path, v090_new_mount_fs)
+        if fs_valid(v090_vfs) is no then
+            give back v090_vfs
         end
-        give back fs_mkdir(v53_vfs, v53_norm)
-    end
-
-    to vfs_mkdir_p(v54_vfs, v54_path)
-        set v54_norm to normalize_path(v54_path)
-        set v54_res to resolve_mount(v54_vfs, v54_norm)
-        if v54_res.mounted then
-            set v54_mk to fs_mkdir_p(v54_res.fs, v54_res.rel_path)
-            if v54_mk.ok is no then
-                give back {ok: no, fs: v54_vfs, reason: v54_mk.reason, path: v54_norm}
-            end
-            set v54_mounts to []
-            for each v54_m in v54_vfs.mounts
-                if v54_m.path is v54_res.mount_path then
-                    set v54_mounts to push(v54_mounts, new_mount(v54_m.path, v54_mk.fs))
-                else
-                    set v54_mounts to push(v54_mounts, v54_m)
-                end
-            end
-            set v54_vfs.mounts to v54_mounts
-            give back {ok: yes, fs: v54_vfs, path: v54_norm, reason: "ok"}
+        if is_record(v090_new_mount_fs) is no or fs_valid(v090_new_mount_fs) is no then
+            give back fs_clone(v090_vfs)
         end
-        give back fs_mkdir_p(v54_vfs, v54_norm)
-    end
-
-    to vfs_write_file(v55_vfs, v55_path, v55_data)
-        set v55_norm to normalize_path(v55_path)
-        set v55_res to resolve_mount(v55_vfs, v55_norm)
-        if v55_res.mounted then
-            set v55_wr to fs_write_file(v55_res.fs, v55_res.rel_path, v55_data, 420)
-            if v55_wr.ok is no then
-                give back {ok: no, fs: v55_vfs, reason: v55_wr.reason, path: v55_norm}
-            end
-            set v55_mounts to []
-            for each v55_m in v55_vfs.mounts
-                if v55_m.path is v55_res.mount_path then
-                    set v55_mounts to push(v55_mounts, new_mount(v55_m.path, v55_wr.fs))
-                else
-                    set v55_mounts to push(v55_mounts, v55_m)
-                end
-            end
-            set v55_vfs.mounts to v55_mounts
-            give back {ok: yes, fs: v55_vfs, path: v55_norm, inode: v55_wr.inode, reason: "ok"}
-        end
-        give back fs_write_file(v55_vfs, v55_norm, v55_data, 420)
-    end
-
-    to vfs_unlink(v66_vfs, v66_path)
-        set v66_norm to normalize_path(v66_path)
-        set v66_res to resolve_mount(v66_vfs, v66_norm)
-        if v66_res.mounted then
-            set v66_rm to fs_unlink(v66_res.fs, v66_res.rel_path)
-            if v66_rm.ok is no then
-                give back {ok: no, fs: v66_vfs, reason: v66_rm.reason, path: v66_norm}
-            end
-            set v66_mounts to []
-            for each v66_m in v66_vfs.mounts
-                if v66_m.path is v66_res.mount_path then
-                    set v66_mounts to push(v66_mounts, new_mount(v66_m.path, v66_rm.fs))
-                else
-                    set v66_mounts to push(v66_mounts, v66_m)
-                end
-            end
-            set v66_vfs.mounts to v66_mounts
-            give back {ok: yes, fs: v66_vfs, path: v66_norm, reason: "ok"}
-        end
-        give back fs_unlink(v66_vfs, v66_norm)
-    end
-
-    to vfs_mkdev(v67_vfs, v67_path, v67_target)
-        set v67_norm to normalize_path(v67_path)
-        set v67_res to resolve_mount(v67_vfs, v67_norm)
-        if v67_res.mounted then
-            set v67_mk to fs_mkdev(v67_res.fs, v67_res.rel_path, v67_target, 438)
-            if v67_mk.ok is no then
-                give back {ok: no, fs: v67_vfs, reason: v67_mk.reason, path: v67_norm}
-            end
-            set v67_mounts to []
-            for each v67_m in v67_vfs.mounts
-                if v67_m.path is v67_res.mount_path then
-                    set v67_mounts to push(v67_mounts, new_mount(v67_m.path, v67_mk.fs))
-                else
-                    set v67_mounts to push(v67_mounts, v67_m)
-                end
-            end
-            set v67_vfs.mounts to v67_mounts
-            give back {ok: yes, fs: v67_vfs, path: v67_norm, inode: v67_mk.inode, reason: "ok"}
-        end
-        give back fs_mkdev(v67_vfs, v67_norm, v67_target, 438)
-    end
-
-    to vfs_read_file(v56_vfs, v56_path)
-        set v56_norm to normalize_path(v56_path)
-        set v56_res to resolve_mount(v56_vfs, v56_norm)
-        if v56_res.mounted then
-            give back fs_read_file(v56_res.fs, v56_res.rel_path)
-        end
-        give back fs_read_file(v56_vfs, v56_norm)
-    end
-
-    to vfs_lookup(v57_vfs, v57_path)
-        give back fs_lookup_any(v57_vfs, v57_path)
-    end
-
-    to vfs_list(v58_vfs, v58_path)
-        set v58_norm to normalize_path(v58_path)
-        set v58_res to resolve_mount(v58_vfs, v58_norm)
-        if v58_res.mounted then
-            give back fs_list(v58_res.fs, v58_res.rel_path)
-        end
-        give back fs_list(v58_vfs, v58_norm)
-    end
-
-    to vfs_open(v59_vfs, v59_path, v59_flags)
-        set v59_norm to normalize_path(v59_path)
-        set v59_res to resolve_mount(v59_vfs, v59_norm)
-        if v59_res.mounted then
-            set v59_lookup to fs_lookup(v59_res.fs, v59_res.rel_path)
-            if v59_lookup.ok is no then
-                give back {ok: no, fs: v59_vfs, reason: v59_lookup.reason, path: v59_norm}
-            end
-            set v59_alloc to fd_alloc(v59_vfs.fds, v59_norm, v59_flags)
-            if v59_alloc.ok is no then
-                give back {ok: no, fs: v59_vfs, reason: v59_alloc.reason}
-            end
-            set v59_vfs.fds to v59_alloc.table
-            set v59_vfs.stat_opens to v59_vfs.stat_opens + 1
-            give back {ok: yes, fs: v59_vfs, fd: v59_alloc.fd, path: v59_norm, reason: "ok"}
-        end
-        give back fs_open(v59_vfs, v59_norm, v59_flags)
-    end
-
-    to vfs_close(v60_vfs, v60_fd)
-        give back fs_close(v60_vfs, v60_fd)
-    end
-
-    to vfs_read_fd(v61_vfs, v61_fd, v61_len)
-        set v61_got to fd_get(v61_vfs.fds, v61_fd)
-        if v61_got.ok is no then
-            give back {ok: no, fs: v61_vfs, reason: v61_got.reason}
-        end
-        set v61_entry to v61_got.entry
-        set v61_res to resolve_mount(v61_vfs, v61_entry.path)
-        if v61_res.mounted then
-            set v61_read to fs_read_file(v61_res.fs, v61_res.rel_path)
-            if v61_read.ok is no then
-                give back {ok: no, fs: v61_vfs, reason: v61_read.reason}
-            end
-            set v61_data to v61_read.data
-            set v61_total to str_len(v61_data)
-            set v61_off to v61_entry.offset
-            if v61_off >= v61_total then
-                give back {ok: yes, fs: v61_vfs, data: "", eof: yes, reason: "ok"}
-            end
-            set v61_take to v61_len
-            if v61_take < 0 then
-                set v61_take to v61_total - v61_off
-            end
-            if v61_off + v61_take > v61_total then
-                set v61_take to v61_total - v61_off
-            end
-            set v61_chunk to str_slice(v61_data, v61_off, v61_take)
-            set v61_bumped to fd_set_offset(v61_vfs.fds, v61_fd, v61_off + v61_take)
-            set v61_vfs.fds to v61_bumped.table
-            set v61_vfs.stat_reads to v61_vfs.stat_reads + 1
-            give back {ok: yes, fs: v61_vfs, data: v61_chunk, eof: no, reason: "ok"}
-        end
-        give back fs_read_fd(v61_vfs, v61_fd, v61_len)
-    end
-
-    to vfs_write_fd(v62_vfs, v62_fd, v62_data)
-        set v62_got to fd_get(v62_vfs.fds, v62_fd)
-        if v62_got.ok is no then
-            give back {ok: no, fs: v62_vfs, reason: v62_got.reason}
-        end
-        set v62_entry to v62_got.entry
-        set v62_res to resolve_mount(v62_vfs, v62_entry.path)
-        if v62_res.mounted then
-            if v62_entry.flags is O_READ then
-                give back {ok: no, fs: v62_vfs, reason: "not_writable"}
-            end
-            set v62_existing to fs_read_file(v62_res.fs, v62_res.rel_path)
-            set v62_base to ""
-            if v62_existing.ok is yes then
-                set v62_base to v62_existing.data
-            end
-            set v62_new_data to v62_base
-            if v62_entry.flags is O_APPEND then
-                set v62_new_data to v62_base + v62_data
+        set v090_mounts to []
+        for each v090_m in v090_vfs.mounts
+            if v090_m.path is v090_mount_path then
+                set v090_mounts to push(v090_mounts, new_mount(v090_m.path, fs_clone(v090_new_mount_fs)))
             else
-                if v62_entry.offset is 0 then
-                    set v62_new_data to v62_data
-                else
-                    set v62_head to str_slice(v62_base, 0, v62_entry.offset)
-                    set v62_new_data to v62_head + v62_data
-                end
+                set v090_mounts to push(v090_mounts, mount_clone_depth(v090_m, 0))
             end
-            set v62_written to fs_write_file(v62_res.fs, v62_res.rel_path, v62_new_data, 420)
-            if v62_written.ok is no then
-                give back {ok: no, fs: v62_vfs, reason: v62_written.reason}
-            end
-            set v62_mounts to []
-            for each v62_m in v62_vfs.mounts
-                if v62_m.path is v62_res.mount_path then
-                    set v62_mounts to push(v62_mounts, new_mount(v62_m.path, v62_written.fs))
-                else
-                    set v62_mounts to push(v62_mounts, v62_m)
-                end
-            end
-            set v62_vfs.mounts to v62_mounts
-            set v62_new_off to str_len(v62_new_data)
-            set v62_bumped to fd_set_offset(v62_vfs.fds, v62_fd, v62_new_off)
-            set v62_vfs.fds to v62_bumped.table
-            set v62_vfs.stat_writes to v62_vfs.stat_writes + 1
-            give back {ok: yes, fs: v62_vfs, size: str_len(v62_data), reason: "ok"}
         end
-        give back fs_write_fd(v62_vfs, v62_fd, v62_data)
+        set v090_newvfs to fs_clone(v090_vfs)
+        set v090_newvfs.mounts to v090_mounts
+        give back v090_newvfs
+    end
+
+    to vfs_mkdir(v091_vfs, v091_path)
+        if fs_valid(v091_vfs) is no then
+            give back {ok: no, fs: fs_echo(v091_vfs), reason: "bad_fs", path: ""}
+        end
+        set v091_prep to path_prepare(v091_path)
+        if v091_prep.ok is no then
+            give back {ok: no, fs: fs_echo(v091_vfs), reason: v091_prep.reason, path: ""}
+        end
+        set v091_norm to v091_prep.path
+        set v091_res to resolve_mount(v091_vfs, v091_norm)
+        if v091_res.mounted then
+            set v091_mk to fs_mkdir(v091_res.fs, v091_res.rel_path)
+            if v091_mk.ok is no then
+                give back {ok: no, fs: fs_echo(v091_vfs), reason: v091_mk.reason, path: v091_norm}
+            end
+            give back {ok: yes, fs: vfs_update_mount_fs(v091_vfs, v091_res.mount_path, v091_mk.fs), path: v091_norm, reason: "ok"}
+        end
+        give back fs_mkdir(v091_vfs, v091_norm)
+    end
+
+    to vfs_mkdir_p(v092_vfs, v092_path)
+        if fs_valid(v092_vfs) is no then
+            give back {ok: no, fs: fs_echo(v092_vfs), reason: "bad_fs", path: ""}
+        end
+        set v092_prep to path_prepare(v092_path)
+        if v092_prep.ok is no then
+            give back {ok: no, fs: fs_echo(v092_vfs), reason: v092_prep.reason, path: ""}
+        end
+        set v092_norm to v092_prep.path
+        set v092_res to resolve_mount(v092_vfs, v092_norm)
+        if v092_res.mounted then
+            set v092_mk to fs_mkdir_p(v092_res.fs, v092_res.rel_path)
+            if v092_mk.ok is no then
+                give back {ok: no, fs: fs_echo(v092_vfs), reason: v092_mk.reason, path: v092_norm}
+            end
+            give back {ok: yes, fs: vfs_update_mount_fs(v092_vfs, v092_res.mount_path, v092_mk.fs), path: v092_norm, reason: "ok"}
+        end
+        give back fs_mkdir_p(v092_vfs, v092_norm)
+    end
+
+    to vfs_write_file(v093_vfs, v093_path, v093_data)
+        if fs_valid(v093_vfs) is no then
+            give back {ok: no, fs: fs_echo(v093_vfs), reason: "bad_fs", path: ""}
+        end
+        set v093_prep to path_prepare(v093_path)
+        if v093_prep.ok is no then
+            give back {ok: no, fs: fs_echo(v093_vfs), reason: v093_prep.reason, path: ""}
+        end
+        set v093_norm to v093_prep.path
+        set v093_res to resolve_mount(v093_vfs, v093_norm)
+        if v093_res.mounted then
+            set v093_wr to fs_write_file(v093_res.fs, v093_res.rel_path, v093_data, 420)
+            if v093_wr.ok is no then
+                give back {ok: no, fs: fs_echo(v093_vfs), reason: v093_wr.reason, path: v093_norm}
+            end
+            give back {ok: yes, fs: vfs_update_mount_fs(v093_vfs, v093_res.mount_path, v093_wr.fs), path: v093_norm, inode: inode_clone(v093_wr.inode), reason: "ok"}
+        end
+        give back fs_write_file(v093_vfs, v093_norm, v093_data, 420)
+    end
+
+    to vfs_unlink(v094_vfs, v094_path)
+        if fs_valid(v094_vfs) is no then
+            give back {ok: no, fs: fs_echo(v094_vfs), reason: "bad_fs", path: ""}
+        end
+        set v094_prep to path_prepare(v094_path)
+        if v094_prep.ok is no then
+            give back {ok: no, fs: fs_echo(v094_vfs), reason: v094_prep.reason, path: ""}
+        end
+        set v094_norm to v094_prep.path
+        set v094_res to resolve_mount(v094_vfs, v094_norm)
+        if v094_res.mounted then
+            set v094_keep to no
+            set v094_lk to fs_lookup(v094_res.fs, v094_res.rel_path)
+            if v094_lk.ok is yes then
+                set v094_keep to fd_references_inode(v094_vfs.fds, v094_res.fs.fs_id, v094_lk.inode.id)
+            end
+            set v094_rm to fs_unlink_with(v094_res.fs, v094_res.rel_path, v094_keep)
+            if v094_rm.ok is no then
+                give back {ok: no, fs: fs_echo(v094_vfs), reason: v094_rm.reason, path: v094_norm}
+            end
+            give back {ok: yes, fs: vfs_update_mount_fs(v094_vfs, v094_res.mount_path, v094_rm.fs), path: v094_norm, reason: "ok"}
+        end
+        give back fs_unlink(v094_vfs, v094_norm)
+    end
+
+    to vfs_mkdev(v095_vfs, v095_path, v095_target)
+        if fs_valid(v095_vfs) is no then
+            give back {ok: no, fs: fs_echo(v095_vfs), reason: "bad_fs", path: ""}
+        end
+        set v095_prep to path_prepare(v095_path)
+        if v095_prep.ok is no then
+            give back {ok: no, fs: fs_echo(v095_vfs), reason: v095_prep.reason, path: ""}
+        end
+        set v095_norm to v095_prep.path
+        set v095_res to resolve_mount(v095_vfs, v095_norm)
+        if v095_res.mounted then
+            set v095_mk to fs_mkdev(v095_res.fs, v095_res.rel_path, v095_target, 438)
+            if v095_mk.ok is no then
+                give back {ok: no, fs: fs_echo(v095_vfs), reason: v095_mk.reason, path: v095_norm}
+            end
+            give back {ok: yes, fs: vfs_update_mount_fs(v095_vfs, v095_res.mount_path, v095_mk.fs), path: v095_norm, inode: inode_clone(v095_mk.inode), reason: "ok"}
+        end
+        give back fs_mkdev(v095_vfs, v095_norm, v095_target, 438)
+    end
+
+    to vfs_read_file(v096_vfs, v096_path)
+        if fs_valid(v096_vfs) is no then
+            give back {ok: no, reason: "bad_fs", path: ""}
+        end
+        set v096_prep to path_prepare(v096_path)
+        if v096_prep.ok is no then
+            give back {ok: no, reason: v096_prep.reason, path: ""}
+        end
+        set v096_norm to v096_prep.path
+        set v096_res to resolve_mount(v096_vfs, v096_norm)
+        if v096_res.mounted then
+            give back fs_read_file(v096_res.fs, v096_res.rel_path)
+        end
+        give back fs_read_file(v096_vfs, v096_norm)
+    end
+
+    to vfs_lookup(v097_vfs, v097_path)
+        give back fs_lookup_any(v097_vfs, v097_path)
+    end
+
+    to vfs_list(v098_vfs, v098_path)
+        if fs_valid(v098_vfs) is no then
+            give back {ok: no, reason: "bad_fs", entries: []}
+        end
+        set v098_prep to path_prepare(v098_path)
+        if v098_prep.ok is no then
+            give back {ok: no, reason: v098_prep.reason, entries: []}
+        end
+        set v098_norm to v098_prep.path
+        set v098_res to resolve_mount(v098_vfs, v098_norm)
+        if v098_res.mounted then
+            give back fs_list(v098_res.fs, v098_res.rel_path)
+        end
+        give back fs_list(v098_vfs, v098_norm)
+    end
+
+    to vfs_open(v099_vfs, v099_path, v099_flags)
+        if fs_valid(v099_vfs) is no then
+            give back {ok: no, fs: fs_echo(v099_vfs), reason: "bad_fs", path: ""}
+        end
+        set v099_prep to path_prepare(v099_path)
+        if v099_prep.ok is no then
+            give back {ok: no, fs: fs_echo(v099_vfs), reason: v099_prep.reason, path: ""}
+        end
+        if flags_valid(v099_flags) is no then
+            give back {ok: no, fs: fs_echo(v099_vfs), reason: "bad_flags", path: v099_prep.path}
+        end
+        set v099_norm to v099_prep.path
+        set v099_res to resolve_mount(v099_vfs, v099_norm)
+        if v099_res.mounted then
+            set v099_lookup to fs_lookup(v099_res.fs, v099_res.rel_path)
+            if v099_lookup.ok is no then
+                give back {ok: no, fs: fs_echo(v099_vfs), reason: v099_lookup.reason, path: v099_norm}
+            end
+            set v099_inode to v099_lookup.inode
+            if v099_inode.kind is "dir" then
+                give back {ok: no, fs: fs_echo(v099_vfs), reason: "is_dir", path: v099_norm}
+            end
+            set v099_access_res to inode_access_allowed(v099_inode, v099_flags)
+            if v099_access_res.ok is no then
+                give back {ok: no, fs: fs_echo(v099_vfs), reason: v099_access_res.reason, path: v099_norm}
+            end
+            set v099_alloc to fd_alloc(v099_vfs.fds, v099_norm, v099_flags)
+            if v099_alloc.ok is no then
+                give back {ok: no, fs: fs_echo(v099_vfs), reason: v099_alloc.reason, path: v099_norm}
+            end
+            set v099_entry to fd_entry_make(v099_alloc.fd, v099_norm, v099_flags, 0, inode_clone(v099_inode), v099_res.fs.fs_id, v099_res.mount_path, yes, v099_res.rel_path)
+            set v099_newtable to fd_update_entry(v099_alloc.table, v099_alloc.fd, v099_entry)
+            set v099_newvfs to fs_clone(v099_vfs)
+            set v099_newvfs.fds to v099_newtable
+            set v099_newvfs.stat_opens to v099_newvfs.stat_opens + 1
+            give back {ok: yes, fs: fs_echo(v099_newvfs), fd: v099_alloc.fd, path: v099_norm, reason: "ok"}
+        end
+        give back fs_open(v099_vfs, v099_norm, v099_flags)
+    end
+
+    to find_mount_by_path(v101_vfs, v101_mount_path)
+        for each v101_m in v101_vfs.mounts
+            if v101_m.path is v101_mount_path then
+                give back v101_m
+            end
+        end
+        give back nothing
+    end
+
+    to mounted_linked_inode(v102_mount_fs, v102_entry)
+        if v102_entry.inode is nothing then
+            give back nothing
+        end
+        if v102_mount_fs.fs_id is not v102_entry.fs_id then
+            give back v102_entry.inode
+        end
+        set v102_lookup to fs_lookup(v102_mount_fs, v102_entry.rel_path)
+        if v102_lookup.ok is yes then
+            if v102_lookup.inode.id is v102_entry.inode.id then
+                give back v102_lookup.inode
+            end
+        end
+        give back v102_entry.inode
+    end
+
+    to mounted_inode_linked(v103_mount_fs, v103_entry)
+        if v103_entry.inode is nothing then
+            give back no
+        end
+        if v103_mount_fs.fs_id is not v103_entry.fs_id then
+            give back no
+        end
+        set v103_lookup to fs_lookup(v103_mount_fs, v103_entry.rel_path)
+        if v103_lookup.ok is no then
+            give back no
+        end
+        if v103_lookup.inode.id is v103_entry.inode.id then
+            give back yes
+        end
+        give back no
+    end
+
+    to vfs_close(v100_vfs, v100_fd)
+        if fs_valid(v100_vfs) is no then
+            give back {ok: no, fs: fs_echo(v100_vfs), reason: "bad_fs"}
+        end
+        set v100_got to fd_get(v100_vfs.fds, v100_fd)
+        if v100_got.ok is no then
+            give back {ok: no, fs: fs_echo(v100_vfs), reason: v100_got.reason}
+        end
+        set v100_entry to v100_got.entry
+        if v100_entry.mounted is no then
+            give back fs_close(v100_vfs, v100_fd)
+        end
+        set v100_closed to fd_close(v100_vfs.fds, v100_fd)
+        if v100_closed.ok is no then
+            give back {ok: no, fs: fs_echo(v100_vfs), reason: v100_closed.reason}
+        end
+        set v100_newvfs to fs_clone(v100_vfs)
+        set v100_newvfs.fds to v100_closed.table
+        set v100_newvfs.stat_closes to v100_newvfs.stat_closes + 1
+        set v100_m to find_mount_by_path(v100_newvfs, v100_entry.mount_path)
+        if v100_m is not nothing and v100_entry.inode is not nothing then
+            if v100_m.fs.fs_id is v100_entry.fs_id then
+                set v100_linked to mounted_inode_linked(v100_m.fs, v100_entry)
+                if v100_linked is no then
+                    if fd_references_inode(v100_closed.table, v100_entry.fs_id, v100_entry.inode.id) is no then
+                        set v100_mfs to v100_m.fs
+                        set v100_mfs to tmpfs_apply_write(v100_mfs, inode_storage_bytes(v100_entry.inode), 0)
+                        set v100_mfs to tmpfs_apply_inode(v100_mfs, -1)
+                        set v100_newvfs to vfs_update_mount_fs(v100_newvfs, v100_entry.mount_path, v100_mfs)
+                    end
+                end
+            end
+        end
+        give back {ok: yes, fs: fs_echo(v100_newvfs), reason: "ok"}
+    end
+
+    to vfs_read_fd(v104_vfs, v104_fd, v104_length)
+        if fs_valid(v104_vfs) is no then
+            give back {ok: no, fs: fs_echo(v104_vfs), reason: "bad_fs"}
+        end
+        set v104_got to fd_get(v104_vfs.fds, v104_fd)
+        if v104_got.ok is no then
+            give back {ok: no, fs: fs_echo(v104_vfs), reason: v104_got.reason}
+        end
+        if valid_integer(v104_length, 0, MAX_FILE_BYTES) is no then
+            give back {ok: no, fs: fs_echo(v104_vfs), reason: "bad_length"}
+        end
+        set v104_entry to v104_got.entry
+        if v104_entry.mounted is no then
+            give back fs_read_fd(v104_vfs, v104_fd, v104_length)
+        end
+        if v104_entry.inode is nothing then
+            give back {ok: no, fs: fs_echo(v104_vfs), reason: "bad_fd"}
+        end
+        set v104_m to find_mount_by_path(v104_vfs, v104_entry.mount_path)
+        set v104_inode to v104_entry.inode
+        if v104_m is not nothing then
+            set v104_inode to mounted_linked_inode(v104_m.fs, v104_entry)
+        end
+        set v104_read_res to fd_read_inode(v104_inode, v104_entry.flags, v104_entry.offset, v104_length)
+        if v104_read_res.ok is no then
+            give back {ok: no, fs: fs_echo(v104_vfs), reason: v104_read_res.reason}
+        end
+        set v104_new_entry to fd_entry_make(v104_entry.fd, v104_entry.path, v104_entry.flags, v104_read_res.offset, v104_inode, v104_entry.fs_id, v104_entry.mount_path, v104_entry.mounted, v104_entry.rel_path)
+        set v104_newtable to fd_update_entry(v104_vfs.fds, v104_fd, v104_new_entry)
+        set v104_newvfs to fs_clone(v104_vfs)
+        set v104_newvfs.fds to v104_newtable
+        set v104_newvfs.stat_reads to v104_newvfs.stat_reads + 1
+        give back {ok: yes, fs: fs_echo(v104_newvfs), data: v104_read_res.data, eof: v104_read_res.eof, read: v104_read_res.take, offset: v104_read_res.offset, reason: "ok"}
+    end
+
+    to vfs_write_fd(v105_vfs, v105_fd, v105_data)
+        if fs_valid(v105_vfs) is no then
+            give back {ok: no, fs: fs_echo(v105_vfs), reason: "bad_fs"}
+        end
+        set v105_got to fd_get(v105_vfs.fds, v105_fd)
+        if v105_got.ok is no then
+            give back {ok: no, fs: fs_echo(v105_vfs), reason: v105_got.reason}
+        end
+        set v105_entry to v105_got.entry
+        if valid_file_data(v105_data) is no then
+            give back {ok: no, fs: fs_echo(v105_vfs), reason: "bad_data"}
+        end
+        if v105_entry.mounted is no then
+            give back fs_write_fd(v105_vfs, v105_fd, v105_data)
+        end
+        if v105_entry.inode is nothing then
+            give back {ok: no, fs: fs_echo(v105_vfs), reason: "bad_fd"}
+        end
+        set v105_m to find_mount_by_path(v105_vfs, v105_entry.mount_path)
+        set v105_target_fs to v105_vfs
+        set v105_inode to v105_entry.inode
+        set v105_linked to no
+        set v105_used_mount_fs to no
+        if v105_m is not nothing then
+            if v105_m.fs.fs_id is v105_entry.fs_id then
+                set v105_target_fs to v105_m.fs
+                set v105_used_mount_fs to yes
+                set v105_linked to mounted_inode_linked(v105_m.fs, v105_entry)
+                if v105_linked is yes then
+                    set v105_inode to mounted_linked_inode(v105_m.fs, v105_entry)
+                end
+            end
+        end
+        set v105_write_res to fd_write_inode(v105_target_fs, v105_inode, v105_entry.flags, v105_entry.offset, v105_data, v105_entry.rel_path, v105_linked)
+        if v105_write_res.ok is no then
+            give back {ok: no, fs: fs_echo(v105_vfs), reason: v105_write_res.reason}
+        end
+        set v105_newvfs to v105_vfs
+        if v105_used_mount_fs is yes then
+            set v105_newvfs to vfs_update_mount_fs(v105_vfs, v105_entry.mount_path, v105_write_res.fs)
+        end
+        set v105_new_entry to fd_entry_make(v105_entry.fd, v105_entry.path, v105_entry.flags, v105_write_res.offset, v105_write_res.inode, v105_entry.fs_id, v105_entry.mount_path, v105_entry.mounted, v105_entry.rel_path)
+        set v105_newtable to fd_update_entry(v105_newvfs.fds, v105_fd, v105_new_entry)
+        set v105_newvfs to fs_clone(v105_newvfs)
+        set v105_newvfs.fds to v105_newtable
+        set v105_newvfs.stat_writes to v105_newvfs.stat_writes + 1
+        give back {ok: yes, fs: fs_echo(v105_newvfs), size: v105_write_res.size, written: v105_write_res.written, offset: v105_write_res.offset, inode: v105_write_res.inode, reason: "ok"}
+    end
+
+    to fs_seek(v148_fs, v148_fd, v148_offset)
+        if fs_valid(v148_fs) is no then
+            give back {ok: no, fs: fs_echo(v148_fs), reason: "bad_fs"}
+        end
+        set v148_res to fd_set_offset(v148_fs.fds, v148_fd, v148_offset)
+        if v148_res.ok is no then
+            give back {ok: no, fs: fs_echo(v148_fs), reason: v148_res.reason}
+        end
+        set v148_newfs to fs_clone(v148_fs)
+        set v148_newfs.fds to v148_res.table
+        give back {ok: yes, fs: fs_echo(v148_newfs), fd: v148_fd, offset: v148_offset, reason: "ok"}
+    end
+
+    to vfs_seek(v149_vfs, v149_fd, v149_offset)
+        if fs_valid(v149_vfs) is no then
+            give back {ok: no, fs: fs_echo(v149_vfs), reason: "bad_fs"}
+        end
+        set v149_res to fd_set_offset(v149_vfs.fds, v149_fd, v149_offset)
+        if v149_res.ok is no then
+            give back {ok: no, fs: fs_echo(v149_vfs), reason: v149_res.reason}
+        end
+        set v149_newvfs to fs_clone(v149_vfs)
+        set v149_newvfs.fds to v149_res.table
+        give back {ok: yes, fs: fs_echo(v149_newvfs), fd: v149_fd, offset: v149_offset, reason: "ok"}
     end
 
     to make_vfs()
@@ -1181,23 +3002,27 @@ module SimVfs
         give back vfs_new()
     end
 
-    to fs_mounted(v63_vfs, v63_path)
-        set v63_res to resolve_mount(v63_vfs, v63_path)
-        give back v63_res.mounted
-    end
-
-    to fs_stat(v64_vfs, v64_path)
-        set v64_res to vfs_lookup(v64_vfs, v64_path)
-        if v64_res.ok is no then
-            give back {ok: no, reason: v64_res.reason}
+    to fs_mounted(v109_vfs, v109_path)
+        set v109_prep to path_prepare(v109_path)
+        if v109_prep.ok is no then
+            give back no
         end
-        set v64_inode to v64_res.inode
-        give back {ok: yes, kind: v64_inode.kind, name: v64_inode.name, size: v64_inode.size, mode: v64_inode.mode, reason: "ok"}
+        set v109_res to resolve_mount(v109_vfs, v109_prep.path)
+        give back v109_res.mounted
     end
 
-    to vfs_stat(v68_vfs, v68_path)
-        give back fs_stat(v68_vfs, v68_path)
+    to fs_stat(v110_vfs, v110_path)
+        set v110_res to vfs_lookup(v110_vfs, v110_path)
+        if v110_res.ok is no then
+            give back {ok: no, reason: v110_res.reason}
+        end
+        set v110_inode to v110_res.inode
+        give back {ok: yes, kind: v110_inode.kind, name: v110_inode.name, size: v110_inode.size, mode: v110_inode.mode, reason: "ok"}
     end
 
-    export all
+    to vfs_stat(v111_vfs, v111_path)
+        give back fs_stat(v111_vfs, v111_path)
+    end
+
+    export list_set, clamp_nonneg, str_len, str_slice, starts_with, path_is_abs, normalize_path, path_join, path_parent, path_basename, path_parts, inode_is_dir, inode_is_file, inode_is_dev, dir_has_child, fs_lookup, fs_mkdir_p, fs_mkdir, fs_write_file, fs_mkdev, fs_read_file, fs_unlink, fs_list, new_fd_table, flags_valid, fd_alloc, fd_get, fd_close, fd_set_offset, fs_open, fs_close, fs_read_fd, fs_write_fd, fs_mount, resolve_mount, ramfs_new, tmpfs_new_with, tmpfs_new, tmpfs_mount_with, tmpfs_mount, tmpfs_usage, devfs_new, tarfs_new, vfs_new, vfs_mount, vfs_mkdir, vfs_mkdir_p, vfs_write_file, vfs_unlink, vfs_mkdev, vfs_read_file, vfs_lookup, vfs_list, vfs_open, vfs_close, vfs_read_fd, vfs_write_fd, fs_seek, vfs_seek, make_vfs, vfs_new_default, make_vfs_default, fs_mounted, fs_stat, vfs_stat
 end

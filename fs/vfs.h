@@ -9,6 +9,9 @@
 #define VFS_MAX_MOUNTS 8
 #define VFS_MAX_FDS 16
 #define VFS_MAX_SEGMENTS 32
+#define VFS_MAX_DIR_ENTRIES 256
+#define VFS_MOUNT_TYPE_MAX 32
+#define VFS_MAX_FILE_BYTES 0x7FFFFFFFULL
 
 enum vfs_node_type {
     VFS_NODE_DIR = 1,
@@ -20,8 +23,12 @@ enum vfs_open_flags {
     VFS_O_READ = 0,
     VFS_O_WRITE = 1,
     VFS_O_RDWR = 2,
-    VFS_O_APPEND = 3
+    VFS_O_ACCESS_MASK = 3,
+    VFS_O_APPEND = 4
 };
+
+#define VFS_O_WRITE_APPEND ((uint32_t)(VFS_O_WRITE | VFS_O_APPEND))
+#define VFS_O_RDWR_APPEND ((uint32_t)(VFS_O_RDWR | VFS_O_APPEND))
 
 struct vfs_node;
 
@@ -34,6 +41,9 @@ struct vfs_ops {
     int (*remove)(struct vfs_node *node);
     int (*lookup)(struct vfs_node *directory, const char *name);
     int (*readdir)(struct vfs_node *directory);
+    void (*retain)(struct vfs_node *node);
+    void (*release)(struct vfs_node *node);
+    int (*reserve_node)(struct vfs_node *fs_root);
 };
 
 struct vfs_node {
@@ -48,13 +58,17 @@ struct vfs_node {
     struct vfs_node *next_sibling;
     const struct vfs_ops *ops;
     void *private;
+    void *fs_data;
+    uint32_t refs;
+    uint64_t fs_accounted_size;
+    uint8_t fs_quota_counted;
 };
 
 struct vfs_mount {
     int used;
     int writable;
     char path[VFS_PATH_MAX];
-    const char *type;
+    char type[VFS_MOUNT_TYPE_MAX];
     const struct vfs_ops *ops;
     struct vfs_node *root;
 };
@@ -64,6 +78,7 @@ struct vfs_fd {
     char path[VFS_PATH_MAX];
     uint32_t flags;
     uint64_t offset;
+    struct vfs_node *node;
 };
 
 struct vfs_stats {
@@ -99,6 +114,23 @@ struct vfs {
 };
 
 int vfs_normalize_path(const char *path, char *out);
+int vfs_normalize_path_len(const char *path, size_t length, char *out);
+uint64_t vfs_lock_state(void);
+void vfs_unlock_state(uint64_t flags);
+struct vfs_lock_guard {
+    uint64_t flags;
+};
+static inline void vfs_lock_guard_release(struct vfs_lock_guard *guard)
+{
+    if (guard != 0) {
+        vfs_unlock_state(guard->flags);
+    }
+}
+#define VFS_LOCK_GUARD()                                                     \
+    struct vfs_lock_guard vfs_guard                                          \
+        __attribute__((cleanup(vfs_lock_guard_release))) = {                \
+            vfs_lock_state()                                                 \
+        }
 int vfs_path_split(const char *path, char *parent, char *name);
 size_t vfs_strlen(const char *text);
 int vfs_streq(const char *left, const char *right);
@@ -108,6 +140,8 @@ struct vfs_node *vfs_root(struct vfs *vfs);
 
 struct vfs_node *vfs_node_create(const char *name, enum vfs_node_type type,
                                  uint32_t mode);
+void vfs_node_retain(struct vfs_node *node);
+void vfs_node_release(struct vfs_node *node);
 int vfs_node_add_child(struct vfs_node *parent, struct vfs_node *child);
 struct vfs_node *vfs_node_find_child(struct vfs_node *parent,
                                      const char *name);

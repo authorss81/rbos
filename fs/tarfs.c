@@ -38,6 +38,9 @@ static const struct vfs_ops tarfs_file_ops = {
     tarfs_truncate,
     tarfs_remove,
     0,
+    0,
+    0,
+    0,
     0
 };
 
@@ -251,10 +254,11 @@ static int add_regular_file(struct vfs_node *root, const char *path,
     if (node == 0) {
         return -1;
     }
-    node->ops = &tarfs_file_ops;
     if (size > 0 && vfs_node_set_data(node, data, size) != 0) {
+        vfs_node_release(node);
         return -1;
     }
+    node->ops = &tarfs_file_ops;
     if (vfs_node_add_child(parent, node) != 0) {
         return -1;
     }
