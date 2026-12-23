@@ -156,49 +156,54 @@ implementation detail and prefer `controller_new` / `keyboard_new` aliases.
   per-call cost is independent of queue length; reads normalize the entry they
   consume.
 
-## Checksum-only attestation contract
+## Per-controller HMAC-SHA256 attestation contract
 
-Self-test and lifecycle "attestation" is explicitly **checksum-only**
-(`keyboard_attestation_mode()` returns `"checksum-only"`). `pk_attest_mix`
-(alias `pk_checksum_mix`) remains a deterministic unkeyed corruption checksum.
-`pk_self_test_token` derives a domain-separated 48-bit checksum from
-`self_test_seq` using a public domain string (`PS2_CHECKSUM_DOMAIN`), never a
-hardcoded secret. There are no keyed MAC/HMAC helpers in this simulator; keyed
-checksum helpers were intentionally removed rather than presented as an
-authenticity capability. Byte and checksum helpers validate `pk_is_byte`
-before conversion: `pk_checksum_hash_bytes` and `pk_bytes_from_ints` return
-`0` / empty bytes for fractional, negative, out-of-range, or non-number
-inputs, and `pk_attest_mix` / `pk_self_test_token` reject non-positive or
-fractional sequence numbers plus sequences over `PS2_CHECKSUM_MSG_CAP` bytes.
-These helpers detect corruption and accidental state mismatch only.
-They are **not** an authenticity or anti-forgery boundary: simulator state is
-constructible, so a caller able to write controller/keyboard fields can
-recompute any checksum. Real kernels must keep lifecycle state and any
-authenticity root outside unprivileged reach; host-provided hardware entropy or
-a TPM/measured-boot attestation is required if authenticity is needed.
-Count comparisons use the fixed-iteration `pk_count_eq_ct` helper (probe helper
-`pk_count_eq_ct_probe` exposes the full `PS2_BIT_INDEX_MAX + 1` iteration count
-for tests) rather than `is`. This is a checksum comparison helper, not a MAC or
-authenticity primitive. `pk_bytes_from_ints` and `pk_checksum_hash_bytes` bind
-inputs to `PS2_CHECKSUM_MSG_CAP` bytes and fail closed with empty bytes / zero for
-over-cap, non-integer, or non-byte inputs; `pk_byte_xor` rejects out-of-range
-operands instead of truncating them to 8 bits. `pk_clamped_index` validates the
-total bound as well as the index and returns `0` for malformed totals. Text
-normalization and scrubbing treat caps `<= 0` as fail-closed empty output
-without scanning attacker input; multibyte UTF-8 characters are never split at
-byte caps and dropped/truncated counts are consistently codepoint counts while
-all cap comparisons and `pk_text_is_ascii` use explicit UTF-8 byte inspection.
-- `keyboard_fail_closed` (used by every failed `keyboard_init` branch and
-  direct failure paths) clears stale queue/queue_index/inbox/events/typed/
-  verified buffers, pause/extended/break/parser state, modifiers/pressed/leds,
-  attestation fields and `gate_fail_sig`, and resets controller
-  out/out_index/response_flags/pending/inbuf/bat_pending/overrun/
-  last_was_command/self_test_ok/self_test_token while disabling IRQ and
-  keyboard and setting config to 16. A failed re-init therefore cannot leave
-  stale controller, queue, pause, or gate state, and a later controller enable
-  command cannot bypass the fail-closed decode/send gates; successful init also
-  zeroes `gate_fail_sig`.
+Self-test and lifecycle attestation uses `keyboard_attestation_mode() ==
+"hmac-sha256"`. Each controller created by `controller_new()` receives a fresh
+public per-instance nonce from host randomness (`uuid.generate`, bounded to
+printable ASCII 16..64 bytes with a valid <=64-byte fallback) that is preserved
+by controller copies/clones and validated on sanitize. No key material is
+stored in controller records, copies, or stats: the per-controller HMAC key is
+derived internally from a module-private root secret and the nonce. There is no
+hardcoded key, no hardcoded IPAD/OPAD pad table, and no public helper that
+mints a token from a sequence number: the legacy `pk_self_test_token(seq)` hook
+always returns `0`. Controller self-test computes a full 32-byte domain-separated
+HMAC-SHA256 tag stored as `self_test_tag`; the 48-bit `self_test_token` is a
+bounded compatibility/display projection of that tag and is also validated
+against the derived tag. Attestation checks recompute the expected tag/key
+internally and compare full-length tags with `pk_bytes_eq_ct` (and counts with
+`pk_count_eq_ct`). Swapping the nonce, changing the sequence, replaying a tag or
+token from another controller, or truncating the tag fails closed. Simulator
+controller state is still constructible in-process, so real kernels must keep
+lifecycle state and any hardware authenticity root outside unprivileged reach.
 
+- `pk_controller_attest_material` is strict: it delegates to
+  `pk_controller_attest_fields_ok` and rejects bare `self_test_ok`/sequence/
+  token claims, legacy checksum tokens, malformed shapes, tampered/mismatched
+  full tags, and state-capture tag mismatches. Capture/state tags are full
+  32-byte keyed HMAC tags verified through `pk_controller_attest_cap_ok`.
+- `pk_count_eq_ct` always delegates to the fixed-iteration
+  `pk_count_eq_ct_probe` (`PS2_BIT_INDEX_MAX + 1` probes) with no equal-input
+  early exit; `pk_bytes_eq_ct_probe` similarly runs all 32 byte probes for valid
+  and malformed inputs. Trust-path token, tag, MAC-count, and attestation-state
+  comparisons use these helpers rather than `is`.
+- Keyed MAC primitives validate every input byte before hashing:
+  `pk_attest_hmac_fixed_fast`, `pk_attest_mac_bytes`, `pk_hmac_sha256`,
+  `pk_sha256_bytes`, and `pk_attest_mac_count` reject non-lists, missing/
+  fractional/NaN/negative/out-of-range bytes, invalid tags, and over-cap
+  messages with empty bytes or `0` instead of coercing them.
+- `pk_attest_mix` (alias `pk_checksum_mix`) remains a deterministic unkeyed
+  diagnostic checksum, `pk_checksum_hash_bytes` and `pk_bytes_from_ints` bound
+  and byte-validate their inputs, and `pk_byte_xor` rejects out-of-range
+  operands. Text normalization and scrubbing treat caps `<= 0` as fail-closed
+  empty output without scanning attacker input; multibyte UTF-8 characters are
+  never split at byte caps and dropped/truncated counts are consistently
+  codepoint counts while all cap comparisons and `pk_text_is_ascii` use explicit
+  UTF-8 byte inspection.
+- Keypad translation is deterministic in both scancode sets: `pk_shift_char`
+  maps `keypad_0`..`keypad_9`, `keypad_decimal`, `keypad_add`, `keypad_sub`,
+  `keypad_mul`, `keypad_div`, and `keypad_enter` to printable/control text just
+  like `pk_base_char`, so Shift+keypad keys emit text instead of dropping input.
 ## Queue monotonicity and hot-path bounds
 
 - Queue head trimming is centralized in `pk_queue_drop_head`: it removes only
