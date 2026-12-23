@@ -6,6 +6,8 @@
 #include "ramfs.h"
 #include "smp.h"
 
+static int mode_executable(uint32_t mode);
+
 static struct smp_spinlock vfs_state_lock_word;
 static volatile uint32_t vfs_state_lock_owner;
 static volatile uint32_t vfs_state_lock_depth;
@@ -73,42 +75,94 @@ static size_t copy_string(char *destination, size_t capacity,
     return index;
 }
 
+/*
+ * All user-facing string helpers are deliberately bounded.  A missing NUL
+ * within the VFS maximum is treated as an invalid/overlong string rather
+ * than walking off the end of the caller's buffer.
+ */
+static int bounded_string_length(const char *text, size_t maximum,
+                                 size_t *out_length)
+{
+    size_t index;
+
+    if (text == 0 || out_length == 0) {
+        return -1;
+    }
+    for (index = 0; index < maximum; ++index) {
+        if (text[index] == '\0') {
+            *out_length = index;
+            return 0;
+        }
+    }
+    return -1;
+}
+
 size_t vfs_strlen(const char *text)
 {
     size_t length = 0;
 
-    if (text == 0) {
-        return 0;
+    if (bounded_string_length(text, VFS_PATH_MAX, &length) != 0) {
+        return VFS_PATH_MAX;
     }
-
-    while (text[length] != '\0') {
-        ++length;
-    }
-
     return length;
 }
 
 int vfs_streq(const char *left, const char *right)
 {
-    size_t index = 0;
+    size_t index;
 
     if (left == 0 || right == 0) {
         return 0;
     }
 
-    while (left[index] != '\0' && right[index] != '\0') {
+    for (index = 0; index < VFS_PATH_MAX; ++index) {
         if (left[index] != right[index]) {
             return 0;
         }
-        ++index;
+        if (left[index] == '\0') {
+            return 1;
+        }
     }
 
-    return left[index] == right[index];
+    return 0;
 }
 
 static int utf8_continuation(unsigned char value)
 {
     return value >= 0x80u && value <= 0xBFu;
+}
+
+static int unicode_control_rejected(uint32_t cp)
+{
+    if (cp < 0x20u || cp == 0x7Fu) {
+        return 1;
+    }
+    /* C1 controls U+0080..U+009F. */
+    if (cp >= 0x80u && cp <= 0x9Fu) {
+        return 1;
+    }
+    /* Soft hyphen / format controls. */
+    if (cp == 0x00ADu || cp == 0x061Cu || cp == 0x180Eu) {
+        return 1;
+    }
+    /* Zero width and bidi embedding/override/isolate controls. */
+    if (cp >= 0x200Bu && cp <= 0x200Fu) {
+        return 1;
+    }
+    /* Line and paragraph separators plus bidi formatting block. */
+    if (cp >= 0x2028u && cp <= 0x202Eu) {
+        return 1;
+    }
+    if (cp >= 0x2060u && cp <= 0x206Fu) {
+        return 1;
+    }
+    if (cp == 0xFEFFu || (cp >= 0xFFF9u && cp <= 0xFFFBu)) {
+        return 1;
+    }
+    if (cp == 0xE0001u || (cp >= 0xE0020u && cp <= 0xE007Fu)) {
+        return 1;
+    }
+    return 0;
 }
 
 static int path_bytes_valid(const char *text, size_t length)
@@ -117,11 +171,13 @@ static int path_bytes_valid(const char *text, size_t length)
 
     while (index < length) {
         unsigned char value = (unsigned char)text[index];
+        uint32_t cp;
+        size_t width;
 
-        if (value < 0x20u || value == 0x7Fu) {
-            return 0;
-        }
         if (value < 0x80u) {
+            if (unicode_control_rejected(value) != 0) {
+                return 0;
+            }
             ++index;
             continue;
         }
@@ -130,10 +186,10 @@ static int path_bytes_valid(const char *text, size_t length)
                 utf8_continuation((unsigned char)text[index + 1u]) == 0) {
                 return 0;
             }
-            index += 2u;
-            continue;
-        }
-        if (value == 0xE0u) {
+            cp = ((uint32_t)(value & 0x1Fu) << 6) |
+                 (uint32_t)((unsigned char)text[index + 1u] & 0x3Fu);
+            width = 2u;
+        } else if (value == 0xE0u) {
             unsigned char second;
 
             if (index + 2u >= length) {
@@ -144,20 +200,22 @@ static int path_bytes_valid(const char *text, size_t length)
                 utf8_continuation((unsigned char)text[index + 2u]) == 0) {
                 return 0;
             }
-            index += 3u;
-            continue;
-        }
-        if ((value >= 0xE1u && value <= 0xECu) ||
-            (value >= 0xEEu && value <= 0xEFu)) {
+            cp = ((uint32_t)(value & 0x0Fu) << 12) |
+                 ((uint32_t)(second & 0x3Fu) << 6) |
+                 (uint32_t)((unsigned char)text[index + 2u] & 0x3Fu);
+            width = 3u;
+        } else if ((value >= 0xE1u && value <= 0xECu) ||
+                   (value >= 0xEEu && value <= 0xEFu)) {
             if (index + 2u >= length ||
                 utf8_continuation((unsigned char)text[index + 1u]) == 0 ||
                 utf8_continuation((unsigned char)text[index + 2u]) == 0) {
                 return 0;
             }
-            index += 3u;
-            continue;
-        }
-        if (value == 0xEDu) {
+            cp = ((uint32_t)(value & 0x0Fu) << 12) |
+                 ((uint32_t)((unsigned char)text[index + 1u] & 0x3Fu) << 6) |
+                 (uint32_t)((unsigned char)text[index + 2u] & 0x3Fu);
+            width = 3u;
+        } else if (value == 0xEDu) {
             unsigned char second;
 
             if (index + 2u >= length) {
@@ -168,10 +226,11 @@ static int path_bytes_valid(const char *text, size_t length)
                 utf8_continuation((unsigned char)text[index + 2u]) == 0) {
                 return 0;
             }
-            index += 3u;
-            continue;
-        }
-        if (value == 0xF0u) {
+            cp = ((uint32_t)(value & 0x0Fu) << 12) |
+                 ((uint32_t)(second & 0x3Fu) << 6) |
+                 (uint32_t)((unsigned char)text[index + 2u] & 0x3Fu);
+            width = 3u;
+        } else if (value == 0xF0u) {
             unsigned char second;
 
             if (index + 3u >= length) {
@@ -183,20 +242,24 @@ static int path_bytes_valid(const char *text, size_t length)
                 utf8_continuation((unsigned char)text[index + 3u]) == 0) {
                 return 0;
             }
-            index += 4u;
-            continue;
-        }
-        if (value >= 0xF1u && value <= 0xF3u) {
+            cp = ((uint32_t)(value & 0x07u) << 18) |
+                 ((uint32_t)(second & 0x3Fu) << 12) |
+                 ((uint32_t)((unsigned char)text[index + 2u] & 0x3Fu) << 6) |
+                 (uint32_t)((unsigned char)text[index + 3u] & 0x3Fu);
+            width = 4u;
+        } else if (value >= 0xF1u && value <= 0xF3u) {
             if (index + 3u >= length ||
                 utf8_continuation((unsigned char)text[index + 1u]) == 0 ||
                 utf8_continuation((unsigned char)text[index + 2u]) == 0 ||
                 utf8_continuation((unsigned char)text[index + 3u]) == 0) {
                 return 0;
             }
-            index += 4u;
-            continue;
-        }
-        if (value == 0xF4u) {
+            cp = ((uint32_t)(value & 0x07u) << 18) |
+                 ((uint32_t)((unsigned char)text[index + 1u] & 0x3Fu) << 12) |
+                 ((uint32_t)((unsigned char)text[index + 2u] & 0x3Fu) << 6) |
+                 (uint32_t)((unsigned char)text[index + 3u] & 0x3Fu);
+            width = 4u;
+        } else if (value == 0xF4u) {
             unsigned char second;
 
             if (index + 3u >= length) {
@@ -208,10 +271,18 @@ static int path_bytes_valid(const char *text, size_t length)
                 utf8_continuation((unsigned char)text[index + 3u]) == 0) {
                 return 0;
             }
-            index += 4u;
-            continue;
+            cp = ((uint32_t)(value & 0x07u) << 18) |
+                 ((uint32_t)(second & 0x3Fu) << 12) |
+                 ((uint32_t)((unsigned char)text[index + 2u] & 0x3Fu) << 6) |
+                 (uint32_t)((unsigned char)text[index + 3u] & 0x3Fu);
+            width = 4u;
+        } else {
+            return 0;
         }
-        return 0;
+        if (unicode_control_rejected(cp) != 0) {
+            return 0;
+        }
+        index += width;
     }
 
     return 1;
@@ -222,12 +293,10 @@ static int name_valid(const char *name)
     size_t length;
     size_t index;
 
-    if (name == 0) {
+    if (bounded_string_length(name, VFS_NAME_MAX, &length) != 0) {
         return 0;
     }
-
-    length = vfs_strlen(name);
-    if (length == 0 || length >= VFS_NAME_MAX) {
+    if (length == 0) {
         return 0;
     }
     if (vfs_streq(name, ".") || vfs_streq(name, "..")) {
@@ -385,7 +454,12 @@ static int normalize_path_internal(const char *path, size_t length, char *out,
 
 int vfs_normalize_path(const char *path, char *out)
 {
-    return normalize_path_internal(path, vfs_strlen(path), out, 0, 0);
+    size_t length;
+
+    if (bounded_string_length(path, VFS_PATH_MAX, &length) != 0) {
+        return -1;
+    }
+    return normalize_path_internal(path, length, out, 0, 0);
 }
 
 int vfs_normalize_path_len(const char *path, size_t length, char *out)
@@ -398,7 +472,12 @@ int vfs_normalize_path_len(const char *path, size_t length, char *out)
 
 static int normalize_vfs_path(struct vfs *vfs, const char *path, char *out)
 {
-    return normalize_path_internal(path, vfs_strlen(path), out, vfs, 1);
+    size_t length;
+
+    if (bounded_string_length(path, VFS_PATH_MAX, &length) != 0) {
+        return -1;
+    }
+    return normalize_path_internal(path, length, out, vfs, 1);
 }
 
 int vfs_path_split(const char *path, char *parent, char *name)
@@ -605,12 +684,13 @@ struct vfs_node *vfs_node_lookup(struct vfs_node *root, const char *path)
     char normalized[VFS_PATH_MAX];
     char segment[VFS_NAME_MAX];
     struct vfs_node *current = root;
+    size_t path_length = 0;
     size_t index = 0;
     uint64_t lock_flags;
 
     if (root == 0 ||
-        normalize_path_internal(path, vfs_strlen(path), normalized, 0, 1) !=
-            0) {
+        bounded_string_length(path, VFS_PATH_MAX, &path_length) != 0 ||
+        normalize_path_internal(path, path_length, normalized, 0, 1) != 0) {
         return 0;
     }
     lock_flags = vfs_lock_state();
@@ -639,7 +719,8 @@ struct vfs_node *vfs_node_lookup(struct vfs_node *root, const char *path)
             vfs_unlock_state(lock_flags);
             return 0;
         }
-        if (current->type != VFS_NODE_DIR) {
+        if (current->type != VFS_NODE_DIR ||
+            mode_executable(current->mode) == 0) {
             vfs_unlock_state(lock_flags);
             return 0;
         }
@@ -994,6 +1075,11 @@ static int mode_writable(uint32_t mode)
     return (mode & 0222u) != 0;
 }
 
+static int mode_executable(uint32_t mode)
+{
+    return (mode & 0111u) != 0;
+}
+
 static int normalize_open_flags(uint32_t *flags)
 {
     uint32_t value;
@@ -1059,13 +1145,6 @@ static void node_attach_fs(struct vfs_node *node, struct vfs_node *root)
     if (node->ops != 0 && node->ops->retain != 0) {
         node->ops->retain(node);
     }
-}
-
-static int starts_with_component(const char *path, const char *prefix)
-{
-    size_t length = vfs_strlen(prefix);
-
-    return length > 0 && starts_with(path, prefix) && path[length] == '/';
 }
 
 static const struct vfs_mount *resolve_mount(struct vfs *vfs,
@@ -1154,6 +1233,19 @@ int vfs_mount(struct vfs *vfs, const char *path, struct vfs_node *root,
         return -1;
     }
 
+    for (index = 0; index < VFS_MAX_MOUNTS; ++index) {
+        struct vfs_mount *existing = &vfs->mounts[index];
+
+        if (existing->used == 0 || existing->root == 0) {
+            continue;
+        }
+        if (existing->root == root ||
+            (root->fs_data != 0 &&
+             existing->root->fs_data == root->fs_data)) {
+            return -1;
+        }
+    }
+
     /* The mount table owns its own reference to the root. */
     vfs_node_retain(root);
     for (index = 0; index < VFS_MAX_MOUNTS; ++index) {
@@ -1162,8 +1254,11 @@ int vfs_mount(struct vfs *vfs, const char *path, struct vfs_node *root,
         if (existing->used == 0) {
             continue;
         }
-        if (vfs_streq(existing->path, normalized) ||
-            starts_with_component(existing->path, normalized)) {
+        /*
+         * Replacing a mount path replaces only that mount.  Descendant
+         * mounts are independent registrations and must remain visible.
+         */
+        if (vfs_streq(existing->path, normalized)) {
             struct vfs_node *old_root = existing->root;
 
             memset(existing, 0, sizeof(*existing));
@@ -1213,7 +1308,15 @@ struct vfs_node *vfs_lookup(struct vfs *vfs, const char *path)
     }
 
     (void)resolve_mount(vfs, normalized, &root, &relative, &ops);
-    return vfs_node_lookup(root, relative);
+    {
+        struct vfs_node *node = vfs_node_lookup(root, relative);
+
+        if (node != 0 && node->type == VFS_NODE_DIR &&
+            mode_executable(node->mode) == 0) {
+            return 0;
+        }
+        return node;
+    }
 }
 
 int vfs_mkdir(struct vfs *vfs, const char *path, uint32_t mode)
@@ -1251,7 +1354,9 @@ int vfs_mkdir(struct vfs *vfs, const char *path, uint32_t mode)
     }
 
     parent = vfs_node_lookup(root, parent_path);
-    if (parent == 0 || parent->type != VFS_NODE_DIR) {
+    if (parent == 0 || parent->type != VFS_NODE_DIR ||
+        mode_executable(parent->mode) == 0 ||
+        mode_writable(parent->mode) == 0) {
         return -1;
     }
 
@@ -1372,7 +1477,9 @@ int vfs_create(struct vfs *vfs, const char *path, uint32_t mode)
     }
 
     parent = vfs_node_lookup(root, parent_path);
-    if (parent == 0 || parent->type != VFS_NODE_DIR) {
+    if (parent == 0 || parent->type != VFS_NODE_DIR ||
+        mode_executable(parent->mode) == 0 ||
+        mode_writable(parent->mode) == 0) {
         return -1;
     }
 
@@ -1407,14 +1514,21 @@ static int restore_file_content(struct vfs_node *node, uint64_t old_size,
         node->ops->write == 0) {
         return -1;
     }
+    /*
+     * Never mutate a restore path when no backup exists.  A failed rollback
+     * must not truncate or otherwise corrupt the surviving file.
+     */
+    if (old_size != 0 && backup == 0) {
+        return -1;
+    }
+    if (old_size > 0 && old_size > 0xFFFFFFFFULL) {
+        return -1;
+    }
     if (node->ops->truncate(node, old_size) != 0) {
         return -1;
     }
     if (old_size == 0) {
         return 0;
-    }
-    if (backup == 0 || old_size > 0xFFFFFFFFULL) {
-        return -1;
     }
     if (node->ops->write(node, 0, backup, (uint32_t)old_size,
                          &restored) != 0 ||
@@ -1428,7 +1542,10 @@ int vfs_write_file(struct vfs *vfs, const char *path, const void *data,
                    uint32_t length)
 {
     char normalized[VFS_PATH_MAX];
+    char parent_path[VFS_PATH_MAX];
+    char name[VFS_NAME_MAX];
     struct vfs_node *node;
+    struct vfs_node *parent;
     struct vfs_node *mount_root;
     const char *relative;
     const struct vfs_ops *mount_ops;
@@ -1446,6 +1563,18 @@ int vfs_write_file(struct vfs *vfs, const char *path, const void *data,
     }
     if ((uint64_t)length > VFS_MAX_FILE_BYTES ||
         (length > 0 && data == 0)) {
+        return -1;
+    }
+    if (vfs_streq(normalized, "/")) {
+        return -1;
+    }
+    if (vfs_path_split(normalized, parent_path, name) != 0) {
+        return -1;
+    }
+    parent = vfs_lookup(vfs, parent_path);
+    if (parent == 0 || parent->type != VFS_NODE_DIR ||
+        mode_executable(parent->mode) == 0 ||
+        mode_writable(parent->mode) == 0) {
         return -1;
     }
 
@@ -1483,15 +1612,20 @@ int vfs_write_file(struct vfs *vfs, const char *path, const void *data,
     old_size = node->size;
     has_truncate = node->type == VFS_NODE_FILE &&
                    node->ops->truncate != 0;
-    if (has_truncate) {
-        if (node->ops->truncate(node, old_size) != 0) {
+    if (has_truncate && old_size > 0) {
+        /*
+         * We only perform transactional overwrite when the complete old
+         * payload fits in the journal buffer and can be read back.  Reject
+         * before any mutation instead of claiming atomicity we cannot honor.
+         */
+        if (old_size > VFS_TX_BACKUP_LIMIT || node->ops->read == 0 ||
+            old_size > 0xFFFFFFFFULL) {
             if (created != 0) {
                 (void)vfs_unlink(vfs, normalized);
             }
             return -1;
         }
-        if (old_size > 0 && old_size <= VFS_TX_BACKUP_LIMIT &&
-            node->ops->read != 0) {
+        {
             uint32_t got = 0;
 
             backup = (uint8_t *)kmalloc((uint32_t)old_size);
@@ -1570,6 +1704,10 @@ int vfs_read_file(struct vfs *vfs, const char *path, void *buffer,
     if (node->ops == 0 || node->ops->read == 0) {
         return -1;
     }
+    /* Refuse to materialize huge sparse files through the helper API. */
+    if (node->size > (1024ULL * 1024ULL)) {
+        return -1;
+    }
     if (node->ops->read(node, 0, buffer, capacity, &read_length) != 0) {
         return -1;
     }
@@ -1584,6 +1722,10 @@ int vfs_read_file(struct vfs *vfs, const char *path, void *buffer,
 int vfs_list(struct vfs *vfs, const char *path, struct vfs_dirent *entries,
              uint32_t capacity, uint32_t *out_count)
 {
+    char normalized_vfs[VFS_PATH_MAX];
+    struct vfs_node *root;
+    const char *relative;
+    const struct vfs_ops *ops;
     struct vfs_node *node;
     struct vfs_node *cursor;
     uint32_t count = 0;
@@ -1594,7 +1736,11 @@ int vfs_list(struct vfs *vfs, const char *path, struct vfs_dirent *entries,
     }
     *out_count = 0;
 
-    node = vfs_lookup(vfs, path);
+    if (vfs == 0 || normalize_vfs_path(vfs, path, normalized_vfs) != 0) {
+        return -1;
+    }
+    (void)resolve_mount(vfs, normalized_vfs, &root, &relative, &ops);
+    node = vfs_node_lookup(root, relative);
     if (node == 0 || node->type != VFS_NODE_DIR ||
         mode_readable(node->mode) == 0) {
         return -1;
@@ -1652,7 +1798,9 @@ int vfs_unlink(struct vfs *vfs, const char *path)
     }
 
     parent = vfs_node_lookup(root, parent_path);
-    if (parent == 0 || parent->type != VFS_NODE_DIR) {
+    if (parent == 0 || parent->type != VFS_NODE_DIR ||
+        mode_executable(parent->mode) == 0 ||
+        mode_writable(parent->mode) == 0) {
         return -1;
     }
 

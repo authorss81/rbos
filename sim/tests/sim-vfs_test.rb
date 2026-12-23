@@ -1,7 +1,7 @@
 test "vfs: path canonicalization normalizes dots and slashes"
     import SimVfs
     expect SimVfs.normalize_path("/") to be "/"
-    expect SimVfs.normalize_path("") to be "/"
+    expect SimVfs.normalize_path("") to be ""
     expect SimVfs.normalize_path("foo") to be "/foo"
     expect SimVfs.normalize_path("/foo/bar") to be "/foo/bar"
     expect SimVfs.normalize_path("/foo//bar///baz") to be "/foo/bar/baz"

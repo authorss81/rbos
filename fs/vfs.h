@@ -6,7 +6,7 @@
 
 #define VFS_NAME_MAX 64
 #define VFS_PATH_MAX 256
-#define VFS_MAX_MOUNTS 8
+#define VFS_MAX_MOUNTS 16
 #define VFS_MAX_FDS 16
 #define VFS_MAX_SEGMENTS 32
 #define VFS_MAX_DIR_ENTRIES 256

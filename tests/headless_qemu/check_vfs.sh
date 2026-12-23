@@ -57,7 +57,8 @@ require_marker "$LOG1" 'RBOS_L5_TMPFS_UNLINK_OK BYTES=0' 'TmpFS unlink did not r
 require_marker "$LOG1" 'RBOS_L5_TMPFS_OK' 'TmpFS layer did not complete'
 require_marker "$LOG1" 'RBOS_L5_TMPFS_ADVERSARIAL_OK' 'TmpFS adversarial quota/reclamation/fd checks failed'
 require_marker "$LOG1" 'RBOS_L5_VFS_PATHS_OK' 'VFS strict path validation checks failed'
-require_marker "$LOG1" 'RBOS_L5_VFS_MOUNT_REPLACE_OK' 'VFS descendant mount cleanup checks failed'
+require_marker "$LOG1" 'RBOS_L5_TMPFS_VFS_HARDENING_OK CHECKS=8' 'TmpFS/VFS hardening assertions failed'
+require_marker "$LOG1" 'RBOS_L5_VFS_MOUNT_REPLACE_OK' 'VFS descendant mount preservation checks failed'
 require_marker "$LOG1" 'RBOS_L5_DEVFS_MODE_OK' 'DevFS mode permission checks failed'
 require_marker "$LOG1" 'RBOS_L5_DEVFS_OK' 'DevFS device nodes were not mounted'
 require_marker "$LOG1" 'RBOS_L5_VFS_MOUNT_OK' 'VFS mount layer did not register mounts'
@@ -71,6 +72,27 @@ require_marker "$LOG1" 'RBOS_L5_SIMPLEFS_READ_OK' 'SimpleFS file read failed'
 require_marker "$LOG1" 'RBOS_L5_SIMPLEFS_LIST_OK' 'SimpleFS directory listing failed'
 require_marker "$LOG1" 'RBOS_L5_SIMPLEFS_OK FRESH=1' 'SimpleFS fresh mount marker missing'
 require_marker "$LOG1" 'RBOS_L5_BOOT_OK' 'Layer 5 boot marker missing'
+
+if ! grep -Eq 'RBOS_L5_TMPFS_QUOTA_OK BYTES=8 MAX=8' "$LOG1"; then
+    echo "[FAIL] TmpFS quota accounting exact marker mismatch" >&2
+    cat "$LOG1" >&2
+    exit 1
+fi
+if ! grep -Eq 'RBOS_L5_TMPFS_UNLINK_OK BYTES=0' "$LOG1"; then
+    echo "[FAIL] TmpFS unlink reclaim exact marker mismatch" >&2
+    cat "$LOG1" >&2
+    exit 1
+fi
+if ! grep -Eq 'RBOS_L5_TMPFS_VFS_HARDENING_OK CHECKS=8' "$LOG1"; then
+    echo "[FAIL] TmpFS/VFS hardening check count mismatch" >&2
+    cat "$LOG1" >&2
+    exit 1
+fi
+if grep -q 'RBOS_L5_FAIL' "$LOG1"; then
+    echo "[FAIL] Layer 5 self-test reported a failure" >&2
+    cat "$LOG1" >&2
+    exit 1
+fi
 
 run_boot "$LOG2"
 
