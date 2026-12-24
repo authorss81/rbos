@@ -263,6 +263,33 @@ void kfree(void *memory)
     heap_free_insert((uintptr_t)header, (size_t)header->total);
 }
 
+int heap_pointer_valid(const void *memory, size_t minimum_size)
+{
+    uintptr_t user;
+    const struct heap_header *header;
+
+    if (heap_ready == 0 || memory == 0) {
+        return 0;
+    }
+    user = (uintptr_t)memory;
+    if (user < heap_base + HEAP_HEADER_SIZE ||
+        user >= heap_base + heap_size) {
+        return 0;
+    }
+    if ((user & (HEAP_ALIGNMENT - 1u)) != 0) {
+        return 0;
+    }
+    header = (const struct heap_header *)(user - HEAP_HEADER_SIZE);
+    if (header->magic != HEAP_MAGIC ||
+        header->total < HEAP_HEADER_SIZE || header->total > heap_size ||
+        header->size < minimum_size || header->size > heap_size ||
+        header->align < HEAP_ALIGNMENT || header->align > heap_size ||
+        (header->align & (header->align - 1u)) != 0) {
+        return 0;
+    }
+    return 1;
+}
+
 size_t heap_free_space(void)
 {
     size_t total;

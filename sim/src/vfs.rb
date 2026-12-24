@@ -19,6 +19,10 @@ module SimVfs
     constant MAX_FILE_EXTENTS to 256
 
     set VFS_FS_SERIAL to 0
+    set UTF8_NON_ASCII_PATTERN to "[" + bytes_text([194, 128]) + "-" + bytes_text([244, 143, 191, 191]) + "]"
+    set UTF8_2_BYTE_PATTERN to "[" + bytes_text([194, 128]) + "-" + bytes_text([223, 191]) + "]"
+    set UTF8_3_BYTE_PATTERN to "[" + bytes_text([224, 160, 128]) + "-" + bytes_text([239, 191, 191]) + "]"
+    set UTF8_4_BYTE_PATTERN to "[" + bytes_text([240, 144, 128, 128]) + "-" + bytes_text([244, 143, 191, 191]) + "]"
 
     to list_set(v001_items, v001_index, v001_value)
         set v001_out to []
@@ -77,7 +81,17 @@ module SimVfs
         if is_text(v005_s) is no then
             give back 0 - 1
         end
-        give back length(bytes_from_text(v005_s))
+        set v005_n to length(v005_s)
+        if v005_n is 0 then
+            give back 0
+        end
+        if regex_is_match(v005_s, UTF8_NON_ASCII_PATTERN) is no then
+            give back v005_n
+        end
+        set v005_n2 to v005_n - length(regex_replace(v005_s, UTF8_2_BYTE_PATTERN, ""))
+        set v005_n3 to v005_n - length(regex_replace(v005_s, UTF8_3_BYTE_PATTERN, ""))
+        set v005_n4 to v005_n - length(regex_replace(v005_s, UTF8_4_BYTE_PATTERN, ""))
+        give back v005_n + v005_n2 + v005_n3 * 2 + v005_n4 * 3
     end
 
     to str_len(v006_s)
@@ -788,7 +802,11 @@ module SimVfs
         if is_record(v123_extent) is no then
             give back v123_extent
         end
-        give back {start: v123_extent.start, data: v123_extent.data}
+        set v123_len_field to nothing
+        if is_whole_number(v123_extent.len) is yes then
+            set v123_len_field to v123_extent.len
+        end
+        give back {start: v123_extent.start, data: v123_extent.data, len: v123_len_field}
     end
 
     to blocks_clone(v124_blocks)
@@ -4156,6 +4174,22 @@ module SimVfs
         give back tmpfs_new_with(TMPFS_DEFAULT_MAX_BYTES, TMPFS_DEFAULT_MAX_INODES)
     end
 
+    to tmpfs_default_max_bytes()
+        give back TMPFS_DEFAULT_MAX_BYTES
+    end
+
+    to tmpfs_default_max_inodes()
+        give back TMPFS_DEFAULT_MAX_INODES
+    end
+
+    to tmpfs_max_bytes_limit()
+        give back TMPFS_MAX_BYTES_LIMIT
+    end
+
+    to tmpfs_max_inodes_limit()
+        give back TMPFS_MAX_INODES_LIMIT
+    end
+
     to tmpfs_mount_with(v082_vfs, v082_path, v082_bytes_limit, v082_inode_limit)
         set v082_newfs to tmpfs_new_with(v082_bytes_limit, v082_inode_limit)
         give back fs_mount(v082_vfs, v082_path, v082_newfs)
@@ -4796,5 +4830,5 @@ module SimVfs
         give back fs_stat(v111_vfs, v111_path)
     end
 
-    export list_set, clamp_nonneg, str_len, str_slice, starts_with, path_is_abs, normalize_path, path_join, path_parent, path_basename, path_parts, inode_is_dir, inode_is_file, inode_is_dev, dir_has_child, fs_lookup, fs_mkdir_p, fs_mkdir, fs_write_file, fs_mkdev, fs_read_file, fs_unlink, fs_list, new_fd_table, flags_valid, fd_alloc, fd_get, fd_close, fd_set_offset, fs_open, fs_close, fs_read_fd, fs_write_fd, fs_mount, resolve_mount, vfs_update_mount_fs, ramfs_new, tmpfs_new_with, tmpfs_new, tmpfs_mount_with, tmpfs_mount, tmpfs_usage, devfs_new, tarfs_new, vfs_new, vfs_mount, vfs_mkdir, vfs_mkdir_p, vfs_write_file, vfs_unlink, vfs_mkdev, vfs_read_file, vfs_lookup, vfs_list, vfs_open, vfs_close, vfs_read_fd, vfs_write_fd, fs_seek, vfs_seek, make_vfs, vfs_new_default, make_vfs_default, fs_mounted, fs_stat, vfs_stat
+    export list_set, clamp_nonneg, str_len, str_slice, starts_with, path_is_abs, normalize_path, path_join, path_parent, path_basename, path_parts, inode_is_dir, inode_is_file, inode_is_dev, dir_has_child, fs_lookup, fs_mkdir_p, fs_mkdir, fs_write_file, fs_mkdev, fs_read_file, fs_unlink, fs_list, new_fd_table, flags_valid, fd_alloc, fd_get, fd_close, fd_set_offset, fs_open, fs_close, fs_read_fd, fs_write_fd, fs_mount, resolve_mount, vfs_update_mount_fs, ramfs_new, tmpfs_new_with, tmpfs_new, tmpfs_default_max_bytes, tmpfs_default_max_inodes, tmpfs_max_bytes_limit, tmpfs_max_inodes_limit, tmpfs_mount_with, tmpfs_mount, tmpfs_usage, devfs_new, tarfs_new, vfs_new, vfs_mount, vfs_mkdir, vfs_mkdir_p, vfs_write_file, vfs_unlink, vfs_mkdev, vfs_read_file, vfs_lookup, vfs_list, vfs_open, vfs_close, vfs_read_fd, vfs_write_fd, fs_seek, vfs_seek, make_vfs, vfs_new_default, make_vfs_default, fs_mounted, fs_stat, vfs_stat
 end

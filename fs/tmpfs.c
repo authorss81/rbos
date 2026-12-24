@@ -123,7 +123,8 @@ static struct tmpfs_state *tmpfs_state_of(struct vfs_node *node)
 
 static int tmpfs_state_sane(struct tmpfs_state *state)
 {
-    if (state == 0) {
+    if (state == 0 ||
+        heap_pointer_valid(state, sizeof(*state)) == 0) {
         return 0;
     }
     if (state->max_bytes == 0 ||
@@ -142,7 +143,8 @@ static int tmpfs_state_sane(struct tmpfs_state *state)
     if (state->inodes_used < 1 || state->inodes_used > state->max_inodes) {
         return 0;
     }
-    if (state->refs == 0) {
+    if (state->refs == 0 || state->refs == ~(uint64_t)0 ||
+        state->refs < state->inodes_used) {
         return 0;
     }
     if (state->physical_blocks > ~(uint64_t)0 / TMPFS_BLOCK_SIZE ||
@@ -155,6 +157,8 @@ static int tmpfs_state_sane(struct tmpfs_state *state)
     return 1;
 }
 
+static int tmpfs_inode_valid(struct tmpfs_inode *inode, uint64_t size);
+
 static int tmpfs_state_valid(struct tmpfs_state *state, struct vfs_node *node)
 {
     if (tmpfs_state_sane(state) == 0) {
@@ -163,6 +167,9 @@ static int tmpfs_state_valid(struct tmpfs_state *state, struct vfs_node *node)
     if (node != 0) {
         if (node->type != VFS_NODE_DIR && node->type != VFS_NODE_FILE &&
             node->type != VFS_NODE_DEV) {
+            return 0;
+        }
+        if (node->fs_quota_counted != 1u) {
             return 0;
         }
         if (node->type == VFS_NODE_DIR) {
@@ -181,6 +188,13 @@ static int tmpfs_state_valid(struct tmpfs_state *state, struct vfs_node *node)
             if (node->type == VFS_NODE_DEV && node->private != 0) {
                 return 0;
             }
+            if (node->type == VFS_NODE_FILE && node->private != 0) {
+                if (tmpfs_inode_valid(
+                        (struct tmpfs_inode *)node->private,
+                        node->size) == 0) {
+                    return 0;
+                }
+            }
         }
     }
     return 1;
@@ -188,10 +202,80 @@ static int tmpfs_state_valid(struct tmpfs_state *state, struct vfs_node *node)
 
 static struct tmpfs_inode *tmpfs_inode_of(struct vfs_node *node)
 {
-    if (node == 0 || node->type != VFS_NODE_FILE) {
+    if (node == 0 || node->type != VFS_NODE_FILE ||
+        heap_pointer_valid(node->private, sizeof(struct tmpfs_inode)) == 0) {
         return 0;
     }
     return (struct tmpfs_inode *)node->private;
+}
+
+static int tmpfs_radix_valid(struct tmpfs_radix *node, int shift,
+                             uint64_t base_index, uint64_t max_blocks,
+                             uint64_t *block_count)
+{
+    uint32_t slot;
+    uint32_t entries = 0;
+
+    if (node == 0 ||
+        heap_pointer_valid(node, sizeof(*node)) == 0) {
+        return 0;
+    }
+    for (slot = 0; slot < TMPFS_RADIX_SLOTS; ++slot) {
+        void *entry = node->slots[slot];
+        uint64_t index;
+
+        if (entry == 0) {
+            continue;
+        }
+        index = base_index +
+                ((uint64_t)slot << (unsigned)(shift >= 0 ? shift : 0));
+        if (index >= max_blocks) {
+            return 0;
+        }
+        if (shift == 0) {
+            struct tmpfs_block *block = (struct tmpfs_block *)entry;
+
+            if (heap_pointer_valid(block, sizeof(*block)) == 0 ||
+                block->index != index || block->data == 0 ||
+                block->next != 0 ||
+                heap_pointer_valid(block->data, TMPFS_BLOCK_SIZE) == 0) {
+                return 0;
+            }
+            (*block_count)++;
+            if (*block_count > max_blocks) {
+                return 0;
+            }
+        } else if (shift < (int)TMPFS_RADIX_SHIFT ||
+                   tmpfs_radix_valid((struct tmpfs_radix *)entry,
+                                     shift - (int)TMPFS_RADIX_SHIFT,
+                                     index, max_blocks,
+                                     block_count) == 0) {
+            return 0;
+        }
+        entries++;
+    }
+    return entries != 0 ? 1 : 0;
+}
+
+static int tmpfs_inode_valid(struct tmpfs_inode *inode, uint64_t size)
+{
+    uint64_t max_blocks;
+    uint64_t block_count = 0;
+
+    if (inode == 0 ||
+        heap_pointer_valid(inode, sizeof(*inode)) == 0 ||
+        inode->root == 0 || size > TMPFS_MAX_FILE_BYTES) {
+        return 0;
+    }
+    max_blocks = (size + TMPFS_BLOCK_SIZE - 1u) / TMPFS_BLOCK_SIZE;
+    if (max_blocks == 0) {
+        return 0;
+    }
+    if (tmpfs_radix_valid(inode->root, (int)TMPFS_RADIX_ROOT_SHIFT,
+                          0, max_blocks, &block_count) == 0) {
+        return 0;
+    }
+    return block_count <= max_blocks ? 1 : 0;
 }
 
 static struct tmpfs_radix *tmpfs_radix_alloc(struct tmpfs_state *state)
@@ -794,6 +878,18 @@ static int tmpfs_write(struct vfs_node *node, uint64_t offset,
                (size_t)(write_end - write_start));
     }
 
+    /*
+     * The temporary rollback list reused block->next while preparing and
+     * inserting blocks.  Persisted radix-tree blocks must always have a
+     * cleared link so structural validation can reject malformed chains.
+     */
+    while (inserted != 0) {
+        struct tmpfs_block *next = inserted->next;
+
+        inserted->next = 0;
+        inserted = next;
+    }
+
     if (new_inode != 0) {
         node->private = inode;
     }
@@ -900,6 +996,9 @@ static int tmpfs_remove(struct vfs_node *node)
         }
         return 0;
     }
+    if (node->type != VFS_NODE_FILE && node->type != VFS_NODE_DEV) {
+        return -1;
+    }
     if (node->type == VFS_NODE_FILE && node->private != 0 &&
         tmpfs_inode_of(node) == 0) {
         return -1;
@@ -941,7 +1040,10 @@ static void tmpfs_retain(struct vfs_node *node)
 static void tmpfs_release(struct vfs_node *node)
 {
     struct tmpfs_state *state;
-    int state_ok;
+    int node_ok;
+    uint64_t refs_before;
+    uint64_t inodes_before;
+    int undercounted;
     VFS_LOCK_GUARD();
 
     if (node == 0) {
@@ -951,62 +1053,52 @@ static void tmpfs_release(struct vfs_node *node)
     if (state == 0) {
         return;
     }
-    state_ok = tmpfs_state_sane(state);
-
-    if (state_ok == 0) {
-        /*
-         * The shared state may be corrupt or still referenced by sibling
-         * nodes. Fail closed: never dereference or free node-private tree
-         * pointers while the shared accounting state is known corrupt.
-         * Drop the node's untrusted references and only release the raw
-         * state allocation once the last reference is gone.
-         */
+    if (heap_pointer_valid(state, sizeof(*state)) == 0) {
         node->private = 0;
         node->fs_accounted_size = 0;
         node->fs_quota_counted = 0;
         node->fs_data = 0;
-        if (state->refs > 0 && state->refs < ~(uint64_t)0) {
-            state->refs--;
-            if (state->refs == 0) {
-                kfree(state);
-            }
-        } else if (state->refs == 0) {
+        return;
+    }
+    node_ok = tmpfs_state_valid(state, node);
+    if (node_ok != 0) {
+        if (node->type == VFS_NODE_FILE && node->private != 0) {
+            struct tmpfs_inode *inode =
+                (struct tmpfs_inode *)node->private;
+
+            node->private = 0;
+            tmpfs_inode_free(state, inode);
+        }
+        state->bytes_used -= node->fs_accounted_size;
+        state->inodes_used--;
+        node->fs_accounted_size = 0;
+        node->fs_quota_counted = 0;
+        node->private = 0;
+        node->fs_data = 0;
+        state->refs--;
+        if (state->refs == 0) {
             kfree(state);
         }
         return;
     }
 
-    if (node->type == VFS_NODE_FILE &&
-        node->private != 0 &&
-        node->size <= TMPFS_MAX_FILE_BYTES &&
-        node->fs_accounted_size == node->size &&
-        node->fs_accounted_size <= state->bytes_used &&
-        node->fs_quota_counted != 0) {
-        struct tmpfs_inode *inode = (struct tmpfs_inode *)node->private;
-
-        node->private = 0;
-        tmpfs_inode_free(state, inode);
-    }
-
-    {
-        uint64_t accounted = node->fs_accounted_size;
-
-        if (accounted > 0 && accounted <= state->bytes_used) {
-            state->bytes_used -= accounted;
-        }
-    }
-    node->fs_accounted_size = 0;
-    if (node->fs_quota_counted != 0) {
-        if (state->inodes_used > 0) {
-            state->inodes_used--;
-        }
-        node->fs_quota_counted = 0;
-    }
+    /*
+     * Fail closed on any malformed node, inode/radix tree, accounting field
+     * or shared state. Never dereference or free untrusted private trees and
+     * never subtract untrusted accounting. Do not free a state that may still
+     * be referenced by live sibling nodes after a refcount undercount.
+     */
+    refs_before = state->refs;
+    inodes_before = state->inodes_used;
+    undercounted = refs_before < inodes_before ? 1 : 0;
     node->private = 0;
+    node->fs_accounted_size = 0;
+    node->fs_quota_counted = 0;
     node->fs_data = 0;
     if (state->refs > 0 && state->refs < ~(uint64_t)0) {
         state->refs--;
-        if (state->refs == 0) {
+        if (state->refs == 0 && undercounted == 0 &&
+            state->inodes_used == 0 && state->bytes_used == 0) {
             kfree(state);
         }
     }

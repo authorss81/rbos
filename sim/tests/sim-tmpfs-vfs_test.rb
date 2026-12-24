@@ -1886,13 +1886,85 @@ end
 
 test "tmpfs-vfs: kernel and sim tmpfs limits remain unified"
     import SimVfs
+    set header to files_read("fs/tmpfs.h")
+    set lines to split(header, "\n")
+    set h_default_bytes to 0
+    set h_default_inodes to 0
+    set h_max_bytes to 0
+    set h_max_inodes to 0
+    for each line in lines
+        if starts_with(line, "#define TMPFS_DEFAULT_MAX_BYTES ") then
+            set expr to replace(line, "#define TMPFS_DEFAULT_MAX_BYTES ", "")
+            set expr to replace(expr, "(", "")
+            set expr to replace(expr, ")", "")
+            set expr to replace(expr, "u", "")
+            set expr to replace(expr, "U", "")
+            set expr to replace(expr, "L", "")
+            set expr to replace(expr, " ", "")
+            set value to 1
+            for each factor in split(expr, "*")
+                set value to value * decimal_to_number(decimal_from_text(factor))
+            end
+            set h_default_bytes to value
+        end
+        if starts_with(line, "#define TMPFS_DEFAULT_MAX_INODES ") then
+            set expr to replace(line, "#define TMPFS_DEFAULT_MAX_INODES ", "")
+            set expr to replace(expr, "(", "")
+            set expr to replace(expr, ")", "")
+            set expr to replace(expr, "u", "")
+            set expr to replace(expr, "U", "")
+            set expr to replace(expr, "L", "")
+            set expr to replace(expr, " ", "")
+            set value to 1
+            for each factor in split(expr, "*")
+                set value to value * decimal_to_number(decimal_from_text(factor))
+            end
+            set h_default_inodes to value
+        end
+        if starts_with(line, "#define TMPFS_MAX_BYTES_LIMIT ") then
+            set expr to replace(line, "#define TMPFS_MAX_BYTES_LIMIT ", "")
+            set expr to replace(expr, "(", "")
+            set expr to replace(expr, ")", "")
+            set expr to replace(expr, "u", "")
+            set expr to replace(expr, "U", "")
+            set expr to replace(expr, "L", "")
+            set expr to replace(expr, " ", "")
+            set value to 1
+            for each factor in split(expr, "*")
+                set value to value * decimal_to_number(decimal_from_text(factor))
+            end
+            set h_max_bytes to value
+        end
+        if starts_with(line, "#define TMPFS_MAX_INODES_LIMIT ") then
+            set expr to replace(line, "#define TMPFS_MAX_INODES_LIMIT ", "")
+            set expr to replace(expr, "(", "")
+            set expr to replace(expr, ")", "")
+            set expr to replace(expr, "u", "")
+            set expr to replace(expr, "U", "")
+            set expr to replace(expr, "L", "")
+            set expr to replace(expr, " ", "")
+            set value to 1
+            for each factor in split(expr, "*")
+                set value to value * decimal_to_number(decimal_from_text(factor))
+            end
+            set h_max_inodes to value
+        end
+    end
+    expect h_default_bytes to be SimVfs.tmpfs_default_max_bytes()
+    expect h_default_inodes to be SimVfs.tmpfs_default_max_inodes()
+    expect h_max_bytes to be SimVfs.tmpfs_max_bytes_limit()
+    expect h_max_inodes to be SimVfs.tmpfs_max_inodes_limit()
+    expect SimVfs.tmpfs_default_max_bytes() to be 1048576
+    expect SimVfs.tmpfs_default_max_inodes() to be 256
+    expect SimVfs.tmpfs_max_bytes_limit() to be 1073741824
+    expect SimVfs.tmpfs_max_inodes_limit() to be 1024
     set fs to SimVfs.tmpfs_new()
-    expect fs.max_bytes to be 1048576
-    expect fs.max_inodes to be 256
+    expect fs.max_bytes to be h_default_bytes
+    expect fs.max_inodes to be h_default_inodes
     expect SimVfs.tmpfs_new_with(0, 0) is nothing to be yes
-    set maxed to SimVfs.tmpfs_new_with(1073741824, 1024)
-    expect maxed.max_bytes to be 1073741824
-    expect maxed.max_inodes to be 1024
+    set maxed to SimVfs.tmpfs_new_with(h_max_bytes, h_max_inodes)
+    expect maxed.max_bytes to be SimVfs.tmpfs_max_bytes_limit()
+    expect maxed.max_inodes to be SimVfs.tmpfs_max_inodes_limit()
     expect SimVfs.tmpfs_new_with(1073741825, 1025) is nothing to be yes
     expect SimVfs.tmpfs_new_with(1073741825, 1024) is nothing to be yes
     expect SimVfs.tmpfs_new_with(1073741824, 1025) is nothing to be yes
