@@ -1886,7 +1886,11 @@ end
 
 test "tmpfs-vfs: kernel and sim tmpfs limits remain unified"
     import SimVfs
-    set header to files_read("fs/tmpfs.h")
+    set header_path to "fs/tmpfs.h"
+    if not files_exists(header_path) then
+        set header_path to "../fs/tmpfs.h"
+    end
+    set header to files_read(header_path)
     set lines to split(header, "\n")
     set h_default_bytes to 0
     set h_default_inodes to 0
