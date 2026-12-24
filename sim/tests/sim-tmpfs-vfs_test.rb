@@ -414,29 +414,40 @@ test "tmpfs-vfs: paths reject nil empty NUL control overlong and overdeep inputs
     expect root_mount.ok to be no
     expect root_mount.reason to be "bad_path"
     expect SimVfs.vfs_lookup(vfs, "/").ok to be yes
-    expect SimVfs.normalize_path("/../../x") to be "/x"
-    expect SimVfs.normalize_path("/a/b/c/../../../../d") to be "/d"
+    expect SimVfs.normalize_path("/../../x") to be ""
+    expect SimVfs.normalize_path("/a/b/c/../../../../d") to be ""
+    expect SimVfs.normalize_path("/a/b/c/../../..") to be "/"
+    expect SimVfs.path_parts("/../x") to be []
     expect SimVfs.fs_write_file(fs, nothing, "x", 420).reason to be "bad_path"
     expect SimVfs.fs_write_file(fs, "/ok.txt", nothing, 420).reason to be "bad_data"
     expect SimVfs.fs_write_file(fs, "/ok.txt", "x", -1).reason to be "bad_mode"
     expect SimVfs.fs_write_file(fs, "/ok.txt", "x", 1.5).reason to be "bad_mode"
 end
 
-test "tmpfs-vfs: invalid limits and numeric arguments fall back or fail safely"
+test "tmpfs-vfs: invalid limits and numeric arguments are rejected explicitly"
     import SimVfs
-    set fs_nil to SimVfs.tmpfs_new_with(nothing, nothing)
-    expect fs_nil.max_bytes to be 1048576
-    expect fs_nil.max_inodes to be 256
-    set fs_neg to SimVfs.tmpfs_new_with(-10, -5)
-    expect fs_neg.max_bytes to be 1048576
-    expect fs_neg.max_inodes to be 256
-    set fs_zero to SimVfs.tmpfs_new_with(0, 0)
-    expect fs_zero.max_bytes to be 1048576
-    set fs_huge to SimVfs.tmpfs_new_with(9007199254740991, 9007199254740991)
-    expect fs_huge.max_bytes to be 1048576
-    expect fs_huge.max_inodes to be 256
-    set fs_float to SimVfs.tmpfs_new_with(10.5, 2.5)
-    expect fs_float.max_bytes to be 1048576
+    expect SimVfs.tmpfs_new_with(nothing, nothing) is nothing to be yes
+    expect SimVfs.tmpfs_new_with(-10, -5) is nothing to be yes
+    expect SimVfs.tmpfs_new_with(0, 0) is nothing to be yes
+    expect SimVfs.tmpfs_new_with(0, 8) is nothing to be yes
+    expect SimVfs.tmpfs_new_with(8, 0) is nothing to be yes
+    expect SimVfs.tmpfs_new_with(9007199254740991, 9007199254740991) is nothing to be yes
+    expect SimVfs.tmpfs_new_with(10.5, 2.5) is nothing to be yes
+    expect SimVfs.tmpfs_new_with(1073741825, 1025) is nothing to be yes
+    expect SimVfs.tmpfs_new_with(1073741824, 1025) is nothing to be yes
+    expect SimVfs.tmpfs_new_with(1073741825, 1024) is nothing to be yes
+    set valid_limits to SimVfs.tmpfs_new_with(1073741824, 1024)
+    expect valid_limits.max_bytes to be 1073741824
+    expect valid_limits.max_inodes to be 1024
+    set vfs to SimVfs.tmpfs_mount(SimVfs.vfs_new(), "/mnt/ok").fs
+    set bad_mount to SimVfs.tmpfs_mount_with(vfs, "/mnt/bad", 0, 8)
+    expect bad_mount.ok to be no
+    expect bad_mount.reason to be "bad_fs"
+    expect SimVfs.vfs_lookup(bad_mount.fs, "/mnt/bad").ok to be no
+    expect SimVfs.vfs_lookup(bad_mount.fs, "/mnt/ok").ok to be yes
+    set bad_mount2 to SimVfs.tmpfs_mount_with(vfs, "/mnt/bad2", 8, 1025)
+    expect bad_mount2.ok to be no
+    expect bad_mount2.reason to be "bad_fs"
     set table to SimVfs.new_fd_table(999999)
     expect table.limit to be 16
     expect length(table.slots) to be 16
@@ -750,6 +761,38 @@ test "tmpfs-vfs: sparse writes stay sparse and bounded reads avoid materializati
     expect rtail.ok to be yes
     expect rtail.data to be "Q"
     expect rtail.eof to be yes
+end
+
+test "tmpfs-vfs: interior writes into extents larger than the materialization bound preserve tails"
+    import SimVfs
+    set big to "a"
+    set big_i to 0
+    while big_i < 20
+        set big to big + big
+        set big_i to big_i + 1
+    end
+    set big to big + "TAIL"
+    expect length(bytes_from_text(big)) to be 1048580
+    set fs to SimVfs.tmpfs_new_with(1073741824, 8)
+    set fs to SimVfs.fs_write_file(fs, "/extent.bin", big, 420).fs
+    expect fs.bytes_used to be 1048580
+    set op to SimVfs.fs_open(fs, "/extent.bin", 2)
+    expect op.ok to be yes
+    set fs to op.fs
+    set sk to SimVfs.fs_seek(fs, op.fd, 1048578)
+    expect sk.ok to be yes
+    set fs to sk.fs
+    set wr to SimVfs.fs_write_fd(fs, op.fd, "Z")
+    expect wr.ok to be yes
+    set fs to wr.fs
+    expect fs.bytes_used to be 1048580
+    expect SimVfs.fs_stat(fs, "/extent.bin").size to be 1048580
+    set tail_sk to SimVfs.fs_seek(fs, op.fd, 1048576)
+    set fs to tail_sk.fs
+    set tail_rd to SimVfs.fs_read_fd(fs, op.fd, 4)
+    expect tail_rd.ok to be yes
+    expect tail_rd.data to be "TAZL"
+    expect tail_rd.eof to be yes
 end
 
 test "tmpfs-vfs: malformed filesystem records are rejected on operation and mount"
@@ -1370,6 +1413,38 @@ test "tmpfs-vfs: descriptor metadata is validated even when unmounted or mounted
     set mt3.slots to mslots3
     set mbad3.fds to mt3
     expect SimVfs.vfs_read_fd(mbad3, vop.fd, 1).reason to be "bad_fs"
+    set vfs to SimVfs.vfs_write_file(vfs, "/mnt/a/y.txt", "other").fs
+    set mbad4 to vbase
+    set mt4 to mbad4.fds
+    set mslots4 to mt4.slots
+    set ment4 to mslots4[vop.fd]
+    set ment4.path to "/mnt/a/y.txt"
+    set ment4.rel_path to "/y.txt"
+    set mslots4 to SimVfs.list_set(mslots4, vop.fd, ment4)
+    set mt4.slots to mslots4
+    set mbad4.fds to mt4
+    expect SimVfs.vfs_read_fd(mbad4, vop.fd, 1).reason to be "bad_fs"
+    set mbad5 to vbase
+    set mt5 to mbad5.fds
+    set mslots5 to mt5.slots
+    set ment5 to mslots5[vop.fd]
+    set ment5.path to "/mnt/a/missing.txt"
+    set ment5.rel_path to "/missing.txt"
+    set mslots5 to SimVfs.list_set(mslots5, vop.fd, ment5)
+    set mt5.slots to mslots5
+    set mbad5.fds to mt5
+    expect SimVfs.vfs_read_fd(mbad5, vop.fd, 1).reason to be "bad_fs"
+    set mbad6 to vbase
+    set mt6 to mbad6.fds
+    set mslots6 to mt6.slots
+    set ment6 to mslots6[vop.fd]
+    set ment6.path to "/mnt/a/other-dead.txt"
+    set ment6.rel_path to "/other-dead.txt"
+    set ment6.inode to SimVfs.list_set([], 0, 0)
+    set mslots6 to SimVfs.list_set(mslots6, vop.fd, ment6)
+    set mt6.slots to mslots6
+    set mbad6.fds to mt6
+    expect SimVfs.vfs_read_fd(mbad6, vop.fd, 1).reason to be "bad_fs"
 end
 
 test "tmpfs-vfs: mountpoints must exist and be directories in the host filesystem"
@@ -1613,8 +1688,7 @@ end
 
 test "tmpfs-vfs: extent fragmentation and inode limits enforce tightened bounds"
     import SimVfs
-    set small_limit to SimVfs.tmpfs_new_with(1073741824, 1025)
-    expect small_limit.max_inodes to be 256
+    expect SimVfs.tmpfs_new_with(1073741824, 1025) is nothing to be yes
     set max_limit to SimVfs.tmpfs_new_with(1073741824, 1024)
     expect max_limit.max_inodes to be 1024
     set e256 to SimVfs.tmpfs_new_with(1073741824, 8)
@@ -1655,4 +1729,340 @@ test "tmpfs-vfs: extent fragmentation and inode limits enforce tightened bounds"
     set e257.bytes_used to 513
     set e257.bytes_peak to 513
     expect SimVfs.fs_lookup(e257, "/e").reason to be "bad_fs"
+end
+
+test "tmpfs-vfs: Unicode allowlist rejects variation selectors format confusables and canonical equivalents"
+    import SimVfs
+    expect SimVfs.normalize_path(bytes_text([47, 97, 239, 184, 143])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 239, 184, 128])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 239, 184, 160])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 239, 184, 175])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 239, 184, 191])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 226, 128, 142])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 226, 128, 174])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 226, 129, 166])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 226, 129, 169])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 208, 176])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 207, 191])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 239, 189, 129])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 226, 132, 170])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 240, 157, 144, 128])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 97, 196, 177])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 99, 97, 102, 101, 204, 129])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 65, 204, 138])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 225, 132, 128, 225, 133, 161])) to be ""
+    expect SimVfs.normalize_path(bytes_text([47, 99, 97, 102, 195, 169])) to be bytes_text([47, 99, 97, 102, 195, 169])
+    expect SimVfs.normalize_path(bytes_text([47, 195, 133])) to be bytes_text([47, 195, 133])
+    expect SimVfs.normalize_path(bytes_text([47, 228, 184, 173])) to be bytes_text([47, 228, 184, 173])
+    expect SimVfs.normalize_path(bytes_text([47, 234, 176, 128])) to be bytes_text([47, 234, 176, 128])
+    set fs to SimVfs.tmpfs_new()
+    set wr1 to SimVfs.fs_write_file(fs, bytes_text([47, 228, 184, 173]), "z", 420)
+    expect wr1.ok to be yes
+    set fs to wr1.fs
+    expect SimVfs.fs_read_file(fs, bytes_text([47, 228, 184, 173])).data to be "z"
+    expect SimVfs.fs_write_file(fs, bytes_text([47, 99, 97, 102, 101, 204, 129]), "spoof", 420).reason to be "bad_path"
+    expect SimVfs.fs_write_file(fs, bytes_text([47, 97, 239, 184, 143]), "spoof", 420).reason to be "bad_path"
+    expect SimVfs.fs_write_file(fs, bytes_text([47, 97, 208, 176]), "spoof", 420).reason to be "bad_path"
+end
+
+test "tmpfs-vfs: deep and malformed clone inputs fail softly without dereferencing nothing"
+    import SimVfs
+    expect SimVfs.inode_clone(nothing) is nothing to be yes
+    expect SimVfs.inode_clone({children: [], blocks: []}) is nothing to be no
+    expect SimVfs.inode_clone({children: "bad", blocks: []}) is nothing to be yes
+    expect SimVfs.inode_clone({children: [], blocks: "bad"}) is nothing to be yes
+    expect SimVfs.mount_clone_depth(nothing, 0) is nothing to be yes
+    expect SimVfs.mount_clone_depth({path: "/m", fs: SimVfs.tmpfs_new()}, 99) is nothing to be yes
+    expect SimVfs.fs_clone(nothing) is nothing to be yes
+    set leaf to {id: 33, kind: "dir", name: "d33", mode: 493, size: 0, data: "", blocks: [], children: [], target: "", dev_expose: no}
+    set chain to leaf
+    set depth_i to 33
+    while depth_i > 0
+        set chain_parent to {id: depth_i, kind: "dir", name: "d", mode: 493, size: 0, data: "", blocks: [], children: [chain], target: "", dev_expose: no}
+        set chain to chain_parent
+        set depth_i to depth_i - 1
+    end
+    expect SimVfs.inode_clone(chain) is nothing to be yes
+    set shallow to {id: 1, kind: "dir", name: "/", mode: 493, size: 0, data: "", blocks: [], children: [], target: "", dev_expose: no}
+    expect SimVfs.inode_clone(shallow) is nothing to be no
+    set bad_children to SimVfs.tmpfs_new()
+    set bcr to bad_children.root
+    set bcr.children to "bad"
+    set bad_children.root to bcr
+    expect SimVfs.fs_clone(bad_children) is nothing to be yes
+    expect SimVfs.fs_lookup(bad_children, "/").reason to be "bad_fs"
+    set bad_blocks to SimVfs.tmpfs_new()
+    set bbw to SimVfs.fs_write_file(bad_blocks, "/a", "x", 420)
+    set bad_blocks to bbw.fs
+    set bbr to bad_blocks.root
+    set bbk to bbr.children
+    set bbi to bbk[0]
+    set bbi.blocks to [7]
+    set bbk to SimVfs.list_set(bbk, 0, bbi)
+    set bbr.children to bbk
+    set bad_blocks.root to bbr
+    expect SimVfs.fs_clone(bad_blocks) is nothing to be yes
+    expect SimVfs.fs_read_file(bad_blocks, "/a").reason to be "bad_fs"
+    set bad_fds to SimVfs.tmpfs_new()
+    set bfd to bad_fds.fds
+    set bfd.slots to "bad"
+    set bad_fds.fds to bfd
+    expect SimVfs.fs_clone(bad_fds) is nothing to be yes
+    expect SimVfs.fs_open(bad_fds, "/a", 0).reason to be "bad_fs"
+    set bad_slot to SimVfs.tmpfs_new()
+    set bst to bad_slot.fds
+    set bss to bst.slots
+    set bss to SimVfs.list_set(bss, 0, 7)
+    set bst.slots to bss
+    set bad_slot.fds to bst
+    expect SimVfs.fs_clone(bad_slot) is nothing to be yes
+    set deep_fs to SimVfs.tmpfs_new()
+    set mount_i to 0
+    while mount_i < 9
+        set parent_fs to SimVfs.tmpfs_new()
+        set parent_fs.mounts to [{path: "/mnt/m", fs: deep_fs}]
+        set deep_fs to parent_fs
+        set mount_i to mount_i + 1
+    end
+    expect SimVfs.fs_clone(deep_fs) is nothing to be yes
+    set deep_mount to {path: "/mnt/m", fs: deep_fs}
+    expect SimVfs.mount_clone_depth(deep_mount, 0) is nothing to be yes
+    expect SimVfs.mount_clone_depth({path: 7, fs: SimVfs.tmpfs_new()}, 0) is nothing to be yes
+    expect SimVfs.fd_table_clone({limit: 1, slots: "bad", open_count: 0}) is nothing to be yes
+    expect SimVfs.fd_update_entry({limit: 1, slots: "bad", open_count: 0}, 0, nothing) is nothing to be yes
+    expect SimVfs.fd_update_inode_group({limit: 1, slots: "bad", open_count: 0}, 1, 1, shallow) is nothing to be yes
+    expect SimVfs.fd_entry_make(0, "/x", 0, 0, {children: "bad", blocks: []}, 1, "", no, "/x") is nothing to be yes
+    expect SimVfs.fd_entry_make(0, "/x", 0, 0, nothing, 1, "", no, "/x") is nothing to be no
+end
+
+test "tmpfs-vfs: byte helpers validate types whole numbers and materialization bounds"
+    import SimVfs
+    expect length(SimVfs.byte_slice(nothing, 0, 1)) to be 0
+    expect length(SimVfs.byte_slice("abc", 0, 1)) to be 0
+    expect length(SimVfs.byte_slice([1, 2, 3], nothing, 1)) to be 0
+    expect length(SimVfs.byte_slice([1, 2, 3], 0, nothing)) to be 0
+    expect length(SimVfs.byte_slice([1, 2, 3], 1.5, 1)) to be 0
+    expect length(SimVfs.byte_slice([1, 2, 3], 0, 1.5)) to be 0
+    expect length(SimVfs.byte_slice([1, 2, 3], -1, 1)) to be 0
+    expect length(SimVfs.byte_slice([1, 2, 3], 0, -1)) to be 0
+    expect length(SimVfs.byte_slice([1, 2, 3], 0, 0)) to be 0
+    expect length(SimVfs.byte_slice([1, 2, 3], 0, 9007199254740992)) to be 0
+    expect length(SimVfs.byte_slice([1, 2, 3], 9007199254740992, 1)) to be 0
+    expect length(SimVfs.byte_slice([1, 2, 3], 5, 1)) to be 0
+    expect length(SimVfs.byte_slice([1, 300], 0, 2)) to be 0
+    expect length(SimVfs.byte_slice([1, "x"], 0, 2)) to be 0
+    set bs to SimVfs.byte_slice([1, 2, 3, 4], 1, 2)
+    expect length(bs) to be 2
+    expect bs[0] to be 2
+    expect bs[1] to be 3
+    expect length(SimVfs.byte_slice([1, 2, 3], 0, 1048577)) to be 3
+    expect length(SimVfs.zero_bytes(nothing)) to be 0
+    expect length(SimVfs.zero_bytes(1.5)) to be 0
+    expect length(SimVfs.zero_bytes(-1)) to be 0
+    expect length(SimVfs.zero_bytes(9007199254740992)) to be 0
+    expect length(SimVfs.zero_bytes(1048577)) to be 0
+    set zb to SimVfs.zero_bytes(4)
+    expect length(zb) to be 4
+    expect zb[0] to be 0
+    expect zb[3] to be 0
+    expect length(SimVfs.bytes_splice(nothing, 0, [1])) to be 0
+    expect length(SimVfs.bytes_splice([1], 0, nothing)) to be 0
+    expect length(SimVfs.bytes_splice([1], nothing, [2])) to be 0
+    expect length(SimVfs.bytes_splice([1], 1.5, [2])) to be 0
+    expect length(SimVfs.bytes_splice([1], -1, [2])) to be 0
+    expect length(SimVfs.bytes_splice([1], 1048577, [2])) to be 0
+    expect length(SimVfs.bytes_splice([1, 300], 0, [2])) to be 0
+    expect length(SimVfs.bytes_splice([1], 0, [256])) to be 0
+    expect length(SimVfs.bytes_splice([1, 2], 3, [9])) to be 4
+    expect length(SimVfs.bytes_splice([1, 2], 1048576, [9])) to be 0
+    set sp to SimVfs.bytes_splice([1, 2], 4, [9])
+    expect length(sp) to be 5
+    expect sp[0] to be 1
+    expect sp[1] to be 2
+    expect sp[2] to be 0
+    expect sp[3] to be 0
+    expect sp[4] to be 9
+end
+
+test "tmpfs-vfs: kernel and sim tmpfs limits remain unified"
+    import SimVfs
+    set fs to SimVfs.tmpfs_new()
+    expect fs.max_bytes to be 1048576
+    expect fs.max_inodes to be 256
+    expect SimVfs.tmpfs_new_with(0, 0) is nothing to be yes
+    set maxed to SimVfs.tmpfs_new_with(1073741824, 1024)
+    expect maxed.max_bytes to be 1073741824
+    expect maxed.max_inodes to be 1024
+    expect SimVfs.tmpfs_new_with(1073741825, 1025) is nothing to be yes
+    expect SimVfs.tmpfs_new_with(1073741825, 1024) is nothing to be yes
+    expect SimVfs.tmpfs_new_with(1073741824, 1025) is nothing to be yes
+end
+
+test "tmpfs-vfs: single-user owner policy distinguishes owner group and other permission bits"
+    import SimVfs
+    set fs to SimVfs.tmpfs_new()
+    set fs to SimVfs.fs_write_file(fs, "/owner.txt", "mine", 384).fs
+    expect SimVfs.fs_read_file(fs, "/owner.txt").ok to be yes
+    expect SimVfs.fs_read_file(fs, "/owner.txt").data to be "mine"
+    set ow to SimVfs.fs_open(fs, "/owner.txt", 2)
+    expect ow.ok to be yes
+    set fs to ow.fs
+    set owr to SimVfs.fs_write_fd(fs, ow.fd, "X")
+    expect owr.ok to be yes
+    set fs to SimVfs.fs_close(owr.fs, ow.fd).fs
+    expect SimVfs.fs_read_file(fs, "/owner.txt").data to be "Xine"
+    set fs to SimVfs.fs_write_file(fs, "/owner.txt", "ok", 420).fs
+    expect SimVfs.fs_stat(fs, "/owner.txt").mode to be 384
+    expect SimVfs.fs_read_file(fs, "/owner.txt").data to be "ok"
+    set fs to SimVfs.fs_write_file(fs, "/group_r.txt", "grp", 32).fs
+    expect SimVfs.fs_read_file(fs, "/group_r.txt").reason to be "not_readable"
+    expect SimVfs.fs_open(fs, "/group_r.txt", 0).reason to be "not_readable"
+    expect SimVfs.fs_write_file(fs, "/group_r.txt", "no", 420).reason to be "not_writable"
+    set fs to SimVfs.fs_write_file(fs, "/other_r.txt", "oth", 4).fs
+    expect SimVfs.fs_read_file(fs, "/other_r.txt").reason to be "not_readable"
+    expect SimVfs.fs_open(fs, "/other_r.txt", 0).reason to be "not_readable"
+    set fs to SimVfs.fs_write_file(fs, "/group_w.txt", "g", 16).fs
+    expect SimVfs.fs_read_file(fs, "/group_w.txt").reason to be "not_readable"
+    expect SimVfs.fs_write_file(fs, "/group_w.txt", "x", 420).reason to be "not_writable"
+    set fs to SimVfs.fs_write_file(fs, "/other_w.txt", "o", 2).fs
+    expect SimVfs.fs_read_file(fs, "/other_w.txt").reason to be "not_readable"
+    expect SimVfs.fs_write_file(fs, "/other_w.txt", "x", 420).reason to be "not_writable"
+    set fs to SimVfs.fs_write_file(fs, "/owner_rw.txt", "rw", 384).fs
+    set rwopen to SimVfs.fs_open(fs, "/owner_rw.txt", 2)
+    set fs to rwopen.fs
+    set fs to SimVfs.fs_close(fs, rwopen.fd).fs
+    set fs to SimVfs.fs_mkdir(fs, "/groupdir").fs
+    set fs to SimVfs.fs_write_file(fs, "/groupdir/inside", "i", 384).fs
+    set gr to fs.root
+    set gk to gr.children
+    set gi to 0
+    set gout to []
+    while gi < length(gk)
+        set gc to gk[gi]
+        if gc.name is "groupdir" then
+            set gc.mode to 8
+        end
+        set gout to push(gout, gc)
+        set gi to gi + 1
+    end
+    set gr.children to gout
+    set fs.root to gr
+    expect SimVfs.fs_lookup(fs, "/groupdir/inside").reason to be "not_searchable"
+    expect SimVfs.fs_list(fs, "/groupdir").reason to be "not_readable"
+    expect SimVfs.fs_read_file(fs, "/groupdir/inside").reason to be "not_searchable"
+    expect SimVfs.fs_write_file(fs, "/groupdir/new", "x", 420).reason to be "not_searchable"
+    set gr2 to fs.root
+    set gk2 to gr2.children
+    set gi2 to 0
+    set gout2 to []
+    while gi2 < length(gk2)
+        set gc2 to gk2[gi2]
+        if gc2.name is "groupdir" then
+            set gc2.mode to 448
+        end
+        set gout2 to push(gout2, gc2)
+        set gi2 to gi2 + 1
+    end
+    set gr2.children to gout2
+    set fs.root to gr2
+    expect SimVfs.fs_lookup(fs, "/groupdir/inside").ok to be yes
+    expect SimVfs.fs_list(fs, "/groupdir").ok to be yes
+    expect SimVfs.fs_read_file(fs, "/groupdir/inside").data to be "i"
+end
+
+test "tmpfs-vfs: clone amplification cycles oversized lists and failed ops preserve accounting"
+    import SimVfs
+    set shallow to {id: 1, kind: "dir", name: "/", mode: 493, size: 0, data: "", blocks: [], children: [], target: "", dev_expose: no}
+    set cycle to shallow
+    set cyc_i to 0
+    while cyc_i < 40
+        set cycle_parent to {id: cyc_i + 2, kind: "dir", name: "c", mode: 493, size: 0, data: "", blocks: [], children: [cycle], target: "", dev_expose: no}
+        set cycle to cycle_parent
+        set cyc_i to cyc_i + 1
+    end
+    expect SimVfs.inode_clone(cycle) is nothing to be yes
+    set dup to shallow
+    set dup_i to 0
+    while dup_i < 12
+        set dup_parent to {id: dup_i + 2, kind: "dir", name: "d", mode: 493, size: 0, data: "", blocks: [], children: [dup, dup], target: "", dev_expose: no}
+        set dup to dup_parent
+        set dup_i to dup_i + 1
+    end
+    expect SimVfs.inode_clone(dup) is nothing to be yes
+    set big_blocks to []
+    set bb_i to 0
+    while bb_i < 257
+        set big_blocks to push(big_blocks, {start: bb_i, data: "a"})
+        set bb_i to bb_i + 1
+    end
+    set bad_block_inode to {id: 3, kind: "file", name: "f", mode: 420, size: 257, data: "", blocks: big_blocks, children: [], target: "", dev_expose: no}
+    expect SimVfs.inode_clone(bad_block_inode) is nothing to be yes
+    set big_children to []
+    set bc_i to 0
+    while bc_i < 1025
+        set big_children to push(big_children, shallow)
+        set bc_i to bc_i + 1
+    end
+    set bad_child_inode to {id: 4, kind: "dir", name: "d", mode: 493, size: 0, data: "", blocks: [], children: big_children, target: "", dev_expose: no}
+    expect SimVfs.inode_clone(bad_child_inode) is nothing to be yes
+    set fs to SimVfs.tmpfs_new_with(64, 8)
+    set fs to SimVfs.fs_write_file(fs, "/a.txt", "abc", 420).fs
+    set base_bytes to fs.bytes_used
+    set base_inodes to fs.inodes_used
+    set base_peak to fs.bytes_peak
+    set base_next to fs.next_inode
+    set bad_root to fs.root
+    set bad_kids to bad_root.children
+    set bad_id to bad_root.id + 100
+    set cyc_node to {id: bad_id, kind: "dir", name: "cyc", mode: 493, size: 0, data: "", blocks: [7], children: [], target: "", dev_expose: no}
+    set cyc_kids to cyc_node.children
+    set cyc_kids to push(cyc_kids, cyc_node)
+    set cyc_node.children to cyc_kids
+    set bad_kids to push(bad_kids, cyc_node)
+    set bad_root.children to bad_kids
+    set bad_fs to fs
+    set bad_fs.root to bad_root
+    expect SimVfs.fs_write_file(bad_fs, "/b.txt", "x", 420).reason to be "bad_fs"
+    expect SimVfs.fs_mkdir(bad_fs, "/d").reason to be "bad_fs"
+    expect SimVfs.fs_unlink(bad_fs, "/a.txt").reason to be "bad_fs"
+    expect SimVfs.fs_open(bad_fs, "/a.txt", 0).reason to be "bad_fs"
+    expect SimVfs.tmpfs_usage(bad_fs).reason to be "bad_fs"
+    set bad_clone to SimVfs.fs_clone(bad_fs)
+    expect bad_clone is nothing to be yes
+    set bad_kids2 to fs.root.children
+    set big_kids to []
+    set bk_i to 0
+    while bk_i < 1025
+        set big_kids to push(big_kids, shallow)
+        set bk_i to bk_i + 1
+    end
+    set huge_root to fs.root
+    set huge_root.children to big_kids
+    set huge_fs to fs
+    set huge_fs.root to huge_root
+    expect SimVfs.fs_write_file(huge_fs, "/b.txt", "x", 420).reason to be "bad_fs"
+    expect SimVfs.fs_mkdir(huge_fs, "/d").reason to be "bad_fs"
+    expect SimVfs.tmpfs_usage(huge_fs).reason to be "bad_fs"
+    set qfs to SimVfs.tmpfs_new_with(4, 2)
+    set qfs to SimVfs.fs_write_file(qfs, "/a.txt", "abc", 420).fs
+    set qres to SimVfs.fs_write_file(qfs, "/a.txt", "toolong", 420)
+    expect qres.ok to be no
+    expect qres.reason to be "no_space"
+    expect qres.fs.bytes_used to be 3
+    expect qres.fs.bytes_peak to be 3
+    expect qres.fs.inodes_used to be 2
+    expect qres.fs.next_inode to be 3
+    expect SimVfs.fs_read_file(qres.fs, "/a.txt").data to be "abc"
+    set ires to SimVfs.fs_mkdir(qfs, "/newdir")
+    expect ires.ok to be no
+    expect ires.reason to be "no_inodes"
+    expect ires.fs.bytes_used to be 3
+    expect ires.fs.bytes_peak to be 3
+    expect ires.fs.inodes_used to be 2
+    expect ires.fs.next_inode to be 3
+    expect SimVfs.fs_lookup(ires.fs, "/newdir").ok to be no
+    expect fs.bytes_used to be base_bytes
+    expect fs.inodes_used to be base_inodes
+    expect fs.bytes_peak to be base_peak
+    expect fs.next_inode to be base_next
 end

@@ -86,6 +86,10 @@ static struct smp_spinlock contention_lock;
 static volatile uint64_t contention_counter;
 static volatile uint32_t lock_go;
 static volatile uint32_t lock_done;
+static volatile uint32_t smp_job_generation;
+static volatile uint32_t smp_job_done;
+static void (*volatile smp_job_fn)(void *);
+static void *volatile smp_job_arg;
 
 static __attribute__((noinline)) uint8_t read_u8(uint64_t address)
 {
@@ -663,6 +667,10 @@ int smp_init(void)
     contention_counter = 0;
     lock_go = 0;
     lock_done = 0;
+    smp_job_generation = 0;
+    smp_job_done = 0;
+    smp_job_fn = 0;
+    smp_job_arg = 0;
 
     for (uint32_t index = 0; index < SMP_MAX_CPUS; ++index) {
         ap_started[index] = 0;
@@ -996,6 +1004,64 @@ int smp_init(void)
     return 0;
 }
 
+int smp_run_concurrent(void (*fn)(void *), void *arg)
+{
+    uint32_t expected = 0;
+    uint32_t done = 0;
+    int send_failed = 0;
+
+    if (fn == 0) {
+        return -1;
+    }
+    if (smp_ready == 0 || cpu_count == 0) {
+        fn(arg);
+        return 0;
+    }
+
+    for (uint32_t index = 0; index < cpu_count; ++index) {
+        if (cpus[index].bsp == 0 && cpus[index].online != 0) {
+            expected++;
+        }
+    }
+    if (expected == 0) {
+        fn(arg);
+        return 0;
+    }
+
+    __atomic_store_n(&smp_job_done, 0u, __ATOMIC_RELEASE);
+    smp_job_fn = fn;
+    smp_job_arg = arg;
+    if (__atomic_add_fetch(&smp_job_generation, 1u, __ATOMIC_ACQ_REL) == 0u) {
+        __atomic_add_fetch(&smp_job_generation, 1u, __ATOMIC_ACQ_REL);
+    }
+    __asm__ volatile("" : : : "memory");
+
+    for (uint32_t index = 0; index < cpu_count; ++index) {
+        if (cpus[index].bsp != 0 || cpus[index].online == 0) {
+            continue;
+        }
+        if (send_ipi(lapic_base, cpus[index].apic_id,
+                     APIC_ICR_FIXED | SMP_IPI_VECTOR) != 0) {
+            send_failed = 1;
+        }
+    }
+
+    fn(arg);
+
+    for (uint32_t spin = 0; spin < 4000u; ++spin) {
+        done = __atomic_load_n(&smp_job_done, __ATOMIC_ACQUIRE);
+        if (done == expected) {
+            break;
+        }
+        smp_delay_us(500u);
+    }
+    done = __atomic_load_n(&smp_job_done, __ATOMIC_ACQUIRE);
+    if (send_failed != 0 || done != expected) {
+        return -1;
+    }
+    return 0;
+}
+
 uint32_t smp_cpu_count(void)
 {
     return cpu_count;
@@ -1024,6 +1090,7 @@ void smp_handle_ipi(void)
         uint64_t flags = smp_spin_lock_irqsave(&cpus[index].lock);
         __atomic_add_fetch(&cpus[index].ipi_count, 1, __ATOMIC_RELAXED);
         smp_spin_unlock_irqrestore(&cpus[index].lock, flags);
+
     }
 
     lapic_write(lapic_base, APIC_REG_EOI, 0);
@@ -1094,8 +1161,27 @@ void smp_ap_entry(uint64_t index)
 
     smp_start_ap_timer(base);
 
-    __asm__ volatile("sti" : : : "memory");
-    for (;;) {
-        __asm__ volatile("hlt" : : : "memory");
+    {
+        uint32_t last_generation = 0;
+
+        for (;;) {
+            uint32_t generation;
+
+            __asm__ volatile("cli" : : : "memory");
+            generation = __atomic_load_n(&smp_job_generation,
+                                         __ATOMIC_ACQUIRE);
+            if (generation != last_generation) {
+                void (*fn)(void *) = smp_job_fn;
+                void *arg = smp_job_arg;
+
+                last_generation = generation;
+                if (fn != 0) {
+                    fn(arg);
+                }
+                __atomic_add_fetch(&smp_job_done, 1u, __ATOMIC_ACQ_REL);
+                continue;
+            }
+            __asm__ volatile("sti; hlt" : : : "memory");
+        }
     }
 }

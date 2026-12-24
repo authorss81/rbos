@@ -30,6 +30,7 @@ struct smp_cpu {
 
 int smp_init(void);
 int smp_selftest(void);
+int smp_run_concurrent(void (*fn)(void *), void *arg);
 uint32_t smp_cpu_count(void);
 uint32_t smp_online_cpus(void);
 const struct smp_cpu *smp_get_cpu(uint32_t index);

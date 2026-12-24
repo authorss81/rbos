@@ -153,6 +153,7 @@ static int ensure_directory(struct vfs_node *root, const char *path)
     char normalized[VFS_PATH_MAX];
     char current[VFS_PATH_MAX];
     struct vfs_node *cursor = root;
+    int cursor_owned = 0;
     size_t index = 0;
     size_t output = 1;
 
@@ -185,6 +186,9 @@ static int ensure_directory(struct vfs_node *root, const char *path)
         }
         length = index - start;
         if (length >= VFS_NAME_MAX) {
+            if (cursor_owned != 0) {
+                vfs_node_release(cursor);
+            }
             return -1;
         }
         memcpy(segment, normalized + start, length);
@@ -193,6 +197,9 @@ static int ensure_directory(struct vfs_node *root, const char *path)
         child = vfs_node_find_child(cursor, segment);
         if (child == 0) {
             if (output + length + 1 >= VFS_PATH_MAX) {
+                if (cursor_owned != 0) {
+                    vfs_node_release(cursor);
+                }
                 return -1;
             }
             if (output > 1) {
@@ -204,19 +211,44 @@ static int ensure_directory(struct vfs_node *root, const char *path)
 
             child = vfs_node_create(segment, VFS_NODE_DIR, 0755u);
             if (child == 0) {
+                if (cursor_owned != 0) {
+                    vfs_node_release(cursor);
+                }
                 return -1;
             }
             child->ops = &tarfs_file_ops;
             if (vfs_node_add_child(cursor, child) != 0) {
+                vfs_node_release(child);
+                if (cursor_owned != 0) {
+                    vfs_node_release(cursor);
+                }
                 return -1;
             }
-        } else if (child->type != VFS_NODE_DIR) {
-            return -1;
+            /* The directory tree now owns the creation reference. */
+            if (cursor_owned != 0) {
+                vfs_node_release(cursor);
+            }
+            cursor_owned = 0;
+            cursor = child;
+        } else {
+            if (child->type != VFS_NODE_DIR) {
+                vfs_node_release(child);
+                if (cursor_owned != 0) {
+                    vfs_node_release(cursor);
+                }
+                return -1;
+            }
+            if (cursor_owned != 0) {
+                vfs_node_release(cursor);
+            }
+            cursor = child;
+            cursor_owned = 1;
         }
-
-        cursor = child;
     }
 
+    if (cursor_owned != 0) {
+        vfs_node_release(cursor);
+    }
     return 0;
 }
 
@@ -227,6 +259,7 @@ static int add_regular_file(struct vfs_node *root, const char *path,
     char parent_path[VFS_PATH_MAX];
     char name[VFS_NAME_MAX];
     struct vfs_node *parent;
+    struct vfs_node *existing;
     struct vfs_node *node;
 
     if (size > TAR_MAX_FILE_BYTES) {
@@ -244,25 +277,33 @@ static int add_regular_file(struct vfs_node *root, const char *path,
 
     parent = vfs_node_lookup(root, parent_path);
     if (parent == 0 || parent->type != VFS_NODE_DIR) {
+        vfs_node_release(parent);
         return -1;
     }
-    if (vfs_node_find_child(parent, name) != 0) {
+    existing = vfs_node_find_child(parent, name);
+    if (existing != 0) {
+        vfs_node_release(existing);
+        vfs_node_release(parent);
         return -1;
     }
 
     node = vfs_node_create(name, VFS_NODE_FILE, 0644u);
     if (node == 0) {
+        vfs_node_release(parent);
         return -1;
     }
     if (size > 0 && vfs_node_set_data(node, data, size) != 0) {
         vfs_node_release(node);
+        vfs_node_release(parent);
         return -1;
     }
     node->ops = &tarfs_file_ops;
     if (vfs_node_add_child(parent, node) != 0) {
+        vfs_node_release(node);
+        vfs_node_release(parent);
         return -1;
     }
-
+    vfs_node_release(parent);
     return 0;
 }
 
@@ -338,6 +379,7 @@ struct vfs_node *tarfs_create(const uint8_t *blob, uint32_t length)
     root->ops = &tarfs_file_ops;
 
     if (parse_archive(blob, length, root, 0) != 0) {
+        vfs_node_release(root);
         return 0;
     }
 
@@ -359,8 +401,10 @@ int tarfs_verify(const uint8_t *blob, uint32_t length, uint32_t *out_files)
     }
 
     if (parse_archive(blob, length, root, &files) != 0) {
+        vfs_node_release(root);
         return -1;
     }
+    vfs_node_release(root);
 
     if (out_files != 0) {
         *out_files = files;

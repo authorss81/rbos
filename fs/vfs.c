@@ -8,45 +8,100 @@
 
 static int mode_executable(uint32_t mode);
 
+#define VFS_LOCK_OWNER_NONE (~(uint64_t)0)
+#define VFS_APIC_TOKEN_TAG (1ULL << 32)
+#define VFS_LEGACY_TOKEN_TAG (2ULL << 32)
+
 static struct smp_spinlock vfs_state_lock_word;
-static volatile uint32_t vfs_state_lock_owner;
+static volatile uint64_t vfs_state_lock_owner = VFS_LOCK_OWNER_NONE;
 static volatile uint32_t vfs_state_lock_depth;
 
-static uint32_t vfs_cpu_token(void)
+static int vfs_topology_apic_id(uint32_t leaf, uint64_t *out)
 {
-    uint32_t eax = 1u;
+    uint32_t eax = leaf;
     uint32_t ebx = 0;
     uint32_t ecx = 0;
     uint32_t edx = 0;
 
+    /* Topology leaves report the x2APIC ID for any subleaf; request 0. */
     __asm__ volatile("cpuid"
-                     : "+a"(eax), "=b"(ebx), "+c"(ecx), "+d"(edx));
-    return ebx >> 24;
+                     : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
+    if (ebx == 0u) {
+        return 0;
+    }
+    *out = (uint64_t)edx;
+    return 1;
+}
+
+/*
+ * Recursive lock ownership must identify a logical CPU unambiguously.
+ * Prefer the full 32-bit x2APIC ID reported by the topology leaves rather
+ * than the legacy 8-bit initial APIC ID byte (which aliases on large
+ * systems and in x2APIC topologies with sparse IDs).
+ */
+static uint64_t vfs_cpu_token(void)
+{
+    uint32_t eax = 0;
+    uint32_t ebx = 0;
+    uint32_t ecx = 0;
+    uint32_t edx = 0;
+    uint32_t max_leaf;
+    uint64_t apic_id = 0;
+
+    __asm__ volatile("cpuid"
+                     : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+    max_leaf = eax;
+    if (max_leaf >= 0x1Fu &&
+        vfs_topology_apic_id(0x1Fu, &apic_id) != 0) {
+        return VFS_APIC_TOKEN_TAG | apic_id;
+    }
+    if (max_leaf >= 0x0Bu &&
+        vfs_topology_apic_id(0x0Bu, &apic_id) != 0) {
+        return VFS_APIC_TOKEN_TAG | apic_id;
+    }
+
+    eax = 1u;
+    ebx = 0;
+    ecx = 0;
+    edx = 0;
+    __asm__ volatile("cpuid"
+                     : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
+    /*
+     * Without x2APIC topology leaves, legacy APIC itself only provides an
+     * 8-bit platform-unique ID; keep it in a tagged 64-bit token and never
+     * alias it with the sentinel or an x2APIC token.
+     */
+    return VFS_LEGACY_TOKEN_TAG | (uint64_t)(ebx >> 24);
 }
 
 uint64_t vfs_lock_state(void)
 {
     uint64_t flags;
-    uint32_t token;
+    uint64_t token;
 
     __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
     token = vfs_cpu_token();
-    if (vfs_state_lock_depth != 0 && vfs_state_lock_owner == token) {
-        vfs_state_lock_depth++;
+    if (__atomic_load_n(&vfs_state_lock_owner, __ATOMIC_ACQUIRE) == token &&
+        __atomic_load_n(&vfs_state_lock_depth, __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_add_fetch(&vfs_state_lock_depth, 1u, __ATOMIC_RELAXED);
         return flags;
     }
     smp_spin_lock(&vfs_state_lock_word);
-    vfs_state_lock_owner = token;
-    vfs_state_lock_depth = 1;
+    __atomic_store_n(&vfs_state_lock_owner, token, __ATOMIC_RELEASE);
+    __atomic_store_n(&vfs_state_lock_depth, 1u, __ATOMIC_RELEASE);
     return flags;
 }
 
 void vfs_unlock_state(uint64_t flags)
 {
-    if (vfs_state_lock_depth != 0) {
-        vfs_state_lock_depth--;
-        if (vfs_state_lock_depth == 0) {
-            vfs_state_lock_owner = 0xFFFFFFFFu;
+    uint32_t depth = __atomic_load_n(&vfs_state_lock_depth, __ATOMIC_ACQUIRE);
+
+    if (depth != 0u) {
+        depth--;
+        __atomic_store_n(&vfs_state_lock_depth, depth, __ATOMIC_RELEASE);
+        if (depth == 0u) {
+            __atomic_store_n(&vfs_state_lock_owner, VFS_LOCK_OWNER_NONE,
+                             __ATOMIC_RELEASE);
             smp_spin_unlock(&vfs_state_lock_word);
         }
     }
@@ -472,7 +527,7 @@ int vfs_normalize_path(const char *path, char *out)
     if (bounded_string_length(path, VFS_PATH_MAX, &length) != 0) {
         return -1;
     }
-    return normalize_path_internal(path, length, out, 0, 0);
+    return normalize_path_internal(path, length, out, 0, 1);
 }
 
 int vfs_normalize_path_len(const char *path, size_t length, char *out)
@@ -503,6 +558,7 @@ int vfs_path_split(const char *path, char *parent, char *name)
         vfs_normalize_path(path, normalized) != 0) {
         return -1;
     }
+    /* vfs_normalize_path() rejects leading ".." escapes consistently. */
 
     length = vfs_strlen(normalized);
     if (length == 0 || vfs_streq(normalized, "/")) {
@@ -619,19 +675,59 @@ void vfs_node_release(struct vfs_node *node)
     vfs_unlock_state(lock_flags);
 }
 
+static struct vfs_node *vfs_node_find_child_locked(struct vfs_node *parent,
+                                                    const char *name)
+{
+    struct vfs_node *cursor;
+
+    if (parent == 0 || parent->type != VFS_NODE_DIR || name == 0) {
+        return 0;
+    }
+    cursor = parent->first_child;
+    while (cursor != 0) {
+        if (vfs_streq(cursor->name, name)) {
+            return cursor;
+        }
+        cursor = cursor->next_sibling;
+    }
+    return 0;
+}
+
 int vfs_node_add_child(struct vfs_node *parent, struct vfs_node *child)
 {
     struct vfs_node *cursor;
     uint32_t children = 0;
+    uint32_t depth;
     uint64_t lock_flags;
 
-    if (parent == 0 || child == 0 || parent->type != VFS_NODE_DIR) {
+    if (parent == 0 || child == 0 || parent == child ||
+        parent->type != VFS_NODE_DIR) {
         return -1;
     }
     lock_flags = vfs_lock_state();
+
+    /*
+     * Reject reparenting and ancestor/descendant cycles before touching
+     * quota accounting or sibling links.  A node with a parent is already
+     * owned by that directory; re-attaching it would alias the tree.
+     */
+    if (child->parent != 0 || child->next_sibling != 0) {
+        vfs_unlock_state(lock_flags);
+        return -1;
+    }
+    cursor = parent;
+    for (depth = 0; cursor != 0; ++depth) {
+        if (cursor == child || depth > VFS_MAX_SEGMENTS * 4u) {
+            vfs_unlock_state(lock_flags);
+            return -1;
+        }
+        cursor = cursor->parent;
+    }
+
     cursor = parent->first_child;
     while (cursor != 0) {
-        if (vfs_streq(cursor->name, child->name)) {
+        if (children >= VFS_MAX_DIR_ENTRIES ||
+            vfs_streq(cursor->name, child->name)) {
             vfs_unlock_state(lock_flags);
             return -1;
         }
@@ -671,44 +767,40 @@ int vfs_node_add_child(struct vfs_node *parent, struct vfs_node *child)
 struct vfs_node *vfs_node_find_child(struct vfs_node *parent,
                                      const char *name)
 {
-    struct vfs_node *cursor;
+    struct vfs_node *result;
     uint64_t lock_flags;
 
-    if (parent == 0 || parent->type != VFS_NODE_DIR) {
+    if (parent == 0 || parent->type != VFS_NODE_DIR || name == 0) {
         return 0;
     }
 
     lock_flags = vfs_lock_state();
-    cursor = parent->first_child;
-    while (cursor != 0) {
-        if (vfs_streq(cursor->name, name)) {
-            vfs_unlock_state(lock_flags);
-            return cursor;
-        }
-        cursor = cursor->next_sibling;
+    result = vfs_node_find_child_locked(parent, name);
+    if (result != 0 && result->refs != 0u &&
+        result->refs < ~(uint32_t)0) {
+        result->refs++;
+    } else if (result != 0 && result->refs == 0u) {
+        result = 0;
     }
     vfs_unlock_state(lock_flags);
-
-    return 0;
+    return result;
 }
 
-struct vfs_node *vfs_node_lookup(struct vfs_node *root, const char *path)
+static struct vfs_node *vfs_node_lookup_locked(struct vfs_node *root,
+                                               const char *path)
 {
     char normalized[VFS_PATH_MAX];
     char segment[VFS_NAME_MAX];
     struct vfs_node *current = root;
     size_t path_length = 0;
     size_t index = 0;
-    uint64_t lock_flags;
 
     if (root == 0 ||
         bounded_string_length(path, VFS_PATH_MAX, &path_length) != 0 ||
         normalize_path_internal(path, path_length, normalized, 0, 1) != 0) {
         return 0;
     }
-    lock_flags = vfs_lock_state();
     if (vfs_streq(normalized, "/")) {
-        vfs_unlock_state(lock_flags);
         return root;
     }
 
@@ -729,12 +821,10 @@ struct vfs_node *vfs_node_lookup(struct vfs_node *root, const char *path)
         }
         length = index - start;
         if (length >= VFS_NAME_MAX) {
-            vfs_unlock_state(lock_flags);
             return 0;
         }
         if (current->type != VFS_NODE_DIR ||
             mode_executable(current->mode) == 0) {
-            vfs_unlock_state(lock_flags);
             return 0;
         }
 
@@ -744,22 +834,41 @@ struct vfs_node *vfs_node_lookup(struct vfs_node *root, const char *path)
         {
             struct vfs_node *directory = current;
 
-            current = vfs_node_find_child(directory, segment);
+            current = vfs_node_find_child_locked(directory, segment);
             if (current == 0 && directory->type == VFS_NODE_DIR &&
                 directory->ops != 0 && directory->ops->lookup != 0) {
                 if (directory->ops->lookup(directory, segment) == 0) {
-                    current = vfs_node_find_child(directory, segment);
+                    current = vfs_node_find_child_locked(directory,
+                                                         segment);
                 }
             }
         }
         if (current == 0) {
-            vfs_unlock_state(lock_flags);
             return 0;
         }
     }
 
-    vfs_unlock_state(lock_flags);
     return current;
+}
+
+struct vfs_node *vfs_node_lookup(struct vfs_node *root, const char *path)
+{
+    struct vfs_node *result;
+    uint64_t lock_flags;
+
+    if (root == 0 || path == 0) {
+        return 0;
+    }
+    lock_flags = vfs_lock_state();
+    result = vfs_node_lookup_locked(root, path);
+    if (result != 0 && result->refs != 0u &&
+        result->refs < ~(uint32_t)0) {
+        result->refs++;
+    } else if (result != 0 && result->refs == 0u) {
+        result = 0;
+    }
+    vfs_unlock_state(lock_flags);
+    return result;
 }
 
 int vfs_node_set_data_raw(struct vfs_node *node, const void *data,
@@ -1069,28 +1178,41 @@ void vfs_init(struct vfs *vfs, const char *name)
 
 struct vfs_node *vfs_root(struct vfs *vfs)
 {
+    struct vfs_node *root;
     VFS_LOCK_GUARD();
 
     if (vfs == 0) {
         return 0;
     }
 
-    return vfs->root;
+    root = vfs->root;
+    if (root != 0 && root->refs != 0u &&
+        root->refs < ~(uint32_t)0) {
+        root->refs++;
+    } else {
+        root = 0;
+    }
+    return root;
 }
 
+/*
+ * RBOS VFS currently models a single-user (owner/root) credential context.
+ * Enforce the owner permission triplet rather than the union of owner, group
+ * and other bits so group/other-only modes do not grant access to the caller.
+ */
 static int mode_readable(uint32_t mode)
 {
-    return (mode & 0444u) != 0;
+    return (mode & 0400u) != 0;
 }
 
 static int mode_writable(uint32_t mode)
 {
-    return (mode & 0222u) != 0;
+    return (mode & 0200u) != 0;
 }
 
 static int mode_executable(uint32_t mode)
 {
-    return (mode & 0111u) != 0;
+    return (mode & 0100u) != 0;
 }
 
 static int normalize_open_flags(uint32_t *flags)
@@ -1209,6 +1331,32 @@ static const struct vfs_mount *resolve_mount(struct vfs *vfs,
     return best;
 }
 
+/*
+ * Internal borrowed lookup.  Callers must hold the recursive VFS lock (all
+ * public VFS entry points do via VFS_LOCK_GUARD).  The returned pointer is
+ * only valid until the caller releases that lock unless separately retained.
+ */
+static struct vfs_node *vfs_lookup_borrowed(struct vfs *vfs,
+                                            const char *path)
+{
+    char normalized[VFS_PATH_MAX];
+    struct vfs_node *root;
+    const char *relative;
+    const struct vfs_ops *ops;
+    struct vfs_node *node;
+
+    if (vfs == 0 || normalize_vfs_path(vfs, path, normalized) != 0) {
+        return 0;
+    }
+    (void)resolve_mount(vfs, normalized, &root, &relative, &ops);
+    node = vfs_node_lookup_locked(root, relative);
+    if (node != 0 && node->type == VFS_NODE_DIR &&
+        mode_executable(node->mode) == 0) {
+        return 0;
+    }
+    return node;
+}
+
 int vfs_mount(struct vfs *vfs, const char *path, struct vfs_node *root,
               const char *type, int writable, const struct vfs_ops *ops)
 {
@@ -1231,7 +1379,7 @@ int vfs_mount(struct vfs *vfs, const char *path, struct vfs_node *root,
         return -1;
     }
     {
-        struct vfs_node *mountpoint = vfs_lookup(vfs, normalized);
+        struct vfs_node *mountpoint = vfs_lookup_borrowed(vfs, normalized);
 
         if (mountpoint == 0 || mountpoint->type != VFS_NODE_DIR ||
             mode_executable(mountpoint->mode) == 0 ||
@@ -1319,26 +1467,24 @@ int vfs_mounted(struct vfs *vfs, const char *path)
 
 struct vfs_node *vfs_lookup(struct vfs *vfs, const char *path)
 {
-    char normalized[VFS_PATH_MAX];
-    struct vfs_node *root;
-    const char *relative;
-    const struct vfs_ops *ops;
+    struct vfs_node *node;
     VFS_LOCK_GUARD();
 
-    if (vfs == 0 || normalize_vfs_path(vfs, path, normalized) != 0) {
+    node = vfs_lookup_borrowed(vfs, path);
+    if (node == 0) {
         return 0;
     }
-
-    (void)resolve_mount(vfs, normalized, &root, &relative, &ops);
-    {
-        struct vfs_node *node = vfs_node_lookup(root, relative);
-
-        if (node != 0 && node->type == VFS_NODE_DIR &&
-            mode_executable(node->mode) == 0) {
-            return 0;
-        }
-        return node;
+    /*
+     * Retain while the VFS lock still protects the node, then hand the
+     * caller an owned reference.  A concurrent unlink can only drop the
+     * directory entry reference; this reference keeps the node alive until
+     * the caller calls vfs_node_release().
+     */
+    if (node->refs == 0u || node->refs == ~(uint32_t)0) {
+        return 0;
     }
+    node->refs++;
+    return node;
 }
 
 int vfs_mkdir(struct vfs *vfs, const char *path, uint32_t mode)
@@ -1375,14 +1521,14 @@ int vfs_mkdir(struct vfs *vfs, const char *path, uint32_t mode)
         return -1;
     }
 
-    parent = vfs_node_lookup(root, parent_path);
+    parent = vfs_node_lookup_locked(root, parent_path);
     if (parent == 0 || parent->type != VFS_NODE_DIR ||
         mode_executable(parent->mode) == 0 ||
         mode_writable(parent->mode) == 0) {
         return -1;
     }
 
-    existing = vfs_node_find_child(parent, name);
+    existing = vfs_node_find_child_locked(parent, name);
     if (existing != 0) {
         return existing->type == VFS_NODE_DIR ? 0 : -1;
     }
@@ -1449,7 +1595,7 @@ int vfs_mkdir_p(struct vfs *vfs, const char *path, uint32_t mode)
         current[output] = '\0';
 
         {
-            struct vfs_node *existing = vfs_lookup(vfs, current);
+            struct vfs_node *existing = vfs_lookup_borrowed(vfs, current);
 
             if (existing != 0) {
                 if (existing->type != VFS_NODE_DIR) {
@@ -1498,14 +1644,14 @@ int vfs_create(struct vfs *vfs, const char *path, uint32_t mode)
         return -1;
     }
 
-    parent = vfs_node_lookup(root, parent_path);
+    parent = vfs_node_lookup_locked(root, parent_path);
     if (parent == 0 || parent->type != VFS_NODE_DIR ||
         mode_executable(parent->mode) == 0 ||
         mode_writable(parent->mode) == 0) {
         return -1;
     }
 
-    existing = vfs_node_find_child(parent, name);
+    existing = vfs_node_find_child_locked(parent, name);
     if (existing != 0) {
         return existing->type == VFS_NODE_DIR ? -1 : 0;
     }
@@ -1593,19 +1739,19 @@ int vfs_write_file(struct vfs *vfs, const char *path, const void *data,
     if (vfs_path_split(normalized, parent_path, name) != 0) {
         return -1;
     }
-    parent = vfs_lookup(vfs, parent_path);
+    parent = vfs_lookup_borrowed(vfs, parent_path);
     if (parent == 0 || parent->type != VFS_NODE_DIR ||
         mode_executable(parent->mode) == 0 ||
         mode_writable(parent->mode) == 0) {
         return -1;
     }
 
-    node = vfs_lookup(vfs, normalized);
+    node = vfs_lookup_borrowed(vfs, normalized);
     if (node == 0) {
         if (vfs_create(vfs, normalized, 0644u) != 0) {
             return -1;
         }
-        node = vfs_lookup(vfs, normalized);
+        node = vfs_lookup_borrowed(vfs, normalized);
         created = 1;
     }
     if (node == 0 || node->type == VFS_NODE_DIR ||
@@ -1718,7 +1864,7 @@ int vfs_read_file(struct vfs *vfs, const char *path, void *buffer,
     }
     *out_length = 0;
 
-    node = vfs_lookup(vfs, path);
+    node = vfs_lookup_borrowed(vfs, path);
     if (node == 0 || node->type == VFS_NODE_DIR ||
         mode_readable(node->mode) == 0) {
         return -1;
@@ -1762,7 +1908,7 @@ int vfs_list(struct vfs *vfs, const char *path, struct vfs_dirent *entries,
         return -1;
     }
     (void)resolve_mount(vfs, normalized_vfs, &root, &relative, &ops);
-    node = vfs_node_lookup(root, relative);
+    node = vfs_node_lookup_locked(root, relative);
     if (node == 0 || node->type != VFS_NODE_DIR ||
         mode_readable(node->mode) == 0) {
         return -1;
@@ -1819,14 +1965,14 @@ int vfs_unlink(struct vfs *vfs, const char *path)
         return -1;
     }
 
-    parent = vfs_node_lookup(root, parent_path);
+    parent = vfs_node_lookup_locked(root, parent_path);
     if (parent == 0 || parent->type != VFS_NODE_DIR ||
         mode_executable(parent->mode) == 0 ||
         mode_writable(parent->mode) == 0) {
         return -1;
     }
 
-    target = vfs_node_find_child(parent, name);
+    target = vfs_node_find_child_locked(parent, name);
     if (target == 0) {
         return -1;
     }
@@ -1871,7 +2017,7 @@ int vfs_stat(struct vfs *vfs, const char *path, struct vfs_stat *out)
         return -1;
     }
 
-    node = vfs_lookup(vfs, path);
+    node = vfs_lookup_borrowed(vfs, path);
     if (node == 0) {
         return -1;
     }
@@ -1905,7 +2051,7 @@ int vfs_open(struct vfs *vfs, const char *path, uint32_t flags, int *out_fd)
         return -1;
     }
 
-    node = vfs_lookup(vfs, normalized);
+    node = vfs_lookup_borrowed(vfs, normalized);
     if (node == 0) {
         if (flags_can_write(normalized_flags) == 0) {
             return -1;
@@ -1913,7 +2059,7 @@ int vfs_open(struct vfs *vfs, const char *path, uint32_t flags, int *out_fd)
         if (vfs_create(vfs, normalized, 0644u) != 0) {
             return -1;
         }
-        node = vfs_lookup(vfs, normalized);
+        node = vfs_lookup_borrowed(vfs, normalized);
     }
     if (node == 0 || node->type == VFS_NODE_DIR ||
         access_allowed(node, normalized_flags) == 0) {

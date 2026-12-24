@@ -8,7 +8,7 @@ test "vfs: path canonicalization normalizes dots and slashes"
     expect SimVfs.normalize_path("/foo/./bar") to be "/foo/bar"
     expect SimVfs.normalize_path("/foo/bar/../baz") to be "/foo/baz"
     expect SimVfs.normalize_path("/foo/bar/../../baz") to be "/baz"
-    expect SimVfs.normalize_path("/../a") to be "/a"
+    expect SimVfs.normalize_path("/../a") to be ""
     expect SimVfs.normalize_path("/a/b/c/../../..") to be "/"
     expect SimVfs.path_parent("/a/b/c") to be "/a/b"
     expect SimVfs.path_parent("/a") to be "/"
@@ -17,6 +17,37 @@ test "vfs: path canonicalization normalizes dots and slashes"
     expect SimVfs.path_basename("/") to be "/"
     expect SimVfs.path_join("/a/b", "c") to be "/a/b/c"
     expect SimVfs.path_join("/", "dev") to be "/dev"
+end
+
+test "vfs: path helpers reject leading parent traversal consistently"
+    import SimVfs
+    expect SimVfs.normalize_path("/../a") to be ""
+    expect SimVfs.normalize_path("/../../etc/passwd") to be ""
+    expect SimVfs.normalize_path("a/../../b") to be ""
+    expect SimVfs.path_parts("/../a") to be []
+    expect SimVfs.path_parent("/../a") to be ""
+    expect SimVfs.path_basename("/../a") to be ""
+    expect SimVfs.path_join("/a", "../b") to be ""
+    set fs to SimVfs.tmpfs_new()
+    set fs to SimVfs.fs_write_file(fs, "/safe.txt", "ok", 420).fs
+    expect SimVfs.fs_lookup(fs, "/../safe.txt").reason to be "bad_path"
+    expect SimVfs.fs_write_file(fs, "/../escape.txt", "x", 420).reason to be "bad_path"
+    expect SimVfs.fs_mkdir(fs, "/../../escape", 493).reason to be "bad_path"
+    expect SimVfs.fs_unlink(fs, "/../safe.txt").reason to be "bad_path"
+    expect SimVfs.fs_open(fs, "/../safe.txt", 0).reason to be "bad_path"
+    expect SimVfs.fs_read_file(fs, "/../safe.txt").reason to be "bad_path"
+    set vfs to SimVfs.tmpfs_mount(SimVfs.vfs_new(), "/mnt/a").fs
+    expect SimVfs.vfs_lookup(vfs, "/mnt/a/../../../etc/passwd").reason to be "bad_path"
+    expect SimVfs.vfs_write_file(vfs, "/../escape.txt", "x").reason to be "bad_path"
+    expect SimVfs.vfs_mkdir(vfs, "../../escape", 493).reason to be "bad_path"
+    expect SimVfs.vfs_unlink(vfs, "/../mnt/a").reason to be "bad_path"
+    expect SimVfs.vfs_read_file(vfs, "/../safe.txt").reason to be "bad_path"
+    expect SimVfs.vfs_open(vfs, "/../safe.txt", 0).reason to be "bad_path"
+    expect SimVfs.vfs_list(vfs, "/../").reason to be "bad_path"
+    expect SimVfs.vfs_mount(vfs, "/../mnt", SimVfs.tmpfs_new()).reason to be "bad_path"
+    expect SimVfs.fs_mount(SimVfs.tmpfs_new(), "/../mnt", SimVfs.tmpfs_new()).reason to be "bad_path"
+    expect SimVfs.vfs_read_file(vfs, "/mnt/a/../../../etc/passwd").reason to be "bad_path"
+    expect SimVfs.vfs_lookup(vfs, "/mnt/a").ok to be yes
 end
 
 test "vfs: ramfs mkdir write read and list"

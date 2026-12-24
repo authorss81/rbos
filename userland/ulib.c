@@ -498,11 +498,14 @@ int ul_open_output(const char *path, int *out_fd)
     }
 
     node = vfs_lookup(&runtime_vfs, path);
-    if (node != 0 && node->ops != 0 && node->ops->truncate != 0) {
-        if (node->ops->truncate(node, 0) != 0) {
+    if (node != 0) {
+        if (node->ops != 0 && node->ops->truncate != 0 &&
+            node->ops->truncate(node, 0) != 0) {
+            vfs_node_release(node);
             (void)vfs_close(&runtime_vfs, descriptor);
             return -1;
         }
+        vfs_node_release(node);
     }
 
     *out_fd = descriptor;
@@ -562,9 +565,11 @@ int ul_chdir(const char *path)
 
     node = vfs_lookup(&runtime_vfs, resolved);
     if (node == 0 || node->type != VFS_NODE_DIR) {
+        vfs_node_release(node);
         return -1;
     }
 
     copy_text(current_process->cwd, resolved, sizeof(current_process->cwd));
+    vfs_node_release(node);
     return 0;
 }

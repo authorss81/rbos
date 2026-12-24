@@ -531,8 +531,14 @@ static int ext2_add_child(struct vfs_node *parent, uint32_t inode_no,
     memcpy(child_name, name, name_len);
     child_name[name_len] = '\0';
 
-    if (vfs_node_find_child(parent, child_name) != 0) {
-        return 0;
+    {
+        struct vfs_node *existing =
+            vfs_node_find_child(parent, child_name);
+
+        if (existing != 0) {
+            vfs_node_release(existing);
+            return 0;
+        }
     }
 
     if (ext2_inode_is_ancestor(parent, inode_no) != 0) {
@@ -727,7 +733,16 @@ static int ext2_lookup_locked(struct vfs_node *directory, const char *name)
         return -1;
     }
 
-    return vfs_node_find_child(directory, name) != 0 ? 0 : -1;
+    {
+        struct vfs_node *existing =
+            vfs_node_find_child(directory, name);
+
+        if (existing != 0) {
+            vfs_node_release(existing);
+            return 0;
+        }
+    }
+    return -1;
 }
 
 static int ext2_readdir_locked(struct vfs_node *directory)

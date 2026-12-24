@@ -18,107 +18,111 @@ trap 'rm -f "$DISK" "$LOG1" "$LOG2"' EXIT
 
 truncate -s 1M "$DISK"
 
+fail_log() {
+    local log="$1"
+    shift
+    echo "[FAIL] $*" >&2
+    cat "$log" >&2
+    exit 1
+}
+
 run_boot() {
     local log="$1"
+    local rc
 
     set +e
-    timeout 40 qemu-system-x86_64 -cdrom rbos.iso -serial stdio -display none -no-reboot \
+    timeout 60 qemu-system-x86_64 -smp 2 -cdrom rbos.iso -serial stdio \
+        -display none -no-reboot \
         -drive file="$DISK",if=none,id=rbd0,format=raw \
         -device virtio-blk-pci,drive=rbd0 >"$log" 2>&1
-    local rc=$?
+    rc=$?
     set -e
 
     if [ "$rc" -ne 0 ]; then
-        echo "[FAIL] QEMU exited with status $rc (expected clean ACPI poweroff)" >&2
-        cat "$log" >&2
-        exit 1
+        fail_log "$log" "QEMU exited with status $rc (expected clean ACPI poweroff)"
     fi
+
+    # Normalize serial CRLF line endings so anchored assertions are exact.
+    tr -d '\r' <"$log" >"$log.clean"
+    mv "$log.clean" "$log"
 }
 
-require_marker() {
+require_exact() {
     local log="$1"
     local marker="$2"
     local description="$3"
 
-    if ! grep -q "$marker" "$log"; then
-        echo "[FAIL] $description ($marker missing)" >&2
-        cat "$log" >&2
-        exit 1
+    if ! grep -Fxq -- "$marker" "$log"; then
+        fail_log "$log" "$description (exact line missing: $marker)"
     fi
+}
+
+require_regex() {
+    local log="$1"
+    local pattern="$2"
+    local description="$3"
+
+    if ! grep -Eq -- "$pattern" "$log"; then
+        fail_log "$log" "$description (anchored pattern missing: $pattern)"
+    fi
+}
+
+forbid_marker() {
+    local log="$1"
+    local marker="$2"
+    local description="$3"
+
+    if grep -Fq -- "$marker" "$log"; then
+        fail_log "$log" "$description ($marker present)"
+    fi
+}
+
+check_common_boot() {
+    local log="$1"
+
+    require_exact "$log" 'RBOS_L1_SMP_BOOT_OK CPUS=2 ONLINE=2' 'SMP two-core boot marker missing'
+    require_exact "$log" 'RBOS_L5_TMPFS_VFS_SMP_OK CPUS=2' 'SMP concurrent lookup-vs-unlink race check did not run on two CPUs'
+    require_exact "$log" 'RBOS_L5_TMPFS_VFS_HARDENING_OK CHECKS=12' 'TmpFS/VFS hardening assertion count mismatch'
+    require_exact "$log" 'RBOS_L5_VFS_PATHS_OK' 'VFS strict path validation checks failed'
+    require_exact "$log" 'RBOS_L5_TMPFS_ADVERSARIAL_OK' 'TmpFS adversarial quota/reclamation/fd checks failed'
+    forbid_marker "$log" 'RBOS_L5_FAIL' 'Layer 5 self-test reported a failure'
+    forbid_marker "$log" 'RBOS_L5_SELFTEST_FAIL' 'Layer 5 self-test failed'
+    forbid_marker "$log" 'RBOS_L1_SMP_FAIL' 'SMP bring-up reported a failure'
+    forbid_marker "$log" 'RBOS_L1_SMP_SKIP' 'SMP bring-up was skipped'
 }
 
 run_boot "$LOG1"
 
-require_marker "$LOG1" 'RBOS_L5_RAMFS_OK' 'RAMFS create/write/read failed'
-require_marker "$LOG1" 'RBOS_L5_TMPFS_SUFFIX_OK SIZE=6' 'TmpFS fd write did not preserve suffix'
-require_marker "$LOG1" 'RBOS_L5_TMPFS_EOF_OK SIZE=5' 'TmpFS fd write did not zero-fill past EOF'
-require_marker "$LOG1" 'RBOS_L5_TMPFS_QUOTA_OK BYTES=8 MAX=8' 'TmpFS quota accounting failed'
-require_marker "$LOG1" 'RBOS_L5_TMPFS_UNLINK_OK BYTES=0' 'TmpFS unlink did not reclaim quota'
-require_marker "$LOG1" 'RBOS_L5_TMPFS_OK' 'TmpFS layer did not complete'
-require_marker "$LOG1" 'RBOS_L5_TMPFS_ADVERSARIAL_OK' 'TmpFS adversarial quota/reclamation/fd checks failed'
-require_marker "$LOG1" 'RBOS_L5_VFS_PATHS_OK' 'VFS strict path validation checks failed'
-require_marker "$LOG1" 'RBOS_L5_TMPFS_VFS_HARDENING_OK CHECKS=8' 'TmpFS/VFS hardening assertions failed'
-require_marker "$LOG1" 'RBOS_L5_VFS_MOUNT_REPLACE_OK' 'VFS descendant mount preservation checks failed'
-require_marker "$LOG1" 'RBOS_L5_DEVFS_MODE_OK' 'DevFS mode permission checks failed'
-require_marker "$LOG1" 'RBOS_L5_DEVFS_OK' 'DevFS device nodes were not mounted'
-require_marker "$LOG1" 'RBOS_L5_VFS_MOUNT_OK' 'VFS mount layer did not register mounts'
-require_marker "$LOG1" 'RBOS_L5_TARFS_LIST_OK' 'TarFS listing failed'
-require_marker "$LOG1" 'RBOS_L5_TARFS_ENTRY /etc/motd' 'TarFS listing did not include /etc/motd'
-require_marker "$LOG1" 'RBOS_L5_TARFS_READ_OK' 'TarFS file read failed'
-require_marker "$LOG1" 'RBOS_L5_TARFS_OK' 'TarFS initrd loader failed'
-require_marker "$LOG1" 'RBOS_L5_SIMPLEFS_FORMAT_OK' 'SimpleFS did not format a blank disk'
-require_marker "$LOG1" 'RBOS_L5_SIMPLEFS_WRITE_OK' 'SimpleFS file write failed'
-require_marker "$LOG1" 'RBOS_L5_SIMPLEFS_READ_OK' 'SimpleFS file read failed'
-require_marker "$LOG1" 'RBOS_L5_SIMPLEFS_LIST_OK' 'SimpleFS directory listing failed'
-require_marker "$LOG1" 'RBOS_L5_SIMPLEFS_OK FRESH=1' 'SimpleFS fresh mount marker missing'
-require_marker "$LOG1" 'RBOS_L5_BOOT_OK' 'Layer 5 boot marker missing'
-
-if ! grep -Eq 'RBOS_L5_TMPFS_QUOTA_OK BYTES=8 MAX=8' "$LOG1"; then
-    echo "[FAIL] TmpFS quota accounting exact marker mismatch" >&2
-    cat "$LOG1" >&2
-    exit 1
-fi
-if ! grep -Eq 'RBOS_L5_TMPFS_UNLINK_OK BYTES=0' "$LOG1"; then
-    echo "[FAIL] TmpFS unlink reclaim exact marker mismatch" >&2
-    cat "$LOG1" >&2
-    exit 1
-fi
-if ! grep -Eq 'RBOS_L5_TMPFS_VFS_HARDENING_OK CHECKS=8' "$LOG1"; then
-    echo "[FAIL] TmpFS/VFS hardening check count mismatch" >&2
-    cat "$LOG1" >&2
-    exit 1
-fi
-if grep -q 'RBOS_L5_FAIL' "$LOG1"; then
-    echo "[FAIL] Layer 5 self-test reported a failure" >&2
-    cat "$LOG1" >&2
-    exit 1
-fi
+require_regex "$LOG1" '^RBOS_L5_RAMFS_OK SIZE=[0-9a-f]+ FILES=2$' 'RAMFS create/write/read failed'
+require_exact "$LOG1" 'RBOS_L5_TMPFS_SUFFIX_OK SIZE=6' 'TmpFS fd write did not preserve suffix'
+require_exact "$LOG1" 'RBOS_L5_TMPFS_QUOTA_OK BYTES=8 MAX=8' 'TmpFS quota accounting failed'
+require_exact "$LOG1" 'RBOS_L5_TMPFS_EOF_OK SIZE=5' 'TmpFS fd write did not zero-fill past EOF'
+require_exact "$LOG1" 'RBOS_L5_TMPFS_UNLINK_OK BYTES=0' 'TmpFS unlink did not reclaim quota'
+require_exact "$LOG1" 'RBOS_L5_TMPFS_OK' 'TmpFS layer did not complete'
+require_exact "$LOG1" 'RBOS_L5_VFS_MOUNT_REPLACE_OK' 'VFS descendant mount preservation checks failed'
+require_exact "$LOG1" 'RBOS_L5_DEVFS_MODE_OK' 'DevFS mode permission checks failed'
+require_exact "$LOG1" 'RBOS_L5_DEVFS_OK NODES=4' 'DevFS device nodes were not mounted'
+require_regex "$LOG1" '^RBOS_L5_VFS_MOUNT_OK MOUNTS=[0-9a-f]+$' 'VFS mount layer did not register mounts'
+require_exact "$LOG1" 'RBOS_L5_TARFS_LIST_OK COUNT=7' 'TarFS listing failed'
+require_exact "$LOG1" 'RBOS_L5_TARFS_ENTRY /etc/motd TYPE=2 SIZE=20' 'TarFS listing did not include /etc/motd'
+require_regex "$LOG1" '^RBOS_L5_TARFS_READ_OK PATH=/etc/motd SIZE=20 CHECKSUM=[0-9a-f]+$' 'TarFS file read failed'
+require_exact "$LOG1" 'RBOS_L5_TARFS_OK FILES=7' 'TarFS initrd loader failed'
+require_exact "$LOG1" 'RBOS_L5_SIMPLEFS_FORMAT_OK' 'SimpleFS did not format a blank disk'
+require_exact "$LOG1" 'RBOS_L5_SIMPLEFS_WRITE_OK SIZE=24' 'SimpleFS file write failed'
+require_regex "$LOG1" '^RBOS_L5_SIMPLEFS_READ_OK SIZE=24 CHECKSUM=[0-9a-f]+$' 'SimpleFS file read failed'
+require_exact "$LOG1" 'RBOS_L5_SIMPLEFS_LIST_OK ENTRIES=2' 'SimpleFS directory listing failed'
+require_exact "$LOG1" 'RBOS_L5_SIMPLEFS_OK FRESH=1' 'SimpleFS fresh mount marker missing'
+require_exact "$LOG1" 'RBOS_L5_BOOT_OK' 'Layer 5 boot marker missing'
+check_common_boot "$LOG1"
 
 run_boot "$LOG2"
 
-require_marker "$LOG2" 'RBOS_L5_SIMPLEFS_REMOUNT_OK' 'SimpleFS did not remount an existing filesystem'
-require_marker "$LOG2" 'RBOS_L5_SIMPLEFS_PERSIST_OK' 'SimpleFS file did not persist across reboot'
-require_marker "$LOG2" 'RBOS_L5_SIMPLEFS_WRITE_OK' 'SimpleFS rewrite after remount failed'
-require_marker "$LOG2" 'RBOS_L5_SIMPLEFS_READ_OK' 'SimpleFS read after remount failed'
-require_marker "$LOG2" 'RBOS_L5_SIMPLEFS_OK FRESH=0' 'SimpleFS remount marker missing'
-require_marker "$LOG2" 'RBOS_L5_BOOT_OK' 'Layer 5 boot marker missing on reboot'
+require_exact "$LOG2" 'RBOS_L5_SIMPLEFS_REMOUNT_OK' 'SimpleFS did not remount an existing filesystem'
+require_regex "$LOG2" '^RBOS_L5_SIMPLEFS_PERSIST_OK SIZE=24 CHECKSUM=[0-9a-f]+$' 'SimpleFS file did not persist across reboot'
+require_exact "$LOG2" 'RBOS_L5_SIMPLEFS_WRITE_OK SIZE=24' 'SimpleFS rewrite after remount failed'
+require_regex "$LOG2" '^RBOS_L5_SIMPLEFS_READ_OK SIZE=24 CHECKSUM=[0-9a-f]+$' 'SimpleFS read after remount failed'
+require_exact "$LOG2" 'RBOS_L5_SIMPLEFS_OK FRESH=0' 'SimpleFS remount marker missing'
+require_exact "$LOG2" 'RBOS_L5_BOOT_OK' 'Layer 5 boot marker missing on reboot'
+check_common_boot "$LOG2"
 
-if ! grep -Eq 'RBOS_L5_TARFS_LIST_OK.*COUNT=' "$LOG1"; then
-    echo "[FAIL] TarFS listing marker missing entry count" >&2
-    cat "$LOG1" >&2
-    exit 1
-fi
-
-if ! grep -Eq 'RBOS_L5_SIMPLEFS_READ_OK.*CHECKSUM=' "$LOG1"; then
-    echo "[FAIL] SimpleFS read marker missing payload checksum" >&2
-    cat "$LOG1" >&2
-    exit 1
-fi
-
-if ! grep -Eq 'RBOS_L5_SIMPLEFS_PERSIST_OK.*CHECKSUM=' "$LOG2"; then
-    echo "[FAIL] SimpleFS persistence marker missing payload checksum" >&2
-    cat "$LOG2" >&2
-    exit 1
-fi
-
-echo "[PASS] vfs-storage: VFS mount layer, RAMFS, TmpFS, DevFS, TarFS listing and persistent SimpleFS verified in headless QEMU"
+echo "[PASS] vfs-storage: VFS mount layer, RAMFS, TmpFS, DevFS, TarFS listing, SMP concurrent lookup/unlink hardening and persistent SimpleFS verified in headless QEMU"
