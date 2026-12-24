@@ -11,19 +11,28 @@
 #define TMPFS_RADIX_SHIFT 6u
 #define TMPFS_RADIX_ROOT_SHIFT 12u
 #define TMPFS_HEAP_RESERVE (32u * 1024u)
+#define TMPFS_VALIDATE_MAX_BLOCKS 8192u
+#define TMPFS_VALIDATE_MAX_DEPTH 128u
 
 struct tmpfs_block {
     uint64_t index;
     uint8_t *data;
     struct tmpfs_block *next;
+    uint64_t owner_id;
 };
 
 struct tmpfs_radix {
     void *slots[TMPFS_RADIX_SLOTS];
+    uint64_t owner_id;
+    uint64_t base_index;
+    uint32_t level;
+    uint32_t reserved;
 };
 
 struct tmpfs_inode {
     struct tmpfs_radix *root;
+    uint64_t owner_id;
+    uint64_t inode_id;
 };
 
 struct tmpfs_state {
@@ -35,7 +44,21 @@ struct tmpfs_state {
     uint64_t physical_blocks;
     uint64_t physical_bytes;
     uint64_t refs;
+    uint64_t owner_id;
+    struct vfs_node *root;
 };
+
+static uint64_t tmpfs_owner_serial;
+
+static uint64_t tmpfs_next_owner_id(void)
+{
+    tmpfs_owner_serial++;
+    if (tmpfs_owner_serial == 0 ||
+        tmpfs_owner_serial == ~(uint64_t)0) {
+        tmpfs_owner_serial = 1;
+    }
+    return tmpfs_owner_serial;
+}
 
 static uint64_t tmpfs_physical_limit(void)
 {
@@ -121,10 +144,16 @@ static struct tmpfs_state *tmpfs_state_of(struct vfs_node *node)
     return (struct tmpfs_state *)node->fs_data;
 }
 
-static int tmpfs_state_sane(struct tmpfs_state *state)
+static int tmpfs_state_sane_mode(struct tmpfs_state *state,
+                                 int allow_pending_ref)
 {
     if (state == 0 ||
         heap_pointer_valid(state, sizeof(*state)) == 0) {
+        return 0;
+    }
+    if (state->owner_id == 0 ||
+        (state->root != 0 &&
+         heap_pointer_valid(state->root, sizeof(struct vfs_node)) == 0)) {
         return 0;
     }
     if (state->max_bytes == 0 ||
@@ -144,10 +173,13 @@ static int tmpfs_state_sane(struct tmpfs_state *state)
         return 0;
     }
     if (state->refs == 0 || state->refs == ~(uint64_t)0 ||
-        state->refs < state->inodes_used) {
+        (allow_pending_ref != 0
+             ? state->refs + 1u < state->inodes_used
+             : state->refs < state->inodes_used)) {
         return 0;
     }
     if (state->physical_blocks > ~(uint64_t)0 / TMPFS_BLOCK_SIZE ||
+        state->physical_blocks > TMPFS_VALIDATE_MAX_BLOCKS ||
         state->physical_bytes > tmpfs_physical_limit()) {
         return 0;
     }
@@ -157,44 +189,124 @@ static int tmpfs_state_sane(struct tmpfs_state *state)
     return 1;
 }
 
-static int tmpfs_inode_valid(struct tmpfs_inode *inode, uint64_t size);
-
-static int tmpfs_state_valid(struct tmpfs_state *state, struct vfs_node *node)
+static int tmpfs_state_sane(struct tmpfs_state *state)
 {
-    if (tmpfs_state_sane(state) == 0) {
+    return tmpfs_state_sane_mode(state, 0);
+}
+
+struct tmpfs_validate_ctx {
+    struct tmpfs_state *state;
+    struct vfs_node **nodes;
+    void **inodes;
+    void **blocks;
+    void **data;
+    uint32_t node_cap;
+    uint32_t inode_cap;
+    uint32_t block_cap;
+    uint32_t data_cap;
+    uint32_t nodes_seen;
+    uint32_t inodes_seen;
+    uint32_t blocks_seen;
+    uint32_t data_seen;
+    uint64_t bytes_seen;
+    uint64_t inodes_count;
+    uint64_t physical_blocks_seen;
+    uint64_t physical_bytes_seen;
+};
+
+static void tmpfs_validate_free(struct tmpfs_validate_ctx *ctx)
+{
+    if (ctx->nodes != 0) {
+        kfree(ctx->nodes);
+    }
+    if (ctx->inodes != 0) {
+        kfree(ctx->inodes);
+    }
+    if (ctx->blocks != 0) {
+        kfree(ctx->blocks);
+    }
+    if (ctx->data != 0) {
+        kfree(ctx->data);
+    }
+    memset(ctx, 0, sizeof(*ctx));
+}
+
+static int tmpfs_validate_init(struct tmpfs_validate_ctx *ctx,
+                               struct tmpfs_state *state)
+{
+    size_t node_bytes;
+    size_t block_bytes;
+
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->state = state;
+    if (state->physical_blocks > TMPFS_VALIDATE_MAX_BLOCKS) {
+        return -1;
+    }
+    ctx->node_cap = (uint32_t)state->inodes_used;
+    ctx->inode_cap = ctx->node_cap;
+    ctx->block_cap = (uint32_t)state->physical_blocks;
+    ctx->data_cap = ctx->block_cap;
+    node_bytes = (size_t)ctx->node_cap * sizeof(void *);
+    block_bytes = (size_t)ctx->block_cap * sizeof(void *);
+    ctx->nodes = (struct vfs_node **)kzalloc(node_bytes);
+    ctx->inodes = (void **)kzalloc(node_bytes);
+    if (ctx->block_cap > 0) {
+        ctx->blocks = (void **)kzalloc(block_bytes);
+        ctx->data = (void **)kzalloc(block_bytes);
+    }
+    if (ctx->nodes == 0 || ctx->inodes == 0 ||
+        (ctx->block_cap > 0 && (ctx->blocks == 0 || ctx->data == 0))) {
+        tmpfs_validate_free(ctx);
+        return -1;
+    }
+    return 0;
+}
+
+static int tmpfs_seen_record(void **array, uint32_t capacity,
+                             uint32_t *count, void *pointer)
+{
+    uint32_t index;
+
+    for (index = 0; index < *count; ++index) {
+        if (array[index] == pointer) {
+            return 1;
+        }
+    }
+    if (*count >= capacity) {
+        return -1;
+    }
+    array[(*count)++] = pointer;
+    return 0;
+}
+
+static int tmpfs_node_fields_valid(struct tmpfs_state *state,
+                                   struct vfs_node *node)
+{
+    if (node == 0 || heap_pointer_valid(node, sizeof(*node)) == 0) {
         return 0;
     }
-    if (node != 0) {
-        if (node->type != VFS_NODE_DIR && node->type != VFS_NODE_FILE &&
-            node->type != VFS_NODE_DEV) {
+    if (node->type != VFS_NODE_DIR && node->type != VFS_NODE_FILE &&
+        node->type != VFS_NODE_DEV) {
+        return 0;
+    }
+    if (node->fs_quota_counted != 1u) {
+        return 0;
+    }
+    if (node->type == VFS_NODE_DIR) {
+        if (node->size != 0 || node->fs_accounted_size != 0 ||
+            node->private != 0) {
             return 0;
         }
-        if (node->fs_quota_counted != 1u) {
+    } else {
+        if (node->size > TMPFS_MAX_FILE_BYTES ||
+            node->fs_accounted_size != node->size) {
             return 0;
         }
-        if (node->type == VFS_NODE_DIR) {
-            if (node->size != 0 || node->fs_accounted_size != 0 ||
-                node->private != 0) {
-                return 0;
-            }
-        } else {
-            if (node->size > TMPFS_MAX_FILE_BYTES ||
-                node->fs_accounted_size != node->size) {
-                return 0;
-            }
-            if (node->fs_accounted_size > state->bytes_used) {
-                return 0;
-            }
-            if (node->type == VFS_NODE_DEV && node->private != 0) {
-                return 0;
-            }
-            if (node->type == VFS_NODE_FILE && node->private != 0) {
-                if (tmpfs_inode_valid(
-                        (struct tmpfs_inode *)node->private,
-                        node->size) == 0) {
-                    return 0;
-                }
-            }
+        if (node->fs_accounted_size > state->bytes_used) {
+            return 0;
+        }
+        if (node->type == VFS_NODE_DEV && node->private != 0) {
+            return 0;
         }
     }
     return 1;
@@ -209,15 +321,28 @@ static struct tmpfs_inode *tmpfs_inode_of(struct vfs_node *node)
     return (struct tmpfs_inode *)node->private;
 }
 
-static int tmpfs_radix_valid(struct tmpfs_radix *node, int shift,
-                             uint64_t base_index, uint64_t max_blocks,
-                             uint64_t *block_count)
+static int tmpfs_radix_valid_ctx(struct tmpfs_validate_ctx *ctx,
+                                 struct tmpfs_radix *node, int shift,
+                                 uint64_t base_index, uint64_t max_blocks,
+                                 uint64_t owner_id, uint64_t *block_count)
 {
     uint32_t slot;
     uint32_t entries = 0;
+    struct tmpfs_state *state = ctx->state;
 
     if (node == 0 ||
-        heap_pointer_valid(node, sizeof(*node)) == 0) {
+        heap_pointer_valid(node, sizeof(*node)) == 0 ||
+        node->owner_id != owner_id ||
+        node->base_index != base_index ||
+        node->level != (uint32_t)(shift >= 0 ? shift : 0)) {
+        return 0;
+    }
+    if (ctx->physical_bytes_seen >
+            ~(uint64_t)0 - sizeof(struct tmpfs_radix)) {
+        return 0;
+    }
+    ctx->physical_bytes_seen += sizeof(struct tmpfs_radix);
+    if (ctx->physical_bytes_seen > state->physical_bytes) {
         return 0;
     }
     for (slot = 0; slot < TMPFS_RADIX_SLOTS; ++slot) {
@@ -236,9 +361,29 @@ static int tmpfs_radix_valid(struct tmpfs_radix *node, int shift,
             struct tmpfs_block *block = (struct tmpfs_block *)entry;
 
             if (heap_pointer_valid(block, sizeof(*block)) == 0 ||
+                block->owner_id != owner_id ||
                 block->index != index || block->data == 0 ||
                 block->next != 0 ||
                 heap_pointer_valid(block->data, TMPFS_BLOCK_SIZE) == 0) {
+                return 0;
+            }
+            if (tmpfs_seen_record(ctx->blocks, ctx->block_cap,
+                                  &ctx->blocks_seen, block) != 0 ||
+                tmpfs_seen_record(ctx->data, ctx->data_cap,
+                                  &ctx->data_seen, block->data) != 0) {
+                return 0;
+            }
+            if (ctx->physical_blocks_seen == ~(uint64_t)0 ||
+                ctx->physical_bytes_seen >
+                    ~(uint64_t)0 -
+                        (sizeof(struct tmpfs_block) + TMPFS_BLOCK_SIZE)) {
+                return 0;
+            }
+            ctx->physical_blocks_seen++;
+            ctx->physical_bytes_seen +=
+                sizeof(struct tmpfs_block) + TMPFS_BLOCK_SIZE;
+            if (ctx->physical_blocks_seen > state->physical_blocks ||
+                ctx->physical_bytes_seen > state->physical_bytes) {
                 return 0;
             }
             (*block_count)++;
@@ -246,10 +391,10 @@ static int tmpfs_radix_valid(struct tmpfs_radix *node, int shift,
                 return 0;
             }
         } else if (shift < (int)TMPFS_RADIX_SHIFT ||
-                   tmpfs_radix_valid((struct tmpfs_radix *)entry,
-                                     shift - (int)TMPFS_RADIX_SHIFT,
-                                     index, max_blocks,
-                                     block_count) == 0) {
+                   tmpfs_radix_valid_ctx(
+                       ctx, (struct tmpfs_radix *)entry,
+                       shift - (int)TMPFS_RADIX_SHIFT, index,
+                       max_blocks, owner_id, block_count) == 0) {
             return 0;
         }
         entries++;
@@ -257,28 +402,180 @@ static int tmpfs_radix_valid(struct tmpfs_radix *node, int shift,
     return entries != 0 ? 1 : 0;
 }
 
-static int tmpfs_inode_valid(struct tmpfs_inode *inode, uint64_t size)
+static int tmpfs_inode_valid_ctx(struct tmpfs_validate_ctx *ctx,
+                                 struct tmpfs_inode *inode, uint64_t size)
 {
     uint64_t max_blocks;
     uint64_t block_count = 0;
+    struct tmpfs_state *state = ctx->state;
 
     if (inode == 0 ||
         heap_pointer_valid(inode, sizeof(*inode)) == 0 ||
+        inode->owner_id != state->owner_id ||
+        inode->inode_id == 0 ||
         inode->root == 0 || size > TMPFS_MAX_FILE_BYTES) {
+        return 0;
+    }
+    if (ctx->physical_bytes_seen >
+        ~(uint64_t)0 - sizeof(struct tmpfs_inode)) {
+        return 0;
+    }
+    ctx->physical_bytes_seen += sizeof(struct tmpfs_inode);
+    if (ctx->physical_bytes_seen > state->physical_bytes) {
         return 0;
     }
     max_blocks = (size + TMPFS_BLOCK_SIZE - 1u) / TMPFS_BLOCK_SIZE;
     if (max_blocks == 0) {
         return 0;
     }
-    if (tmpfs_radix_valid(inode->root, (int)TMPFS_RADIX_ROOT_SHIFT,
-                          0, max_blocks, &block_count) == 0) {
+    if (tmpfs_radix_valid_ctx(ctx, inode->root,
+                              (int)TMPFS_RADIX_ROOT_SHIFT, 0,
+                              max_blocks, inode->inode_id,
+                              &block_count) == 0) {
         return 0;
     }
     return block_count <= max_blocks ? 1 : 0;
 }
 
-static struct tmpfs_radix *tmpfs_radix_alloc(struct tmpfs_state *state)
+static int tmpfs_validate_node(struct tmpfs_validate_ctx *ctx,
+                               struct vfs_node *node,
+                               struct vfs_node *parent, uint32_t depth)
+{
+    uint64_t accounted;
+    struct vfs_node *child;
+    uint32_t child_guard = 0;
+
+    if (depth > TMPFS_VALIDATE_MAX_DEPTH ||
+        tmpfs_node_fields_valid(ctx->state, node) == 0 ||
+        node->fs_data != ctx->state) {
+        return 0;
+    }
+    if (parent != 0 && node->parent != parent) {
+        return 0;
+    }
+    if (parent == 0 && node->parent != 0) {
+        return 0;
+    }
+    if (tmpfs_seen_record((void **)ctx->nodes, ctx->node_cap,
+                          &ctx->nodes_seen, node) != 0) {
+        return 0;
+    }
+    if (node->type == VFS_NODE_FILE && node->private != 0) {
+        if (tmpfs_seen_record(ctx->inodes, ctx->inode_cap,
+                              &ctx->inodes_seen, node->private) != 0 ||
+            tmpfs_inode_valid_ctx(ctx,
+                                  (struct tmpfs_inode *)node->private,
+                                  node->size) == 0) {
+            return 0;
+        }
+    }
+    accounted = node->fs_accounted_size;
+    if (ctx->inodes_count >= ctx->state->inodes_used ||
+        accounted > ctx->state->bytes_used - ctx->bytes_seen) {
+        return 0;
+    }
+    ctx->inodes_count++;
+    ctx->bytes_seen += accounted;
+    for (child = node->first_child; child != 0;
+         child = child->next_sibling) {
+        if (++child_guard > ctx->node_cap) {
+            return 0;
+        }
+        if (child->parent != node ||
+            tmpfs_validate_node(ctx, child, node, depth + 1u) == 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int tmpfs_state_valid_mode(struct tmpfs_state *state,
+                                  struct vfs_node *node,
+                                  int allow_pending_ref)
+{
+    struct tmpfs_validate_ctx ctx;
+    struct vfs_node *root;
+    int target_in_tree = 0;
+
+    if (tmpfs_state_sane_mode(state, allow_pending_ref) == 0) {
+        return 0;
+    }
+    root = state->root;
+    if (tmpfs_validate_init(&ctx, state) != 0) {
+        return 0;
+    }
+    if (root != 0) {
+        if (root->type != VFS_NODE_DIR ||
+            tmpfs_validate_node(&ctx, root, 0, 0) == 0) {
+            tmpfs_validate_free(&ctx);
+            return 0;
+        }
+        if (ctx.inodes_count > state->inodes_used ||
+            ctx.bytes_seen > state->bytes_used ||
+            ctx.physical_blocks_seen > state->physical_blocks ||
+            ctx.physical_bytes_seen > state->physical_bytes) {
+            tmpfs_validate_free(&ctx);
+            return 0;
+        }
+        if (ctx.inodes_count == state->inodes_used &&
+            (ctx.bytes_seen != state->bytes_used ||
+             ctx.physical_blocks_seen != state->physical_blocks ||
+             ctx.physical_bytes_seen != state->physical_bytes)) {
+            tmpfs_validate_free(&ctx);
+            return 0;
+        }
+    }
+    if (node != 0) {
+        uint32_t index;
+
+        for (index = 0; index < ctx.nodes_seen; ++index) {
+            if (ctx.nodes[index] == node) {
+                target_in_tree = 1;
+                break;
+            }
+        }
+        if (target_in_tree == 0) {
+            if (node->fs_data != state ||
+                tmpfs_node_fields_valid(state, node) == 0 ||
+                ctx.inodes_count >= state->inodes_used ||
+                node->fs_accounted_size >
+                    state->bytes_used - ctx.bytes_seen) {
+                tmpfs_validate_free(&ctx);
+                return 0;
+            }
+            if (node->type == VFS_NODE_FILE && node->private != 0) {
+                if (tmpfs_seen_record(ctx.inodes, ctx.inode_cap,
+                                      &ctx.inodes_seen,
+                                      node->private) != 0 ||
+                    tmpfs_inode_valid_ctx(
+                        &ctx, (struct tmpfs_inode *)node->private,
+                        node->size) == 0) {
+                    tmpfs_validate_free(&ctx);
+                    return 0;
+                }
+            }
+            ctx.inodes_count++;
+            ctx.bytes_seen += node->fs_accounted_size;
+            if (ctx.physical_blocks_seen > state->physical_blocks ||
+                ctx.physical_bytes_seen > state->physical_bytes) {
+                tmpfs_validate_free(&ctx);
+                return 0;
+            }
+        }
+    }
+    tmpfs_validate_free(&ctx);
+    return 1;
+}
+
+static int tmpfs_state_valid(struct tmpfs_state *state, struct vfs_node *node)
+{
+    return tmpfs_state_valid_mode(state, node, 0);
+}
+
+static struct tmpfs_radix *tmpfs_radix_alloc(struct tmpfs_state *state,
+                                             uint64_t owner_id,
+                                             uint64_t base_index,
+                                             uint32_t level)
 {
     struct tmpfs_radix *node;
 
@@ -287,6 +584,9 @@ static struct tmpfs_radix *tmpfs_radix_alloc(struct tmpfs_state *state)
     }
     node = (struct tmpfs_radix *)kzalloc(sizeof(*node));
     if (node != 0) {
+        node->owner_id = owner_id;
+        node->base_index = base_index;
+        node->level = level;
         tmpfs_physical_add(state, sizeof(*node), 0);
     }
     return node;
@@ -303,7 +603,8 @@ static void tmpfs_radix_free_node(struct tmpfs_state *state,
 }
 
 static struct tmpfs_block *tmpfs_block_alloc(struct tmpfs_state *state,
-                                            uint64_t index)
+                                            uint64_t index,
+                                            uint64_t owner_id)
 {
     struct tmpfs_block *block;
     uint8_t *data;
@@ -325,6 +626,7 @@ static struct tmpfs_block *tmpfs_block_alloc(struct tmpfs_state *state,
     block->index = index;
     block->data = data;
     block->next = 0;
+    block->owner_id = owner_id;
     tmpfs_physical_add(state, sizeof(*block) + TMPFS_BLOCK_SIZE, 1);
     return block;
 }
@@ -387,6 +689,8 @@ static struct tmpfs_inode *tmpfs_inode_alloc(struct tmpfs_state *state)
     }
     inode = (struct tmpfs_inode *)kzalloc(sizeof(*inode));
     if (inode != 0) {
+        inode->owner_id = state->owner_id;
+        inode->inode_id = tmpfs_next_owner_id();
         tmpfs_physical_add(state, sizeof(*inode), 0);
     }
     return inode;
@@ -447,14 +751,17 @@ static int tmpfs_radix_node_empty(struct tmpfs_radix *node)
 static int tmpfs_radix_insert_rec(struct tmpfs_state *state,
                                   struct tmpfs_radix **nodep,
                                   uint64_t index, int shift,
-                                  struct tmpfs_block *block)
+                                  struct tmpfs_block *block,
+                                  uint64_t owner_id,
+                                  uint64_t base_index)
 {
     struct tmpfs_radix *node = *nodep;
     int created = 0;
     uint32_t slot = (uint32_t)((index >> shift) & TMPFS_RADIX_MASK);
 
     if (node == 0) {
-        node = tmpfs_radix_alloc(state);
+        node = tmpfs_radix_alloc(state, owner_id, base_index,
+                                 (uint32_t)shift);
         if (node == 0) {
             return -1;
         }
@@ -476,10 +783,13 @@ static int tmpfs_radix_insert_rec(struct tmpfs_state *state,
         struct tmpfs_radix *child =
             (struct tmpfs_radix *)node->slots[slot];
         struct tmpfs_radix **childp = &child;
+        uint64_t child_base =
+            base_index +
+            ((uint64_t)slot << (unsigned)shift);
 
         if (tmpfs_radix_insert_rec(state, childp, index,
                                    shift - (int)TMPFS_RADIX_SHIFT,
-                                   block) != 0) {
+                                   block, owner_id, child_base) != 0) {
             if (created != 0) {
                 tmpfs_radix_free_node(state, node);
                 *nodep = 0;
@@ -502,7 +812,8 @@ static int tmpfs_radix_insert(struct tmpfs_state *state,
         return -1;
     }
     return tmpfs_radix_insert_rec(state, &inode->root, index,
-                                  TMPFS_RADIX_ROOT_SHIFT, block);
+                                  TMPFS_RADIX_ROOT_SHIFT, block,
+                                  inode->inode_id, 0);
 }
 
 static struct tmpfs_block *tmpfs_radix_remove_rec(struct tmpfs_state *state,
@@ -670,6 +981,9 @@ static int tmpfs_read(struct vfs_node *node, uint64_t offset, void *buffer,
     if ((uint64_t)length > node->size - offset) {
         length = (uint32_t)(node->size - offset);
     }
+    if (length > TMPFS_MAX_IO_BYTES) {
+        return -1;
+    }
     end = offset + (uint64_t)length;
     inode = tmpfs_inode_of(node);
     first_block = offset / TMPFS_BLOCK_SIZE;
@@ -773,7 +1087,7 @@ static int tmpfs_write(struct vfs_node *node, uint64_t offset,
     if (length == 0) {
         return 0;
     }
-    if (buffer == 0) {
+    if (buffer == 0 || length > TMPFS_MAX_IO_BYTES) {
         return -1;
     }
 
@@ -813,7 +1127,7 @@ static int tmpfs_write(struct vfs_node *node, uint64_t offset,
             }
             continue;
         }
-        block = tmpfs_block_alloc(state, block_index);
+        block = tmpfs_block_alloc(state, block_index, inode->inode_id);
         if (block == 0) {
             tmpfs_block_list_free(state, prepared);
             if (new_inode != 0) {
@@ -1029,7 +1343,7 @@ static void tmpfs_retain(struct vfs_node *node)
         return;
     }
     state = tmpfs_state_of(node);
-    if (tmpfs_state_sane(state) == 0) {
+    if (tmpfs_state_valid_mode(state, node, 1) == 0) {
         return;
     }
     if (state->refs < ~(uint64_t)0) {
@@ -1040,10 +1354,6 @@ static void tmpfs_retain(struct vfs_node *node)
 static void tmpfs_release(struct vfs_node *node)
 {
     struct tmpfs_state *state;
-    int node_ok;
-    uint64_t refs_before;
-    uint64_t inodes_before;
-    int undercounted;
     VFS_LOCK_GUARD();
 
     if (node == 0) {
@@ -1053,54 +1363,53 @@ static void tmpfs_release(struct vfs_node *node)
     if (state == 0) {
         return;
     }
-    if (heap_pointer_valid(state, sizeof(*state)) == 0) {
+    if (heap_pointer_valid(state, sizeof(*state)) == 0 ||
+        tmpfs_state_sane(state) == 0) {
+        /*
+         * A heap-valid but malformed state pointer is untrusted: never read
+         * or mutate fields such as refs/inodes_used/bytes_used and never
+         * kfree() it here.  Clear only the node's own linkage.
+         */
         node->private = 0;
         node->fs_accounted_size = 0;
         node->fs_quota_counted = 0;
         node->fs_data = 0;
         return;
     }
-    node_ok = tmpfs_state_valid(state, node);
-    if (node_ok != 0) {
-        if (node->type == VFS_NODE_FILE && node->private != 0) {
-            struct tmpfs_inode *inode =
-                (struct tmpfs_inode *)node->private;
+    if (tmpfs_state_valid(state, node) == 0) {
+        node->private = 0;
+        node->fs_accounted_size = 0;
+        node->fs_quota_counted = 0;
+        node->fs_data = 0;
+        return;
+    }
+    if (node->type == VFS_NODE_FILE && node->private != 0) {
+        struct tmpfs_inode *inode = (struct tmpfs_inode *)node->private;
 
-            node->private = 0;
-            tmpfs_inode_free(state, inode);
-        }
+        node->private = 0;
+        tmpfs_inode_free(state, inode);
+    }
+    if (state->bytes_used >= node->fs_accounted_size) {
         state->bytes_used -= node->fs_accounted_size;
-        state->inodes_used--;
-        node->fs_accounted_size = 0;
-        node->fs_quota_counted = 0;
-        node->private = 0;
-        node->fs_data = 0;
-        state->refs--;
-        if (state->refs == 0) {
-            kfree(state);
-        }
-        return;
+    } else {
+        state->bytes_used = 0;
     }
-
-    /*
-     * Fail closed on any malformed node, inode/radix tree, accounting field
-     * or shared state. Never dereference or free untrusted private trees and
-     * never subtract untrusted accounting. Do not free a state that may still
-     * be referenced by live sibling nodes after a refcount undercount.
-     */
-    refs_before = state->refs;
-    inodes_before = state->inodes_used;
-    undercounted = refs_before < inodes_before ? 1 : 0;
-    node->private = 0;
+    if (state->inodes_used > 0) {
+        state->inodes_used--;
+    }
     node->fs_accounted_size = 0;
     node->fs_quota_counted = 0;
+    node->private = 0;
     node->fs_data = 0;
-    if (state->refs > 0 && state->refs < ~(uint64_t)0) {
+    if (state->root == node) {
+        state->root = 0;
+    }
+    if (state->refs > 0) {
         state->refs--;
-        if (state->refs == 0 && undercounted == 0 &&
-            state->inodes_used == 0 && state->bytes_used == 0) {
-            kfree(state);
-        }
+    }
+    if (state->refs == 0) {
+        state->root = 0;
+        kfree(state);
     }
 }
 
@@ -1146,8 +1455,9 @@ struct vfs_node *tmpfs_create_root_with_limits(uint64_t max_bytes,
     state->max_inodes = max_inodes;
     state->inodes_used = 1;
     state->refs = 1;
+    state->owner_id = tmpfs_next_owner_id();
 
-    root = vfs_node_create("/", VFS_NODE_DIR, 0755u);
+    root = vfs_node_create_root("/", VFS_NODE_DIR, 0755u);
     if (root == 0) {
         kfree(state);
         return 0;
@@ -1156,6 +1466,7 @@ struct vfs_node *tmpfs_create_root_with_limits(uint64_t max_bytes,
     root->private = 0;
     root->fs_data = state;
     root->fs_quota_counted = 1;
+    state->root = root;
     return root;
 }
 

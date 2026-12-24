@@ -82,7 +82,7 @@ check_common_boot() {
 
     require_exact "$log" 'RBOS_L1_SMP_BOOT_OK CPUS=2 ONLINE=2' 'SMP two-core boot marker missing'
     require_exact "$log" 'RBOS_L5_TMPFS_VFS_SMP_OK CPUS=2' 'SMP concurrent lookup-vs-unlink race check did not run on two CPUs'
-    require_exact "$log" 'RBOS_L5_TMPFS_VFS_HARDENING_OK CHECKS=15' 'TmpFS/VFS hardening assertion count mismatch'
+    require_exact "$log" 'RBOS_L5_TMPFS_VFS_HARDENING_OK CHECKS=20' 'TmpFS/VFS hardening assertion count mismatch'
     require_exact "$log" 'RBOS_L5_VFS_PATH_EDGE_OK' 'Kernel VFS path edge-case checks failed'
     require_exact "$log" 'RBOS_L5_VFS_UTF8_EDGE_OK' 'Kernel VFS UTF-8 control rejection checks failed'
     require_exact "$log" 'RBOS_L5_VFS_ALIAS_EDGE_OK' 'Kernel VFS alias/duplicate mount rejection checks failed'

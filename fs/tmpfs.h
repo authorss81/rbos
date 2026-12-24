@@ -9,6 +9,7 @@
 #define TMPFS_DEFAULT_MAX_INODES 256u
 #define TMPFS_MAX_BYTES_LIMIT (1024ULL * 1024ULL * 1024ULL)
 #define TMPFS_MAX_INODES_LIMIT 1024ULL
+#define TMPFS_MAX_IO_BYTES (64u * 1024u)
 
 const struct vfs_ops *tmpfs_ops(void);
 struct vfs_node *tmpfs_create_root(uint64_t max_bytes);

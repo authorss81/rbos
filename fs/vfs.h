@@ -140,6 +140,9 @@ struct vfs_node *vfs_root(struct vfs *vfs);
 
 struct vfs_node *vfs_node_create(const char *name, enum vfs_node_type type,
                                  uint32_t mode);
+struct vfs_node *vfs_node_create_root(const char *name,
+                                      enum vfs_node_type type,
+                                      uint32_t mode);
 void vfs_node_retain(struct vfs_node *node);
 void vfs_node_release(struct vfs_node *node);
 int vfs_node_add_child(struct vfs_node *parent, struct vfs_node *child);

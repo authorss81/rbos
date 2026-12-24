@@ -426,7 +426,7 @@ static int simplefs_write(struct vfs_node *node, uint64_t offset,
                           const void *buffer, uint32_t length,
                           uint32_t *out_length)
 {
-    int result = vfs_node_write_data_raw(node, offset, buffer, length, out_length);
+    int result = vfs_node_write_data_unchecked(node, offset, buffer, length, out_length);
 
     if (result != 0) {
         return result;
@@ -437,7 +437,7 @@ static int simplefs_write(struct vfs_node *node, uint64_t offset,
 
 static int simplefs_truncate(struct vfs_node *node, uint64_t size)
 {
-    int result = vfs_node_truncate_data_raw(node, size);
+    int result = vfs_node_truncate_data_unchecked(node, size);
 
     if (result != 0) {
         return result;
@@ -594,7 +594,7 @@ int simplefs_mount(struct vfs *vfs, const char *mountpoint, int *out_fresh)
         }
     }
 
-    root = vfs_node_create("/", VFS_NODE_DIR, 0755u);
+    root = vfs_node_create_root("/", VFS_NODE_DIR, 0755u);
     if (root == 0) {
         return -1;
     }

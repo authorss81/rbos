@@ -160,7 +160,7 @@ const struct vfs_ops *kobjfs_file_ops(void)
 
 struct vfs_node *kobjfs_create_root(void)
 {
-    struct vfs_node *root = vfs_node_create("/", VFS_NODE_DIR, 0555u);
+    struct vfs_node *root = vfs_node_create_root("/", VFS_NODE_DIR, 0555u);
 
     if (root != 0) {
         root->ops = &kobjfs_ops;

@@ -18,6 +18,7 @@
 #include "tarfs.h"
 #include "tmpfs.h"
 #include "vfs.h"
+#include "vfs_internal.h"
 
 #define L5_RAMFS_PATH "/tmp/l5/ramfs.txt"
 #define L5_FD_PATH "/tmp/l5/fd.txt"
@@ -1206,7 +1207,8 @@ static int test_vfs_paths(struct vfs *vfs)
         vfs_node_create("bad/name", VFS_NODE_FILE, 0644u) != 0 ||
         vfs_node_create("", VFS_NODE_FILE, 0644u) != 0 ||
         vfs_node_create(".", VFS_NODE_FILE, 0644u) != 0 ||
-        vfs_node_create("..", VFS_NODE_FILE, 0644u) != 0) {
+        vfs_node_create("..", VFS_NODE_FILE, 0644u) != 0 ||
+        vfs_node_create("/", VFS_NODE_DIR, 0755u) != 0) {
         return fail("adv_name_validate");
     }
 
@@ -2742,6 +2744,14 @@ static int test_vfs_hardening(struct vfs *vfs)
     serial_puts("RBOS_L5_VFS_PATH_EDGE_OK\n");
 
     memset(unterminated, 'a', sizeof(unterminated));
+    {
+        char unterminated_name[VFS_NAME_MAX];
+
+        memset(unterminated_name, 'b', sizeof(unterminated_name));
+        if (vfs_node_find_child(vfs->root, unterminated_name) != 0) {
+            return fail("hard_non_nul_name");
+        }
+    }
     if (vfs_normalize_path(unterminated, out) == 0 ||
         vfs_path_split(unterminated, parent, name) == 0 ||
         vfs_strlen(unterminated) != VFS_PATH_MAX ||
@@ -2842,25 +2852,55 @@ static int test_vfs_hardening(struct vfs *vfs)
         return fail("hard_tx_large_setup");
     }
     fd = -1;
-    vfs_node_release(root);
-    if (vfs_write_file(vfs, "/mnt/harden/big.bin", "small", 5u) == 0) {
-        return fail("hard_tx_large_reject");
+    node = vfs_lookup(vfs, "/mnt/harden/big.bin");
+    if (node == 0 || node->size != 2u * 1024u * 1024u + 1u) {
+        return fail("hard_tx_large_lookup");
     }
-    if (vfs_stat(vfs, "/mnt/harden/big.bin", &st) != 0) {
-        return fail("hard_tx_large_stat");
+    written = 0xFFFFFFFFu;
+    length = 0u;
+    if (vfs_node_set_data_raw(node, "bad", 3u) == 0 ||
+        vfs_node_write_data_raw(node, 0u, "x", 1u, &written) == 0 ||
+        written != 0u ||
+        vfs_node_truncate_data_raw(node, 0u) == 0 ||
+        node->size != 2u * 1024u * 1024u + 1u ||
+        (vfs_node_write_data(node, 0u, "x",
+                             TMPFS_MAX_IO_BYTES + 1u, &written) == 0) ||
+        written != 0u ||
+        (node->ops->read(node, 0u, buffer, TMPFS_MAX_IO_BYTES + 1u,
+                         &length) == 0) ||
+        length != 0u) {
+        return fail("hard_tx_large_raw_and_io_bounds");
     }
-    if (st.size != 2u * 1024u * 1024u + 1u) {
-        return fail("hard_tx_large_size");
+    vfs_node_release(node);
+    checks += 2u;
+    if (vfs_write_file(vfs, "/mnt/harden/big.bin", "small", 5u) != 0 ||
+        vfs_stat(vfs, "/mnt/harden/big.bin", &st) != 0 ||
+        st.size != 5u) {
+        return fail("hard_tx_large_overwrite");
     }
-    if (vfs_open(vfs, "/mnt/harden/big.bin", VFS_O_READ, &fd) != 0 ||
+    memset(buffer, 0, sizeof(buffer));
+    length = 0u;
+    if (vfs_read_file(vfs, "/mnt/harden/big.bin", buffer,
+                      sizeof(buffer), &length) != 0 ||
+        length != 5u || memcmp(buffer, "small", 5u) != 0) {
+        return fail("hard_tx_large_overwrite_data");
+    }
+    if (vfs_open(vfs, "/mnt/harden/big.bin", VFS_O_RDWR, &fd) != 0 ||
         vfs_seek(vfs, fd, 2u * 1024u * 1024u) != 0 ||
-        vfs_read_fd(vfs, fd, buffer, 1u, &length) != 0 ||
-        length != 1u || buffer[0] != 'Z' ||
-        vfs_close(vfs, fd) != 0 ||
-        vfs_unlink(vfs, "/mnt/harden/big.bin") != 0) {
-        return fail("hard_tx_large_preserved");
+        vfs_write_fd(vfs, fd, "Q", 1u, &written) != 0 ||
+        written != 1u || vfs_close(vfs, fd) != 0) {
+        return fail("hard_tx_large_regrow");
     }
     fd = -1;
+    if (vfs_write_file(vfs, "/mnt/harden/big.bin", 0, 0u) != 0 ||
+        vfs_stat(vfs, "/mnt/harden/big.bin", &st) != 0 ||
+        st.size != 0u) {
+        return fail("hard_tx_large_truncate_zero");
+    }
+    if (vfs_unlink(vfs, "/mnt/harden/big.bin") != 0) {
+        return fail("hard_tx_large_cleanup");
+    }
+    vfs_node_release(root);
     checks += 1u;
 
     {
@@ -3009,6 +3049,54 @@ static int test_vfs_hardening(struct vfs *vfs)
         checks += 1u;
     }
 
+    {
+        struct vfs_node *alias_a;
+        struct vfs_node *alias_b;
+        void *saved_private;
+
+        root = tmpfs_create_root_with_limits(4096u, 8u);
+        if (root == 0 ||
+            vfs_mount(vfs, "/mnt/harden", root, "tmpfs", 1,
+                      tmpfs_ops()) != 0 ||
+            vfs_write_file(vfs, "/mnt/harden/alias-a.bin", "AAAA", 4u) !=
+                0 ||
+            vfs_write_file(vfs, "/mnt/harden/alias-b.bin", "BBBB", 4u) !=
+                0) {
+            return fail("hard_alias_tree_setup");
+        }
+        alias_a = vfs_lookup(vfs, "/mnt/harden/alias-a.bin");
+        alias_b = vfs_lookup(vfs, "/mnt/harden/alias-b.bin");
+        if (alias_a == 0 || alias_b == 0 ||
+            alias_a->private == 0 || alias_b->private == 0 ||
+            alias_a->private == alias_b->private) {
+            return fail("hard_alias_tree_lookup");
+        }
+        saved_private = alias_b->private;
+        alias_b->private = alias_a->private;
+        memset(buffer, 0, sizeof(buffer));
+        length = 0u;
+        written = 0xFFFFFFFFu;
+        if (vfs_read_file(vfs, "/mnt/harden/alias-b.bin", buffer,
+                          sizeof(buffer), &length) == 0 ||
+            vfs_write_file(vfs, "/mnt/harden/alias-b.bin", "x", 1u) == 0 ||
+            alias_b->ops->truncate(alias_b, 0u) == 0 ||
+            vfs_unlink(vfs, "/mnt/harden/alias-b.bin") == 0 ||
+            tmpfs_bytes_used(root) != 0u) {
+            return fail("hard_alias_tree_reject");
+        }
+        alias_b->private = saved_private;
+        vfs_node_release(alias_a);
+        vfs_node_release(alias_b);
+        if (vfs_unlink(vfs, "/mnt/harden/alias-a.bin") != 0 ||
+            vfs_unlink(vfs, "/mnt/harden/alias-b.bin") != 0 ||
+            tmpfs_bytes_used(root) != 0u ||
+            tmpfs_inodes_used(root) != 1u) {
+            return fail("hard_alias_tree_cleanup");
+        }
+        vfs_node_release(root);
+        checks += 1u;
+    }
+
     if (vfs_write_file(vfs, "/mnt/harden/mal.txt", "abcd", 4u) != 0) {
         return fail("hard_malformed_seed");
     }
@@ -3078,7 +3166,7 @@ static int test_vfs_hardening(struct vfs *vfs)
             length != 0u ||
             node->ops->write(node, 0u, "x", 1u, &written) == 0 ||
             written != 0u || node->ops->truncate(node, 0u) == 0 ||
-            tmpfs_bytes_used(root) != 4u) {
+            tmpfs_bytes_used(root) != 0u) {
             return fail("hard_tree_bad_index");
         }
         block->index = 0u;
@@ -3198,7 +3286,6 @@ static int test_vfs_hardening(struct vfs *vfs)
                 fake_file->size = 1u;
                 fake_file->fs_accounted_size = 1u;
             }
-            tmpfs_ops()->retain(root);
             vfs_node_release(fake_file);
             if (marker[0] != 0x1122334455667788ULL ||
                 marker[1] != 0x99AABBCCDDEEFF00ULL ||
@@ -3217,6 +3304,60 @@ static int test_vfs_hardening(struct vfs *vfs)
         checks += 1u;
         serial_puts("RBOS_L5_TMPFS_ACCOUNTING_FAIL_CLOSED_OK\n");
         serial_puts("RBOS_L5_TMPFS_REMOVE_RELEASE_FAIL_CLOSED_OK\n");
+    }
+
+    {
+        struct tmpfs_test_state *state;
+        struct vfs_node *fake_file;
+        uint64_t marker[4] = {
+            0x1122334455667788ULL, 0x99AABBCCDDEEFF00ULL,
+            0x0F1E2D3C4B5A6978ULL, 0x8877665544332211ULL
+        };
+        uint64_t max_before;
+        uint64_t refs_before;
+        uint64_t inodes_before;
+        uint64_t bytes_before;
+
+        root = tmpfs_create_root_with_limits(4096u, 8u);
+        if (root == 0 ||
+            vfs_mount(vfs, "/mnt/harden", root, "tmpfs", 1,
+                      tmpfs_ops()) != 0 ||
+            vfs_write_file(vfs, "/mnt/harden/keep-state.bin", "abcd",
+                           4u) != 0) {
+            return fail("hard_state_release_setup");
+        }
+        state = (struct tmpfs_test_state *)root->fs_data;
+        if (state == 0) {
+            return fail("hard_state_release_state");
+        }
+        max_before = state->max_bytes;
+        refs_before = state->refs;
+        inodes_before = state->inodes_used;
+        bytes_before = state->bytes_used;
+        state->max_bytes = 0u;
+        fake_file = vfs_node_create("badstate", VFS_NODE_FILE, 0644u);
+        if (fake_file == 0) {
+            return fail("hard_state_release_alloc");
+        }
+        fake_file->ops = tmpfs_ops();
+        fake_file->fs_data = state;
+        fake_file->size = 4u;
+        fake_file->fs_accounted_size = 4u;
+        fake_file->fs_quota_counted = 1u;
+        fake_file->private = (void *)marker;
+        vfs_node_release(fake_file);
+        if (state->max_bytes != 0u || state->refs != refs_before ||
+            state->inodes_used != inodes_before ||
+            state->bytes_used != bytes_before ||
+            marker[0] != 0x1122334455667788ULL ||
+            marker[1] != 0x99AABBCCDDEEFF00ULL ||
+            marker[2] != 0x0F1E2D3C4B5A6978ULL ||
+            marker[3] != 0x8877665544332211ULL) {
+            return fail("hard_state_release_fail_closed");
+        }
+        state->max_bytes = max_before;
+        vfs_node_release(root);
+        checks += 1u;
     }
 
     {
@@ -3245,7 +3386,7 @@ static int test_vfs_hardening(struct vfs *vfs)
         }
         state->refs = 1u;
         vfs_node_release(node);
-        if (state->refs != 0u || state->inodes_used != 3u ||
+        if (state->refs != 1u || state->inodes_used != 3u ||
             state->bytes_used != 8u || root->fs_data != (void *)state ||
             tmpfs_bytes_used(root) != 0u ||
             tmpfs_inodes_used(root) != 0u) {
@@ -3254,7 +3395,7 @@ static int test_vfs_hardening(struct vfs *vfs)
         if (vfs_unlink(vfs, "/mnt/harden/keep2.bin") == 0 ||
             vfs_read_file(vfs, "/mnt/harden/keep2.bin", buffer,
                           sizeof(buffer), &length) == 0 ||
-            state->max_bytes != 4096u || state->refs != 0u) {
+            state->max_bytes != 4096u || state->refs != 1u) {
             return fail("hard_refcount_sibling_safe");
         }
         {
@@ -3279,12 +3420,27 @@ static int test_vfs_hardening(struct vfs *vfs)
                 marker[1] != 0x99AABBCCDDEEFF00ULL ||
                 marker[2] != 0x0F1E2D3C4B5A6978ULL ||
                 marker[3] != 0x8877665544332211ULL ||
-                state->refs != 0u || state->max_bytes != 4096u ||
+                state->refs != 1u || state->max_bytes != 4096u ||
                 state->inodes_used != 3u || state->bytes_used != 8u) {
                 return fail("hard_refcount_underflow_safe");
             }
         }
-        checks += 1u;
+        {
+            struct vfs_node *overflow =
+                vfs_node_create("refovf", VFS_NODE_FILE, 0644u);
+
+            if (overflow == 0) {
+                return fail("hard_refcount_overflow_alloc");
+            }
+            overflow->refs = ~(uint32_t)0;
+            vfs_node_retain(overflow);
+            if (overflow->refs != ~(uint32_t)0) {
+                return fail("hard_refcount_overflow_reject");
+            }
+            overflow->refs = 1u;
+            vfs_node_release(overflow);
+        }
+        checks += 2u;
         serial_puts("RBOS_L5_TMPFS_REFCOUNT_FAIL_CLOSED_OK\n");
     }
 

@@ -136,7 +136,7 @@ static struct vfs_node *make_device(const char *name,
 
 struct vfs_node *devfs_create(void)
 {
-    struct vfs_node *root = vfs_node_create("/", VFS_NODE_DIR, 0755u);
+    struct vfs_node *root = vfs_node_create_root("/", VFS_NODE_DIR, 0755u);
     struct vfs_node *uart;
     struct vfs_node *null_device;
     struct vfs_node *random_device;

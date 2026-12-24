@@ -164,22 +164,26 @@ size_t vfs_strlen(const char *text)
 
 int vfs_streq(const char *left, const char *right)
 {
+    size_t left_length;
+    size_t right_length;
     size_t index;
 
     if (left == 0 || right == 0) {
         return 0;
     }
-
-    for (index = 0; index < VFS_PATH_MAX; ++index) {
+    if (bounded_string_length(left, VFS_PATH_MAX, &left_length) != 0 ||
+        bounded_string_length(right, VFS_PATH_MAX, &right_length) != 0) {
+        return 0;
+    }
+    if (left_length != right_length) {
+        return 0;
+    }
+    for (index = 0; index < left_length; ++index) {
         if (left[index] != right[index]) {
             return 0;
         }
-        if (left[index] == '\0') {
-            return 1;
-        }
     }
-
-    return 0;
+    return 1;
 }
 
 static int utf8_continuation(unsigned char value)
@@ -376,7 +380,7 @@ static int name_valid(const char *name)
     for (index = 0; index < length; ++index) {
         unsigned char value = (unsigned char)name[index];
 
-        if (value == '/' && !(length == 1 && name[0] == '/')) {
+        if (value == '/') {
             return 0;
         }
     }
@@ -590,12 +594,18 @@ int vfs_path_split(const char *path, char *parent, char *name)
     return 0;
 }
 
-struct vfs_node *vfs_node_create(const char *name, enum vfs_node_type type,
-                                 uint32_t mode)
+static struct vfs_node *vfs_node_create_internal(const char *name,
+                                                 enum vfs_node_type type,
+                                                 uint32_t mode,
+                                                 int allow_root_name)
 {
     struct vfs_node *node;
 
-    if (name_valid(name) == 0) {
+    if (allow_root_name != 0) {
+        if (name == 0 || vfs_streq(name, "/") == 0) {
+            return 0;
+        }
+    } else if (name_valid(name) == 0) {
         return 0;
     }
     if (type != VFS_NODE_DIR && type != VFS_NODE_FILE &&
@@ -619,6 +629,19 @@ struct vfs_node *vfs_node_create(const char *name, enum vfs_node_type type,
     return node;
 }
 
+struct vfs_node *vfs_node_create(const char *name, enum vfs_node_type type,
+                                 uint32_t mode)
+{
+    return vfs_node_create_internal(name, type, mode, 0);
+}
+
+struct vfs_node *vfs_node_create_root(const char *name,
+                                      enum vfs_node_type type,
+                                      uint32_t mode)
+{
+    return vfs_node_create_internal(name, type, mode, 1);
+}
+
 void vfs_node_retain(struct vfs_node *node)
 {
     uint64_t lock_flags;
@@ -627,7 +650,9 @@ void vfs_node_retain(struct vfs_node *node)
         return;
     }
     lock_flags = vfs_lock_state();
-    node->refs++;
+    if (node->refs != 0u && node->refs < ~(uint32_t)0) {
+        node->refs++;
+    }
     vfs_unlock_state(lock_flags);
 }
 
@@ -679,8 +704,11 @@ static struct vfs_node *vfs_node_find_child_locked(struct vfs_node *parent,
                                                     const char *name)
 {
     struct vfs_node *cursor;
+    size_t name_length;
 
-    if (parent == 0 || parent->type != VFS_NODE_DIR || name == 0) {
+    if (parent == 0 || parent->type != VFS_NODE_DIR || name == 0 ||
+        bounded_string_length(name, VFS_NAME_MAX, &name_length) != 0 ||
+        name_length == 0) {
         return 0;
     }
     cursor = parent->first_child;
@@ -871,8 +899,8 @@ struct vfs_node *vfs_node_lookup(struct vfs_node *root, const char *path)
     return result;
 }
 
-int vfs_node_set_data_raw(struct vfs_node *node, const void *data,
-                          uint32_t length)
+int vfs_node_set_data_unchecked(struct vfs_node *node,
+                                       const void *data, uint32_t length)
 {
     uint8_t *buffer;
     uint64_t lock_flags;
@@ -922,9 +950,7 @@ int vfs_node_set_data(struct vfs_node *node, const void *data, uint32_t length)
     }
     lock_flags = vfs_lock_state();
     if (node->ops != 0 && node->ops->write != 0 &&
-        node->ops->truncate != 0 &&
-        node->ops->write != vfs_node_write_data_raw &&
-        node->ops->truncate != vfs_node_truncate_data_raw) {
+        node->ops->truncate != 0) {
         uint32_t written = 0;
 
         if (length > 0) {
@@ -939,7 +965,7 @@ int vfs_node_set_data(struct vfs_node *node, const void *data, uint32_t length)
         vfs_unlock_state(lock_flags);
         return result;
     }
-    result = vfs_node_set_data_raw(node, data, length);
+    result = vfs_node_set_data_unchecked(node, data, length);
     vfs_unlock_state(lock_flags);
     return result;
 }
@@ -980,9 +1006,10 @@ int vfs_node_read_data(struct vfs_node *node, uint64_t offset, void *buffer,
     return 0;
 }
 
-int vfs_node_write_data_raw(struct vfs_node *node, uint64_t offset,
-                            const void *buffer, uint32_t length,
-                            uint32_t *out_length)
+int vfs_node_write_data_unchecked(struct vfs_node *node,
+                                         uint64_t offset,
+                                         const void *buffer, uint32_t length,
+                                         uint32_t *out_length)
 {
     uint64_t end;
     uint64_t rounded;
@@ -1068,18 +1095,18 @@ int vfs_node_write_data(struct vfs_node *node, uint64_t offset,
         return -1;
     }
     lock_flags = vfs_lock_state();
-    if (node->ops != 0 && node->ops->write != 0 &&
-        node->ops->write != vfs_node_write_data_raw) {
+    if (node->ops != 0 && node->ops->write != 0) {
         result = node->ops->write(node, offset, buffer, length, out_length);
     } else {
-        result = vfs_node_write_data_raw(node, offset, buffer, length,
-                                         out_length);
+        result = vfs_node_write_data_unchecked(node, offset, buffer, length,
+                                               out_length);
     }
     vfs_unlock_state(lock_flags);
     return result;
 }
 
-int vfs_node_truncate_data_raw(struct vfs_node *node, uint64_t size)
+int vfs_node_truncate_data_unchecked(struct vfs_node *node,
+                                            uint64_t size)
 {
     uint64_t lock_flags;
 
@@ -1149,14 +1176,44 @@ int vfs_node_truncate_data(struct vfs_node *node, uint64_t size)
         return -1;
     }
     lock_flags = vfs_lock_state();
-    if (node->ops != 0 && node->ops->truncate != 0 &&
-        node->ops->truncate != vfs_node_truncate_data_raw) {
+    if (node->ops != 0 && node->ops->truncate != 0) {
         result = node->ops->truncate(node, size);
     } else {
-        result = vfs_node_truncate_data_raw(node, size);
+        result = vfs_node_truncate_data_unchecked(node, size);
     }
     vfs_unlock_state(lock_flags);
     return result;
+}
+
+int vfs_node_set_data_raw(struct vfs_node *node, const void *data,
+                          uint32_t length)
+{
+    if (node != 0 && node->ops != 0) {
+        return -1;
+    }
+    return vfs_node_set_data_unchecked(node, data, length);
+}
+
+int vfs_node_write_data_raw(struct vfs_node *node, uint64_t offset,
+                            const void *buffer, uint32_t length,
+                            uint32_t *out_length)
+{
+    if (node != 0 && node->ops != 0) {
+        if (out_length != 0) {
+            *out_length = 0;
+        }
+        return -1;
+    }
+    return vfs_node_write_data_unchecked(node, offset, buffer, length,
+                                         out_length);
+}
+
+int vfs_node_truncate_data_raw(struct vfs_node *node, uint64_t size)
+{
+    if (node != 0 && node->ops != 0) {
+        return -1;
+    }
+    return vfs_node_truncate_data_unchecked(node, size);
 }
 
 void vfs_init(struct vfs *vfs, const char *name)
@@ -1169,7 +1226,7 @@ void vfs_init(struct vfs *vfs, const char *name)
 
     memset(vfs, 0, sizeof(*vfs));
     copy_string(vfs->name, sizeof(vfs->name), name);
-    vfs->root = vfs_node_create("/", VFS_NODE_DIR, 0755u);
+    vfs->root = vfs_node_create_root("/", VFS_NODE_DIR, 0755u);
     if (vfs->root != 0) {
         vfs->root->ops = ramfs_ops();
     }
@@ -1538,11 +1595,11 @@ int vfs_mkdir(struct vfs *vfs, const char *path, uint32_t mode)
         return -1;
     }
     node->ops = mount != 0 ? mount->ops : root->ops;
-    node_attach_fs(node, root);
     if (vfs_node_add_child(parent, node) != 0) {
         vfs_node_release(node);
         return -1;
     }
+    node_attach_fs(node, root);
 
     vfs->stats.mkdirs++;
     return 0;
@@ -1661,11 +1718,11 @@ int vfs_create(struct vfs *vfs, const char *path, uint32_t mode)
         return -1;
     }
     node->ops = mount != 0 ? mount->ops : root->ops;
-    node_attach_fs(node, root);
     if (vfs_node_add_child(parent, node) != 0) {
         vfs_node_release(node);
         return -1;
     }
+    node_attach_fs(node, root);
 
     vfs->stats.creates++;
     return 0;
@@ -1780,14 +1837,9 @@ int vfs_write_file(struct vfs *vfs, const char *path, const void *data,
     old_size = node->size;
     has_truncate = node->type == VFS_NODE_FILE &&
                    node->ops->truncate != 0;
-    if (has_truncate && old_size > 0) {
-        /*
-         * We only perform transactional overwrite when the complete old
-         * payload fits in the journal buffer and can be read back.  Reject
-         * before any mutation instead of claiming atomicity we cannot honor.
-         */
-        if (old_size > VFS_TX_BACKUP_LIMIT || node->ops->read == 0 ||
-            old_size > 0xFFFFFFFFULL) {
+    if (has_truncate && old_size > 0 &&
+        old_size <= VFS_TX_BACKUP_LIMIT) {
+        if (node->ops->read == 0 || old_size > 0xFFFFFFFFULL) {
             if (created != 0) {
                 (void)vfs_unlink(vfs, normalized);
             }
@@ -1820,7 +1872,7 @@ int vfs_write_file(struct vfs *vfs, const char *path, const void *data,
             written != length) {
             if (created != 0) {
                 (void)vfs_unlink(vfs, normalized);
-            } else if (has_truncate != 0) {
+            } else if (has_truncate != 0 && backup != 0) {
                 (void)restore_file_content(node, old_size, backup);
             }
             if (backup != 0) {
@@ -1834,7 +1886,7 @@ int vfs_write_file(struct vfs *vfs, const char *path, const void *data,
         if (node->ops->truncate(node, length) != 0) {
             if (created != 0) {
                 (void)vfs_unlink(vfs, normalized);
-            } else {
+            } else if (backup != 0) {
                 (void)restore_file_content(node, old_size, backup);
             }
             if (backup != 0) {

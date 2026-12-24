@@ -372,7 +372,7 @@ struct vfs_node *tarfs_create(const uint8_t *blob, uint32_t length)
         return 0;
     }
 
-    root = vfs_node_create("/", VFS_NODE_DIR, 0755u);
+    root = vfs_node_create_root("/", VFS_NODE_DIR, 0755u);
     if (root == 0) {
         return 0;
     }
@@ -395,7 +395,7 @@ int tarfs_verify(const uint8_t *blob, uint32_t length, uint32_t *out_files)
         return -1;
     }
 
-    root = vfs_node_create("/", VFS_NODE_DIR, 0755u);
+    root = vfs_node_create_root("/", VFS_NODE_DIR, 0755u);
     if (root == 0) {
         return -1;
     }
