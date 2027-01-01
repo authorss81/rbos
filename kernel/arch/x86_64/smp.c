@@ -16,6 +16,9 @@
 #define MADT_ENTRY_ENABLED 0x1u
 
 #define MSR_IA32_APIC_BASE 0x1BULL
+#define MSR_GS_BASE 0xC0000101ULL
+#define SMP_CPU_IDENTITY_MAGIC 0x52424F5343505549ULL
+#define SMP_CPU_TOKEN_TAG 0x534D5043544B0000ULL
 #define APIC_BASE_ENABLE (1ULL << 11)
 #define APIC_BASE_ADDR_MASK 0x000FFFFFFFFFF000ULL
 #define APIC_DEFAULT_BASE 0xFEE00000ULL
@@ -73,7 +76,14 @@ struct smp_madt_info {
 extern uint8_t smp_trampoline_start[];
 extern uint8_t smp_trampoline_end[];
 
+struct smp_cpu_identity {
+    uint64_t magic;
+    uint64_t token;
+    uint64_t index;
+};
+
 static struct smp_cpu cpus[SMP_MAX_CPUS];
+static struct smp_cpu_identity cpu_identities[SMP_MAX_CPUS + 1u];
 static volatile uint32_t ap_started[SMP_MAX_CPUS];
 static uint8_t ap_stacks[SMP_MAX_CPUS][SMP_AP_STACK_BYTES]
     __attribute__((aligned(16)));
@@ -124,6 +134,57 @@ static inline void wrmsr(uint32_t msr, uint64_t value)
     uint32_t high = (uint32_t)(value >> 32);
 
     __asm__ volatile("wrmsr" : : "a"(low), "d"(high), "c"(msr) : "memory");
+}
+
+static void smp_install_identity(uint32_t slot, uint32_t logical_index)
+{
+    struct smp_cpu_identity *identity;
+
+    if (slot > SMP_MAX_CPUS) {
+        return;
+    }
+    identity = &cpu_identities[slot];
+    identity->magic = SMP_CPU_IDENTITY_MAGIC;
+    identity->token = SMP_CPU_TOKEN_TAG | (uint64_t)(logical_index + 1u);
+    identity->index = (uint64_t)logical_index;
+    wrmsr(MSR_GS_BASE, (uint64_t)(uintptr_t)identity);
+}
+
+static const struct smp_cpu_identity *smp_current_identity(void)
+{
+    uint64_t base = rdmsr(MSR_GS_BASE);
+    uintptr_t address = (uintptr_t)base;
+    uintptr_t start = (uintptr_t)&cpu_identities[0];
+    uintptr_t end = (uintptr_t)&cpu_identities[SMP_MAX_CPUS + 1u];
+    const struct smp_cpu_identity *identity;
+
+    if (address < start || address >= end ||
+        ((address - start) % sizeof(*identity)) != 0u) {
+        return 0;
+    }
+    identity = (const struct smp_cpu_identity *)address;
+    if (identity->magic != SMP_CPU_IDENTITY_MAGIC ||
+        identity->token == 0u) {
+        return 0;
+    }
+    return identity;
+}
+
+uint64_t smp_current_cpu_token(void)
+{
+    const struct smp_cpu_identity *identity = smp_current_identity();
+
+    return identity != 0 ? identity->token : 0u;
+}
+
+uint32_t smp_current_cpu_index(void)
+{
+    const struct smp_cpu_identity *identity = smp_current_identity();
+
+    if (identity == 0 || identity->index > (uint64_t)SMP_MAX_CPUS) {
+        return SMP_MAX_CPUS + 1u;
+    }
+    return (uint32_t)identity->index;
 }
 
 static uint32_t lapic_read(uint64_t base, uint32_t offset)
@@ -660,6 +721,9 @@ int smp_init(void)
     uint32_t bsp_index = 0;
     uint32_t version = 0;
 
+    /* Establish a non-aliasing BSP lock identity even if bring-up skips. */
+    smp_install_identity(SMP_MAX_CPUS, SMP_MAX_CPUS);
+
     smp_ready = 0;
     cpu_count = 0;
     online_count = 0;
@@ -766,6 +830,9 @@ int smp_init(void)
         cpus[bsp_index].online = 1;
         bsp_online = 1;
     }
+
+    /* Bind the BSP to its logical CPU slot before APs start. */
+    smp_install_identity(bsp_index, bsp_index);
 
     online_count = 1;
 
@@ -1124,6 +1191,8 @@ void smp_ap_entry(uint64_t index)
             __asm__ volatile("cli; hlt");
         }
     }
+
+    smp_install_identity(cpu_index, cpu_index);
 
     gdt_ap_load();
     idt_load();

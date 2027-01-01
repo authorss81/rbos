@@ -1,6 +1,7 @@
 #include "tarfs.h"
 
 #include "memutil.h"
+#include "vfs_internal.h"
 
 #define TAR_BLOCK_SIZE 512u
 #define TAR_NAME_SIZE 100u
@@ -33,10 +34,12 @@ static int tarfs_remove(struct vfs_node *node)
 }
 
 static const struct vfs_ops tarfs_file_ops = {
-    vfs_node_read_data,
+    vfs_node_read_data_unchecked,
     tarfs_write,
     tarfs_truncate,
     tarfs_remove,
+    0,
+    0,
     0,
     0,
     0,
@@ -157,7 +160,7 @@ static int ensure_directory(struct vfs_node *root, const char *path)
     size_t index = 0;
     size_t output = 1;
 
-    if (vfs_normalize_path(path, normalized) != 0) {
+    if (vfs_normalize_path_vfs(0, path, normalized) != 0) {
         return -1;
     }
     if (vfs_streq(normalized, "/")) {
@@ -265,10 +268,10 @@ static int add_regular_file(struct vfs_node *root, const char *path,
     if (size > TAR_MAX_FILE_BYTES) {
         return -1;
     }
-    if (vfs_normalize_path(path, normalized) != 0) {
+    if (vfs_normalize_path_vfs(0, path, normalized) != 0) {
         return -1;
     }
-    if (vfs_path_split(normalized, parent_path, name) != 0) {
+    if (vfs_path_split_vfs(0, normalized, parent_path, name) != 0) {
         return -1;
     }
     if (ensure_directory(root, parent_path) != 0) {

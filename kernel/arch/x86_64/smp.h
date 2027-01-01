@@ -34,6 +34,8 @@ int smp_run_concurrent(void (*fn)(void *), void *arg);
 uint32_t smp_cpu_count(void);
 uint32_t smp_online_cpus(void);
 const struct smp_cpu *smp_get_cpu(uint32_t index);
+uint64_t smp_current_cpu_token(void);
+uint32_t smp_current_cpu_index(void);
 void smp_spin_lock(struct smp_spinlock *lock);
 void smp_spin_unlock(struct smp_spinlock *lock);
 uint64_t smp_spin_lock_irqsave(struct smp_spinlock *lock);

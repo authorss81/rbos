@@ -419,7 +419,7 @@ static int sync_inode(struct vfs_node *node)
 static int simplefs_read(struct vfs_node *node, uint64_t offset, void *buffer,
                          uint32_t length, uint32_t *out_length)
 {
-    return vfs_node_read_data(node, offset, buffer, length, out_length);
+    return vfs_node_read_data_unchecked(node, offset, buffer, length, out_length);
 }
 
 static int simplefs_write(struct vfs_node *node, uint64_t offset,
@@ -476,6 +476,8 @@ static const struct vfs_ops simplefs_file_ops = {
     simplefs_write,
     simplefs_truncate,
     simplefs_remove,
+    0,
+    0,
     0,
     0,
     0,

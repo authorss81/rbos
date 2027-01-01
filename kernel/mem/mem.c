@@ -6,7 +6,11 @@
 #include "serial.h"
 #include "vmm.h"
 
-#define KERNEL_HEAP_BYTES (512ULL * 1024ULL)
+/*
+ * The TmpFS extent-limit contract permits 256 live 4 KiB extents; keep
+ * enough kernel heap for that maximum sparse file plus allocator overhead.
+ */
+#define KERNEL_HEAP_BYTES (4ULL * 1024ULL * 1024ULL)
 
 int mem_init(uint32_t magic, uintptr_t multiboot_info)
 {

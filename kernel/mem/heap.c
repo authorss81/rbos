@@ -3,14 +3,17 @@
 #include "memutil.h"
 
 #define HEAP_ALIGNMENT 16u
-#define HEAP_HEADER_SIZE 32u
+#define HEAP_HEADER_SIZE 48u
 #define HEAP_MAGIC 0x5242485054455354ULL
+#define HEAP_IO_MAGIC 0x52424850494F4255ULL
 
 struct heap_header {
     uint64_t magic;
     uint64_t total;
     uint64_t size;
     uint64_t align;
+    struct heap_header *prev;
+    struct heap_header *next;
 };
 
 struct heap_free {
@@ -24,7 +27,22 @@ static size_t heap_bump;
 static size_t heap_live;
 static size_t heap_peak;
 static struct heap_free *free_head;
+static struct heap_header *live_head;
 static int heap_ready;
+static int heap_fail_active;
+static size_t heap_fail_countdown;
+
+void heap_test_fail_after(size_t successful_allocations)
+{
+    heap_fail_active = 1;
+    heap_fail_countdown = successful_allocations;
+}
+
+void heap_test_fail_clear(void)
+{
+    heap_fail_active = 0;
+    heap_fail_countdown = 0;
+}
 
 static uintptr_t align_up_ptr(uintptr_t value, size_t alignment)
 {
@@ -35,6 +53,36 @@ static uintptr_t align_up_ptr(uintptr_t value, size_t alignment)
 static size_t align_up_size(size_t value, size_t alignment)
 {
     return (value + (alignment - 1u)) & ~(alignment - 1u);
+}
+
+static int heap_magic_valid(uint64_t magic)
+{
+    return magic == HEAP_MAGIC || magic == HEAP_IO_MAGIC;
+}
+
+static void heap_live_link(struct heap_header *header, uint64_t magic)
+{
+    header->magic = magic;
+    header->prev = 0;
+    header->next = live_head;
+    if (live_head != 0) {
+        live_head->prev = header;
+    }
+    live_head = header;
+}
+
+static void heap_live_unlink(struct heap_header *header)
+{
+    if (header->prev != 0) {
+        header->prev->next = header->next;
+    } else {
+        live_head = header->next;
+    }
+    if (header->next != 0) {
+        header->next->prev = header->prev;
+    }
+    header->prev = 0;
+    header->next = 0;
 }
 
 static void heap_free_insert(uintptr_t start, size_t length)
@@ -97,12 +145,13 @@ int heap_init(size_t bytes)
     heap_live = 0;
     heap_peak = 0;
     free_head = 0;
+    live_head = 0;
     heap_ready = 1;
 
     return 0;
 }
 
-void *kmalloc_aligned(size_t size, size_t alignment)
+static void *heap_alloc(size_t size, size_t alignment, uint64_t magic)
 {
     size_t requested_alignment;
     size_t span;
@@ -110,6 +159,12 @@ void *kmalloc_aligned(size_t size, size_t alignment)
 
     if (heap_ready == 0 || size > heap_size) {
         return 0;
+    }
+    if (heap_fail_active != 0) {
+        if (heap_fail_countdown == 0) {
+            return 0;
+        }
+        heap_fail_countdown--;
     }
     if (alignment == 0) {
         alignment = 1;
@@ -167,10 +222,10 @@ void *kmalloc_aligned(size_t size, size_t alignment)
         }
 
         header = (struct heap_header *)header_address;
-        header->magic = HEAP_MAGIC;
         header->total = span;
         header->size = size;
         header->align = requested_alignment;
+        heap_live_link(header, magic);
 
         heap_live += size;
         if (heap_live > heap_peak) {
@@ -202,10 +257,10 @@ void *kmalloc_aligned(size_t size, size_t alignment)
         heap_bump = (size_t)(end - heap_base);
 
         header = (struct heap_header *)header_address;
-        header->magic = HEAP_MAGIC;
         header->total = span;
         header->size = size;
         header->align = requested_alignment;
+        heap_live_link(header, magic);
 
         heap_live += size;
         if (heap_live > heap_peak) {
@@ -213,6 +268,16 @@ void *kmalloc_aligned(size_t size, size_t alignment)
         }
         return (void *)user;
     }
+}
+
+void *kmalloc_aligned(size_t size, size_t alignment)
+{
+    return heap_alloc(size, alignment, HEAP_MAGIC);
+}
+
+void *kmalloc_external(size_t size)
+{
+    return heap_alloc(size, HEAP_ALIGNMENT, HEAP_IO_MAGIC);
 }
 
 void *kmalloc(size_t size)
@@ -246,13 +311,14 @@ void kfree(void *memory)
     }
 
     header = (struct heap_header *)(user - HEAP_HEADER_SIZE);
-    if (header->magic != HEAP_MAGIC) {
+    if (heap_magic_valid(header->magic) == 0) {
         return;
     }
     if (header->total < HEAP_HEADER_SIZE ||
         header->total > heap_size) {
         return;
     }
+    heap_live_unlink(header);
 
     if (header->size <= heap_live) {
         heap_live -= (size_t)header->size;
@@ -280,7 +346,7 @@ int heap_pointer_valid(const void *memory, size_t minimum_size)
         return 0;
     }
     header = (const struct heap_header *)(user - HEAP_HEADER_SIZE);
-    if (header->magic != HEAP_MAGIC ||
+    if (heap_magic_valid(header->magic) == 0 ||
         header->total < HEAP_HEADER_SIZE || header->total > heap_size ||
         header->size < minimum_size || header->size > heap_size ||
         header->align < HEAP_ALIGNMENT || header->align > heap_size ||
@@ -288,6 +354,103 @@ int heap_pointer_valid(const void *memory, size_t minimum_size)
         return 0;
     }
     return 1;
+}
+
+int heap_pointer_valid_exact(const void *memory, size_t expected_size)
+{
+    const struct heap_header *header;
+
+    if (expected_size == 0 ||
+        heap_pointer_valid(memory, expected_size) == 0) {
+        return 0;
+    }
+    header = (const struct heap_header *)
+        ((uintptr_t)memory - HEAP_HEADER_SIZE);
+    return header->size == expected_size ? 1 : 0;
+}
+
+static int heap_range_bounds(const void *memory, size_t length,
+                             uintptr_t *start_out, uintptr_t *end_out)
+{
+    uintptr_t start;
+    uintptr_t end;
+
+    if (memory == 0 || length == 0) {
+        return 0;
+    }
+    start = (uintptr_t)memory;
+    if (start > UINTPTR_MAX - (uintptr_t)length) {
+        return 0;
+    }
+    end = start + (uintptr_t)length;
+    *start_out = start;
+    *end_out = end;
+    return 1;
+}
+
+int heap_range_intersects_heap(const void *memory, size_t length)
+{
+    uintptr_t start;
+    uintptr_t end;
+    uintptr_t heap_start;
+    uintptr_t heap_end;
+
+    if (length == 0) {
+        return 0;
+    }
+    if (heap_ready == 0) {
+        return 0;
+    }
+    if (heap_range_bounds(memory, length, &start, &end) == 0) {
+        return 1;
+    }
+    heap_start = heap_base;
+    heap_end = heap_base + heap_size;
+    return start < heap_end && heap_start < end;
+}
+
+int heap_range_is_external_buffer(const void *memory, size_t length)
+{
+    uintptr_t start;
+    uintptr_t end;
+    uintptr_t heap_start;
+    uintptr_t heap_end;
+    const struct heap_header *header;
+
+    if (length == 0) {
+        return 1;
+    }
+    if (heap_range_bounds(memory, length, &start, &end) == 0) {
+        return 0;
+    }
+    if (heap_ready == 0) {
+        return 1;
+    }
+    heap_start = heap_base;
+    heap_end = heap_base + heap_size;
+    if (end <= heap_start || start >= heap_end) {
+        return 1;
+    }
+    /*
+     * Any range touching the heap is rejected unless it lies completely
+     * inside a live external scratch allocation (used for VFS rollback
+     * snapshots).  Metadata and normal allocations are never valid I/O
+     * buffers, including aliases into another file's payload block.
+     */
+    for (header = live_head; header != 0; header = header->next) {
+        uintptr_t user_start;
+        uintptr_t user_end;
+
+        if (header->magic != HEAP_IO_MAGIC) {
+            continue;
+        }
+        user_start = (uintptr_t)header + HEAP_HEADER_SIZE;
+        user_end = user_start + (size_t)header->size;
+        if (start >= user_start && end <= user_end) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 size_t heap_free_space(void)

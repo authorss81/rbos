@@ -1,4 +1,4 @@
-.PHONY: all sim-test iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-mmap-demand-headless test-posix-signals-headless test-futex-wait-queues-headless test-sched-headless test-irq-timer-headless test-smp-apic-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-acpi-power-headless test-virtio-snd-headless test-net-tcpip-headless test-procfs-sysfs-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless test-dyn-linker-headless test-vm-guard-pages-headless test-virtio-rng-entropy-headless test-ext2-readonly-headless clean
+.PHONY: all sim-test iso production-iso run-headless run test-headless test-gdt-tss-headless test-mem-headless test-mmap-demand-headless test-posix-signals-headless test-futex-wait-queues-headless test-sched-headless test-irq-timer-headless test-smp-apic-headless test-virtio-headless test-peripherals-headless test-nvme-headless test-usb-hid-headless test-acpi-headless test-acpi-power-headless test-virtio-snd-headless test-net-tcpip-headless test-procfs-sysfs-headless test-vfs-headless test-userland-headless test-desktop-headless test-elf-loader-headless test-dyn-linker-headless test-vm-guard-pages-headless test-virtio-rng-entropy-headless test-ext2-readonly-headless clean
 
 CC ?= gcc
 LD ?= ld
@@ -19,6 +19,8 @@ DYN_CFLAGS := -m64 -march=x86-64 -mtune=generic -std=gnu11 -O2 -ffreestanding \
           -fno-stack-protector -fno-builtin \
           -fno-asynchronous-unwind-tables -fno-unwind-tables -mno-red-zone \
           -mgeneral-regs-only -Wall -Wextra -Werror
+TMPFS_TEST_HOOKS ?= 0
+TMPFS_HOOK_CFLAGS := $(if $(filter 1,$(TMPFS_TEST_HOOKS)),-DRBOS_TMPFS_TEST_HOOKS,)
 ASFLAGS := -m64 -ffreestanding -fno-pie -fno-pic -c
 LDFLAGS := -m elf_x86_64 -nostdlib -s -z noexecstack -T kernel/boot/linker.ld
 
@@ -99,10 +101,49 @@ KERNEL_OBJS := \
 
 KERNEL_DEPS := $(KERNEL_OBJS:.o=.d)
 
+.PHONY: FORCE check-tmpfs-production-hooks
+FORCE:
+
+# Rebuild the two hook-aware objects only when the build flag actually
+# changes, and always relink when it does.  The default production build
+# never defines RBOS_TMPFS_TEST_HOOKS.
+build/tmpfs-hooks.stamp: FORCE
+	@mkdir -p build
+	@printf '%s\n' '$(TMPFS_TEST_HOOKS)' > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
+
+build/kernel/fs/tmpfs.o build/kernel/fs/fs_selftest.o: CFLAGS += $(TMPFS_HOOK_CFLAGS)
+build/kernel/fs/tmpfs.o build/kernel/fs/fs_selftest.o: build/tmpfs-hooks.stamp
+
+check-tmpfs-production-hooks:
+	@mkdir -p build/check
+	$(CC) $(CFLAGS) -c fs/tmpfs.c -o build/check/tmpfs-production.o
+	$(CC) $(CFLAGS) -c fs/fs_selftest.c -o build/check/fs_selftest-production.o
+	@if nm -g --defined-only build/check/tmpfs-production.o \
+		build/check/fs_selftest-production.o | grep -q 'tmpfs_test_'; then \
+		echo "production tmpfs objects expose test hooks" >&2; \
+		exit 1; \
+	fi
+	@if nm -u build/check/tmpfs-production.o \
+		build/check/fs_selftest-production.o | grep -q 'tmpfs_test_'; then \
+		echo "production tmpfs objects reference test hooks" >&2; \
+		exit 1; \
+	fi
+	@echo "[PASS] production tmpfs objects expose and reference no test hooks"
+
 all: iso
 
+production-iso:
+	$(MAKE) TMPFS_TEST_HOOKS=0 check-tmpfs-production-hooks iso
+
 sim-test:
-	for f in sim/tests/*.rb; do rb test "$$f" || exit 1; done
+	python3 tests/headless_qemu/vfs_path_oracle.py
+	@cd sim && files=$$(ls tests/*.rb tests/*.rbl 2>/dev/null || true); \
+	if [ -z "$$files" ]; then echo "no simulator tests found" >&2; exit 1; fi; \
+	jobs=$$(nproc 2>/dev/null || echo 1); \
+	if [ "$$jobs" -gt 18 ]; then jobs=18; fi; \
+	printf '%s\n' $$files | xargs -n1 -P "$$jobs" sh -c \
+		'f="$$1"; if grep -qE "^[[:space:]]*test[[:space:]]+\"" "$$f"; then rb test "$$f"; else rb run "$$f"; fi' _
 
 iso: rbos.iso
 
@@ -259,7 +300,7 @@ test-headless: iso
 	bash tests/headless_qemu/check_virtio_rng_entropy.sh
 	bash tests/headless_qemu/check_desktop.sh
 
-test-vfs-headless: iso
+test-vfs-headless:
 	bash tests/headless_qemu/check_vfs.sh
 
 test-ext2-readonly-headless: iso

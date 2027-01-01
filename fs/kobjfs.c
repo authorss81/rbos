@@ -150,6 +150,8 @@ static const struct vfs_ops kobjfs_ops = {
     0,
     0,
     0,
+    0,
+    0,
     0
 };
 

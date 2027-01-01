@@ -35,6 +35,7 @@ int entropy_seed_material_is_strong(const void *data, size_t length);
 int entropy_add_entropy(const void *data, size_t length);
 int entropy_add_entropy_untrusted(const void *data, size_t length);
 int entropy_getrandom(void *buffer, size_t length);
+int entropy_derive_secret(void *buffer, size_t length, uint64_t domain);
 int64_t entropy_syscall_helper(int number, const uint64_t *args, int argc);
 const struct entropy_stats *entropy_get_stats(void);
 int entropy_selftest(void);

@@ -111,6 +111,8 @@ static const struct vfs_ops devfs_file_ops = {
     0,
     0,
     0,
+    0,
+    0,
     0
 };
 
@@ -128,6 +130,16 @@ static struct vfs_node *make_device(const char *name,
         return 0;
     }
 
+    {
+        size_t index = 0;
+
+        while (name[index] != '\0' && index + 1u < VFS_NAME_MAX) {
+            node->target[index] = name[index];
+            index++;
+        }
+        node->target[index] = '\0';
+    }
+    node->dev_expose = 1u;
     node->ops = &devfs_file_ops;
     node->private = (void *)(uintptr_t)device;
 

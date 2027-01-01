@@ -1344,14 +1344,25 @@ test "fd-table-dup: paths must be absolute and canonical and reject unicode line
     set nel to SimFdTable.table_open(t, bytes_text([47, 97, 194, 133, 98]), O_RDONLY)
     expect nel.ok to be no
     expect nel.reason to be "bad_path"
-    set unicode_fits to "/"
+    set unicode_seg to ""
     set i to 0
-    while i < 127
-        set unicode_fits to unicode_fits + "é"
+    while i < 25
+        set unicode_seg to unicode_seg + "é"
+        set i to i + 1
+    end
+    set unicode_fits to ""
+    set i to 0
+    while i < 5
+        set unicode_fits to unicode_fits + "/" + unicode_seg
         set i to i + 1
     end
     set fits to SimFdTable.table_open(t, unicode_fits, O_RDONLY)
     expect fits.ok to be yes
+    set boundary_max to unicode_fits + "a"
+    set too_long_exact to SimFdTable.table_open(t, boundary_max, O_RDONLY)
+    expect too_long_exact.ok to be no
+    expect too_long_exact.reason to be "bad_path"
+    expect too_long_exact.errno to be EINVAL
     set unicode_long to unicode_fits + "é"
     set too_long_bytes to SimFdTable.table_open(t, unicode_long, O_RDONLY)
     expect too_long_bytes.ok to be no
@@ -1369,6 +1380,7 @@ end
 
 test "fd-table-dup: paths reject surrogate and noncharacter code points"
     import SimFdTable
+    import SimVfs
     set low_surrogate to SimFdTable.utf8_next([237, 160, 128], 0)
     expect low_surrogate.cp to be -1
     set high_surrogate to SimFdTable.utf8_next([237, 191, 191], 0)
@@ -1380,27 +1392,47 @@ test "fd-table-dup: paths reject surrogate and noncharacter code points"
     expect SimFdTable.unicode_forbidden(65534) to be yes
     expect SimFdTable.unicode_forbidden(65535) to be yes
     expect SimFdTable.unicode_forbidden(131070) to be yes
-    expect SimFdTable.unicode_forbidden(55295) to be no
-    expect SimFdTable.unicode_forbidden(57344) to be no
+    expect SimFdTable.unicode_forbidden(55295) to be yes
+    expect SimFdTable.unicode_forbidden(57344) to be yes
     expect SimFdTable.unicode_forbidden(64975) to be no
     expect SimFdTable.unicode_forbidden(65008) to be no
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 237, 160, 128, 98]) to be yes
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 237, 191, 191, 98]) to be yes
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 183, 144, 98]) to be yes
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 183, 175, 98]) to be yes
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 191, 190, 98]) to be yes
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 191, 191, 98]) to be yes
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 240, 159, 191, 190, 98]) to be yes
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 237, 159, 191, 98]) to be no
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 238, 128, 128, 98]) to be no
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 183, 143, 98]) to be no
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 183, 176, 98]) to be no
+    expect SimFdTable.unicode_forbidden(768) to be yes
+    expect SimFdTable.unicode_forbidden(769) to be yes
+    expect SimFdTable.unicode_forbidden(879) to be yes
+    expect SimVfs.path_codepoint_allowed(768) to be no
+    expect SimVfs.path_codepoint_allowed(64975) to be yes
+    set forbidden_paths to [
+        [47, 97, 237, 160, 128, 98],
+        [47, 97, 237, 191, 191, 98],
+        [47, 97, 239, 183, 144, 98],
+        [47, 97, 239, 183, 175, 98],
+        [47, 97, 239, 191, 190, 98],
+        [47, 97, 239, 191, 191, 98],
+        [47, 97, 240, 159, 191, 190, 98],
+        [47, 101, 204, 129, 98],
+        [47, 97, 237, 159, 191, 98],
+        [47, 97, 238, 128, 128, 98]
+    ]
+    for each p in forbidden_paths
+        expect SimFdTable.path_has_forbidden_unicode(p) to be yes
+        expect SimVfs.path_bytes_valid(p) to be no
+    end
+    set allowed_paths to [
+        [47, 97, 239, 183, 143, 98],
+        [47, 97, 239, 183, 176, 98]
+    ]
+    for each p in allowed_paths
+        expect SimFdTable.path_has_forbidden_unicode(p) to be no
+        expect SimVfs.path_bytes_valid(p) to be yes
+    end
     set t to SimFdTable.table_new(8)
     set before_surrogates to SimFdTable.table_open(t, bytes_text([47, 97, 237, 159, 191, 98]), O_RDONLY)
-    expect before_surrogates.ok to be yes
-    set after_surrogates to SimFdTable.table_open(before_surrogates.table, bytes_text([47, 97, 238, 128, 128, 98]), O_RDONLY)
-    expect after_surrogates.ok to be yes
-    set before_nonchar to SimFdTable.table_open(after_surrogates.table, bytes_text([47, 97, 239, 183, 143, 98]), O_RDONLY)
+    expect before_surrogates.ok to be no
+    expect before_surrogates.reason to be "bad_path"
+    set after_surrogates to SimFdTable.table_open(t, bytes_text([47, 97, 238, 128, 128, 98]), O_RDONLY)
+    expect after_surrogates.ok to be no
+    expect after_surrogates.reason to be "bad_path"
+    set before_nonchar to SimFdTable.table_open(t, bytes_text([47, 97, 239, 183, 143, 98]), O_RDONLY)
     expect before_nonchar.ok to be yes
     set after_nonchar to SimFdTable.table_open(before_nonchar.table, bytes_text([47, 97, 239, 183, 176, 98]), O_RDONLY)
     expect after_nonchar.ok to be yes
@@ -1661,39 +1693,59 @@ test "fd-table-dup: raw ofd helpers reject fractional, textual, nil, and oversiz
     expect SimFdTable.table_open_count(t) to be 1
 end
 
-test "fd-table-dup: paths reject newly covered default-ignorable code points"
+test "fd-table-dup: paths follow the canonical VFS unicode policy"
     import SimFdTable
-    expect SimFdTable.unicode_forbidden(847) to be yes
-    expect SimFdTable.unicode_forbidden(4447) to be yes
-    expect SimFdTable.unicode_forbidden(4448) to be yes
-    expect SimFdTable.unicode_forbidden(6068) to be yes
-    expect SimFdTable.unicode_forbidden(6069) to be yes
-    expect SimFdTable.unicode_forbidden(6155) to be yes
-    expect SimFdTable.unicode_forbidden(6156) to be yes
-    expect SimFdTable.unicode_forbidden(6157) to be yes
-    expect SimFdTable.unicode_forbidden(6158) to be yes
-    expect SimFdTable.unicode_forbidden(12644) to be yes
-    expect SimFdTable.unicode_forbidden(65024) to be yes
-    expect SimFdTable.unicode_forbidden(65039) to be yes
-    expect SimFdTable.unicode_forbidden(65440) to be yes
-    expect SimFdTable.unicode_forbidden(917506) to be yes
-    expect SimFdTable.unicode_forbidden(917535) to be yes
-    expect SimFdTable.unicode_forbidden(917760) to be yes
-    expect SimFdTable.unicode_forbidden(917999) to be yes
-    expect SimFdTable.unicode_forbidden(65023) to be no
-    expect SimFdTable.unicode_forbidden(65040) to be no
-    expect SimFdTable.unicode_forbidden(917759) to be no
-    expect SimFdTable.unicode_forbidden(918000) to be no
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 184, 128, 98]) to be yes
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 184, 143, 98]) to be yes
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 205, 143, 98]) to be yes
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 225, 160, 141, 98]) to be yes
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 225, 133, 159, 98]) to be yes
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 227, 133, 164, 98]) to be yes
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 239, 190, 160, 98]) to be yes
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 243, 160, 128, 130, 98]) to be yes
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 243, 160, 132, 128, 98]) to be yes
-    expect SimFdTable.path_has_forbidden_unicode([47, 97, 243, 160, 135, 175, 98]) to be yes
+    import SimVfs
+    set rejected_cps to [
+        847, 4447, 4448, 6068, 6069,
+        6155, 6156, 6157, 6158,
+        65024, 65039, 917506, 917535, 917760, 917999
+    ]
+    set i to 0
+    while i < length(rejected_cps)
+        expect SimFdTable.unicode_forbidden(rejected_cps[i]) to be yes
+        expect SimVfs.path_codepoint_allowed(rejected_cps[i]) to be no
+        set i to i + 1
+    end
+    set allowed_cps to [65023, 65040, 12644, 65440, 64975, 65008]
+    set i to 0
+    while i < length(allowed_cps)
+        expect SimFdTable.unicode_forbidden(allowed_cps[i]) to be no
+        expect SimVfs.path_codepoint_allowed(allowed_cps[i]) to be yes
+        set i to i + 1
+    end
+    set forbidden_paths to [
+        [47, 97, 239, 184, 128, 98],
+        [47, 97, 239, 184, 143, 98],
+        [47, 97, 205, 143, 98],
+        [47, 97, 225, 160, 141, 98],
+        [47, 97, 225, 133, 159, 98],
+        [47, 97, 243, 160, 128, 130, 98],
+        [47, 97, 243, 160, 132, 128, 98],
+        [47, 97, 243, 160, 135, 175, 98],
+        [47, 101, 204, 129, 98]
+    ]
+    set i to 0
+    while i < length(forbidden_paths)
+        set p to forbidden_paths[i]
+        expect SimFdTable.path_has_forbidden_unicode(p) to be yes
+        expect SimVfs.path_bytes_valid(p) to be no
+        expect SimFdTable.path_valid(bytes_text(p)) to be no
+        set i to i + 1
+    end
+    set allowed_paths to [
+        [47, 97, 227, 133, 164, 98],
+        [47, 97, 239, 190, 160, 98],
+        [47, 104, 195, 169, 108, 108, 111]
+    ]
+    set i to 0
+    while i < length(allowed_paths)
+        set p to allowed_paths[i]
+        expect SimFdTable.path_has_forbidden_unicode(p) to be no
+        expect SimVfs.path_bytes_valid(p) to be yes
+        expect SimFdTable.path_valid(bytes_text(p)) to be yes
+        set i to i + 1
+    end
     set t to SimFdTable.table_new(8)
     set variation to SimFdTable.table_open(t, bytes_text([47, 97, 239, 184, 128, 98]), O_RDONLY)
     expect variation.ok to be no
@@ -1703,11 +1755,12 @@ test "fd-table-dup: paths reject newly covered default-ignorable code points"
     expect tag.ok to be no
     expect tag.reason to be "bad_path"
     expect tag.errno to be EINVAL
+    set combining to SimFdTable.table_open(t, bytes_text([47, 101, 204, 129, 98]), O_RDONLY)
+    expect combining.ok to be no
+    expect combining.reason to be "bad_path"
+    expect combining.errno to be EINVAL
     set filler to SimFdTable.table_open(t, bytes_text([47, 97, 227, 133, 164, 98]), O_RDONLY)
-    expect filler.ok to be no
-    expect filler.reason to be "bad_path"
-    expect filler.errno to be EINVAL
-    expect SimFdTable.path_has_forbidden_unicode([47, 104, 195, 169, 108, 108, 111]) to be no
+    expect filler.ok to be yes
 end
 
 test "fd-table-dup: free-list reuse refuses stale closed descriptions still referenced by a slot"

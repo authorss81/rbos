@@ -87,6 +87,123 @@ void sched_irq_restore(uint64_t flags)
     __asm__ volatile("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
 }
 
+/*
+ * Preemption counter for long kernel critical sections that must keep
+ * hardware interrupts enabled (for example the recursive global VFS lock).
+ * The counter is per logical CPU, indexed by the 8-bit initial APIC ID used
+ * by the xAPIC SMP bring-up (APIC IDs are restricted to 0..255).  Timer
+ * ticks still run and account time while preemption is disabled, but any
+ * required context switch is remembered and dispatched when the outermost
+ * critical section ends.
+ */
+#define SCHED_PREEMPT_CPUS 256u
+#define SCHED_RESCHED_NONE 0u
+#define SCHED_RESCHED_NORMAL 1u
+#define SCHED_RESCHED_URGENT 2u
+
+static volatile uint32_t sched_preempt_depth[SCHED_PREEMPT_CPUS];
+static volatile uint8_t sched_resched_pending[SCHED_PREEMPT_CPUS];
+
+static void schedule(int requeue);
+
+static uint32_t sched_cpu_slot(void)
+{
+    uint32_t eax = 1u;
+    uint32_t ebx = 0u;
+    uint32_t ecx = 0u;
+    uint32_t edx = 0u;
+
+    __asm__ volatile("cpuid"
+                     : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
+    return ((ebx >> 24) & 0xFFu) % SCHED_PREEMPT_CPUS;
+}
+
+void sched_preempt_disable(void)
+{
+    uint32_t slot = sched_cpu_slot();
+    uint32_t depth = __atomic_load_n(&sched_preempt_depth[slot],
+                                     __ATOMIC_RELAXED);
+
+    for (;;) {
+        uint32_t next = depth == ~(uint32_t)0 ? depth : depth + 1u;
+
+        if (__atomic_compare_exchange_n(&sched_preempt_depth[slot],
+                                        &depth, next, 0,
+                                        __ATOMIC_ACQ_REL,
+                                        __ATOMIC_RELAXED)) {
+            break;
+        }
+    }
+}
+
+int sched_preempt_disabled(void)
+{
+    uint32_t slot = sched_cpu_slot();
+
+    return __atomic_load_n(&sched_preempt_depth[slot],
+                           __ATOMIC_ACQUIRE) != 0u;
+}
+
+static void sched_request_reschedule(uint8_t mode)
+{
+    uint32_t slot = sched_cpu_slot();
+    uint8_t current = __atomic_load_n(&sched_resched_pending[slot],
+                                      __ATOMIC_RELAXED);
+
+    while (current < mode) {
+        if (__atomic_compare_exchange_n(&sched_resched_pending[slot],
+                                        &current, mode, 0,
+                                        __ATOMIC_ACQ_REL,
+                                        __ATOMIC_RELAXED)) {
+            break;
+        }
+    }
+}
+
+void sched_preempt_enable(void)
+{
+    uint32_t slot = sched_cpu_slot();
+    uint32_t depth = __atomic_load_n(&sched_preempt_depth[slot],
+                                     __ATOMIC_ACQUIRE);
+    uint64_t flags;
+    uint8_t pending;
+
+    if (depth == 0u) {
+        return;
+    }
+    if (depth > 1u) {
+        __atomic_sub_fetch(&sched_preempt_depth[slot], 1u,
+                           __ATOMIC_RELEASE);
+        return;
+    }
+
+    /*
+     * Final decrement and pending-reschedule handoff are atomic with
+     * respect to a timer interrupt on this CPU.  Keep interrupts disabled
+     * only around this tiny transition; the caller may have entered with
+     * interrupts either enabled or disabled, so restore the saved flags.
+     */
+    flags = sched_irq_save();
+    depth = __atomic_load_n(&sched_preempt_depth[slot], __ATOMIC_RELAXED);
+    if (depth > 1u) {
+        __atomic_sub_fetch(&sched_preempt_depth[slot], 1u,
+                           __ATOMIC_RELEASE);
+        sched_irq_restore(flags);
+        return;
+    }
+    if (depth != 0u) {
+        __atomic_store_n(&sched_preempt_depth[slot], 0u,
+                         __ATOMIC_RELEASE);
+        pending = __atomic_exchange_n(&sched_resched_pending[slot],
+                                      SCHED_RESCHED_NONE,
+                                      __ATOMIC_ACQ_REL);
+        if (pending != SCHED_RESCHED_NONE) {
+            schedule(pending == SCHED_RESCHED_URGENT ? 0 : 1);
+        }
+    }
+    sched_irq_restore(flags);
+}
+
 static void setup_initial_stack(struct sched_tcb *tcb)
 {
     uintptr_t top = (tcb->stack_base + tcb->stack_size) & ~(uintptr_t)0xF;
@@ -330,6 +447,10 @@ void sched_tick(void)
     signal_tick();
     wake_stopped_tasks();
     if (sched_deliver_current_signals()) {
+        if (sched_preempt_disabled() != 0) {
+            sched_request_reschedule(SCHED_RESCHED_URGENT);
+            return;
+        }
         schedule(0);
         return;
     }
@@ -355,6 +476,10 @@ void sched_tick(void)
     }
 
     if (need_resched) {
+        if (sched_preempt_disabled() != 0) {
+            sched_request_reschedule(SCHED_RESCHED_NORMAL);
+            return;
+        }
         schedule(1);
     }
 }
@@ -383,6 +508,8 @@ int sched_init(void)
 
     memset(&stats, 0, sizeof(stats));
     memset(tasks, 0, sizeof(tasks));
+    memset((void *)sched_preempt_depth, 0, sizeof(sched_preempt_depth));
+    memset((void *)sched_resched_pending, 0, sizeof(sched_resched_pending));
     current = 0;
     (void)signal_set_current_pid(0);
     current_worker = 0;

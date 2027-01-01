@@ -62,9 +62,12 @@ _start:
     movl %eax, boot_magic
     movl %ebx, boot_info
 
-    /* Identity-map the first 2 MiB with one 2 MiB page. */
+    /* Identity-map the first 8 MiB with four 2 MiB pages. */
     movl $pd_table, %eax
-    orl $0x00000083, (%eax)
+    movl $0x00000083, (%eax)
+    movl $0x00200083, 8(%eax)
+    movl $0x00400083, 16(%eax)
+    movl $0x00600083, 24(%eax)
 
     movl $pdpt_table, %eax
     movl $pd_table, %ebx

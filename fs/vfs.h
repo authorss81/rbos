@@ -9,6 +9,7 @@
 #define VFS_MAX_MOUNTS 16
 #define VFS_MAX_FDS 16
 #define VFS_MAX_SEGMENTS 32
+#define VFS_MAX_DEPTH 128
 #define VFS_MAX_DIR_ENTRIES 256
 #define VFS_MOUNT_TYPE_MAX 32
 #define VFS_MAX_FILE_BYTES 0x7FFFFFFFULL
@@ -41,14 +42,18 @@ struct vfs_ops {
     int (*remove)(struct vfs_node *node);
     int (*lookup)(struct vfs_node *directory, const char *name);
     int (*readdir)(struct vfs_node *directory);
-    void (*retain)(struct vfs_node *node);
+    int (*retain)(struct vfs_node *node);
     void (*release)(struct vfs_node *node);
-    int (*reserve_node)(struct vfs_node *fs_root);
+    int (*reserve_node)(struct vfs_node *fs_root, struct vfs_node *child);
+    void (*unreserve_node)(struct vfs_node *fs_root, struct vfs_node *child);
+    void (*link_changed)(struct vfs_node *node);
 };
 
 struct vfs_node {
     char name[VFS_NAME_MAX];
+    char target[VFS_NAME_MAX];
     enum vfs_node_type type;
+    uint8_t dev_expose;
     uint32_t mode;
     uint64_t size;
     uint8_t *data;
@@ -62,6 +67,19 @@ struct vfs_node {
     uint32_t refs;
     uint64_t fs_accounted_size;
     uint8_t fs_quota_counted;
+    uint8_t root_node;
+    uint8_t fs_registered;
+    uint8_t fs_detached;
+    uint8_t fail_closed;
+    uint64_t fs_registry_tag;
+    uint64_t fs_registry_tag_high;
+    uint32_t fs_visit_epoch;
+    struct vfs_node *fs_next;
+    struct vfs_node *fs_prev;
+    struct vfs_node *fs_detached_next;
+    struct vfs_node *fs_detached_prev;
+    /* Internal quarantine traversal stamp; not part of filesystem MACs. */
+    uint64_t quarantine_stamp;
 };
 
 struct vfs_mount {
@@ -110,13 +128,23 @@ struct vfs {
     struct vfs_mount mounts[VFS_MAX_MOUNTS];
     struct vfs_fd fds[VFS_MAX_FDS];
     uint32_t next_inode;
+    uint8_t fail_closed;
     struct vfs_stats stats;
 };
 
 int vfs_normalize_path(const char *path, char *out);
+int vfs_normalize_path_vfs(struct vfs *vfs, const char *path, char *out);
+int vfs_normalize_path_bounded(const char *path, size_t maximum, char *out);
+/*
+ * Caller-supplied length must describe a readable buffer of at least
+ * `length` bytes.  The length is bounded to 1..(VFS_PATH_MAX-1) and embedded
+ * NUL bytes are rejected; prefer vfs_normalize_path_bounded() when only a
+ * bounded buffer window is available.
+ */
 int vfs_normalize_path_len(const char *path, size_t length, char *out);
 uint64_t vfs_lock_state(void);
 void vfs_unlock_state(uint64_t flags);
+int vfs_lock_held(void);
 struct vfs_lock_guard {
     uint64_t flags;
 };
@@ -132,10 +160,13 @@ static inline void vfs_lock_guard_release(struct vfs_lock_guard *guard)
             vfs_lock_state()                                                 \
         }
 int vfs_path_split(const char *path, char *parent, char *name);
+int vfs_path_split_vfs(struct vfs *vfs, const char *path, char *parent,
+                       char *name);
 size_t vfs_strlen(const char *text);
 int vfs_streq(const char *left, const char *right);
 
 void vfs_init(struct vfs *vfs, const char *name);
+void vfs_destroy(struct vfs *vfs);
 struct vfs_node *vfs_root(struct vfs *vfs);
 
 struct vfs_node *vfs_node_create(const char *name, enum vfs_node_type type,
@@ -143,7 +174,7 @@ struct vfs_node *vfs_node_create(const char *name, enum vfs_node_type type,
 struct vfs_node *vfs_node_create_root(const char *name,
                                       enum vfs_node_type type,
                                       uint32_t mode);
-void vfs_node_retain(struct vfs_node *node);
+int vfs_node_retain(struct vfs_node *node);
 void vfs_node_release(struct vfs_node *node);
 int vfs_node_add_child(struct vfs_node *parent, struct vfs_node *child);
 struct vfs_node *vfs_node_find_child(struct vfs_node *parent,

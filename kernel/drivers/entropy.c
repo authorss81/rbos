@@ -46,6 +46,7 @@ static uint64_t entropy_seed_bytes;
 static uint64_t entropy_generated_bytes;
 static uint64_t entropy_reseed_counter;
 static uint64_t entropy_generate_counter;
+static uint64_t entropy_secret_counter;
 static uint64_t entropy_strong_seed_bytes;
 static int entropy_ready_flag;
 static int entropy_initialized;
@@ -299,6 +300,7 @@ int entropy_init(void)
     memset(entropy_key, 0, sizeof(entropy_key));
     entropy_reseed_counter = 0;
     entropy_generate_counter = 0;
+    entropy_secret_counter = 0;
 
     sha256_init(&ctx);
     sha256_update(&ctx, domain, sizeof(domain) - 1u);
@@ -595,6 +597,56 @@ int entropy_getrandom(void *buffer, size_t length)
         length -= chunk;
     }
 
+    return (int)total;
+}
+
+int entropy_derive_secret(void *buffer, size_t length, uint64_t domain)
+{
+    uint8_t *bytes = (uint8_t *)buffer;
+    size_t total = length;
+
+    if (buffer == 0 && length != 0) {
+        return -1;
+    }
+    if (length == 0) {
+        return 0;
+    }
+
+    while (length != 0) {
+        struct sha256_ctx ctx;
+        uint8_t digest[SHA256_DIGEST_BYTES];
+        uint8_t counter[8];
+        uint8_t domain_bytes[8];
+        uint8_t tsc_bytes[8];
+        uint8_t stack_bytes[8];
+        uint64_t tsc;
+        uint64_t stack_anchor = (uint64_t)(uintptr_t)&buffer;
+        size_t block = length < (size_t)SHA256_DIGEST_BYTES
+                           ? length
+                           : (size_t)SHA256_DIGEST_BYTES;
+        uint64_t flags = smp_spin_lock_irqsave(&entropy_lock);
+
+        if (entropy_initialized == 0) {
+            smp_spin_unlock_irqrestore(&entropy_lock, flags);
+            return -1;
+        }
+        tsc = entropy_rdtsc();
+        store_be64(counter, entropy_secret_counter++);
+        store_be64(domain_bytes, domain);
+        store_be64(tsc_bytes, tsc);
+        store_be64(stack_bytes, stack_anchor);
+        sha256_init(&ctx);
+        sha256_update(&ctx, entropy_key, sizeof(entropy_key));
+        sha256_update(&ctx, counter, sizeof(counter));
+        sha256_update(&ctx, domain_bytes, sizeof(domain_bytes));
+        sha256_update(&ctx, tsc_bytes, sizeof(tsc_bytes));
+        sha256_update(&ctx, stack_bytes, sizeof(stack_bytes));
+        sha256_final(&ctx, digest);
+        smp_spin_unlock_irqrestore(&entropy_lock, flags);
+        memcpy(bytes, digest, block);
+        bytes += block;
+        length -= block;
+    }
     return (int)total;
 }
 

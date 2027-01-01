@@ -84,5 +84,8 @@ int sched_user_fault(uint64_t addr, uint64_t error_code);
 const struct sched_stats *sched_get_stats(void);
 uint64_t sched_irq_save(void);
 void sched_irq_restore(uint64_t flags);
+void sched_preempt_disable(void);
+void sched_preempt_enable(void);
+int sched_preempt_disabled(void);
 
 #endif

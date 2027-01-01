@@ -888,6 +888,8 @@ static const struct vfs_ops ext2_file_ops = {
     ext2_readdir,
     0,
     0,
+    0,
+    0,
     0
 };
 
@@ -973,6 +975,7 @@ static int ext2_mount_locked(struct vfs *vfs, const char *mountpoint,
     root = &ext2_root_node;
     root->private = info;
     root->ops = &ext2_file_ops;
+    root->root_node = 1u;
     root->size = info->size;
     ++ext2.stats.nodes_cached;
 
